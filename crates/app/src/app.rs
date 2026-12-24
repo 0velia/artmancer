@@ -1840,22 +1840,33 @@ impl App {
         }
     }
 
-    /// For a picture that this model cannot change: what would help.
+    /// For a picture that this model cannot change: what can, best one first.
     fn way_to_edit(&mut self, ui: &mut egui::Ui) {
-        if self.family() != Family::Krea2 {
-            ui.label(theme::muted("This model can't change images. Qwen Image 2.1 can."));
-            return;
+        let ready = |f: &Family| f.parts().iter().all(|p| self.chosen(*p).is_some());
+        let better = [(Family::Qwen21, "Qwen Image 2.1"), (Family::Klein9, "FLUX.2 Klein"), (Family::Klein4, "FLUX.2 Klein")].into_iter().find(|(f, _)| ready(f));
+        let lora = self.found.all(Part::Lora).iter().find(|l| models::edits_with(l).is_some());
+        let lora = lora.filter(|_| self.family() == Family::Krea2).cloned();
+        let mut edit = false;
+        if let Some((family, name)) = better {
+            let hint = "Changes to this model and keeps your image. You can go back under Advanced.";
+            if action(ui, &icons::WRITE, &format!("Edit it with {name}"), true).on_hover_text(hint).clicked() {
+                self.settings.family = family;
+                edit = true;
+            }
         }
-        let Some(lora) = self.found.all(Part::Lora).iter().find(|l| models::edits_with(l).is_some()).cloned() else {
-            ui.label(theme::muted("To change it, get an editing LoRA for Krea 2"))
-                .on_hover_text("Such as Identity Edit by conradlocke. Put it into your folder for LoRAs.");
-            return;
-        };
-        let hint = format!("Krea 2 needs a LoRA for that. This adds {}.", models::name(&lora));
-        if action(ui, &icons::WRITE, "Edit it with the editing LoRA", true).on_hover_text(hint).clicked() {
-            let loras = self.loras();
-            loras.retain(|(l, _)| *l != lora); // it may be there with a strength of 0
-            loras.push((lora, 1.0));
+        if let Some(lora) = &lora {
+            let hint = format!("Keeps Krea 2, and adds the LoRA {}.", models::name(lora));
+            if action(ui, &icons::WRITE, "Edit it with Krea 2 and a LoRA", true).on_hover_text(hint).clicked() {
+                let loras = self.loras();
+                loras.retain(|(l, _)| l != lora); // it may be there with a strength of 0
+                loras.push((lora.clone(), 1.0));
+                edit = true;
+            }
+        }
+        if better.is_none() && lora.is_none() {
+            ui.label(theme::muted("To change it, get Qwen Image 2.1")).on_hover_text("Settings, Downloads has it. This model can't change images.");
+        }
+        if edit {
             self.settings.only_describe = false;
             self.enhanced = None;
             self.save_settings();

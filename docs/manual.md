@@ -156,7 +156,7 @@ Some LoRAs are there for speed, with names like "turbo" or "8 steps". When the n
 This works with **Qwen Image 2.1** and **FLUX.2 Klein**. **Krea 2** can edit too, with a LoRA made for that, such as [Identity Edit by conradlocke](https://huggingface.co/conradlocke/krea2-identity-edit). Choose the LoRA first, and "Edit this image" appears as soon as you load an image. Krea 2 takes up to two images: first the place, then who or what goes there. Check the licence on the LoRA's page, because version 2 is not for commercial use.
 
 1. Click **Load image** beside Reference, or drop an image on the window. For one you made here, right-click it and choose **Use as reference**.
-2. Leave **Edit this image** on.
+2. Leave **Edit this image** on. If you see **Edit it with Qwen Image 2.1** instead, click that: your present model can't change images, and this one can.
 3. Write what should change: `Change the night into a sunny morning. Keep everything else.`
 4. Press Generate.
 
@@ -176,7 +176,7 @@ Put a person into another place, or dress someone in the clothes from another im
 |---|---|
 | Qwen Image 2.1 | Up to 10. The best one for this |
 | FLUX.2 Klein | Up to 10 |
-| Krea 2 with an editing LoRA | Two: first the place, then the person. Still an experiment, and faces can change |
+| Krea 2 with an editing LoRA | Two: first the place, then the person |
 | MOSS-Image and Z-Image | None |
 
 1. Load the first image. It decides the shape of the new one, so start with the place or the main image.
