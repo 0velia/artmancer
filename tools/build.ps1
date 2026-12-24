@@ -18,6 +18,6 @@ $env:CUDA_PATH = $Cuda
 $env:CUDA_COMPUTE_CAP = "80"
 $env:Path = "$Cuda\bin;$env:Path"
 # Cargo does not notice that CL has changed.
-cargo clean --release -p candle-kernels
+cargo clean --release -p candle-kernels -p flash
 cargo build --release --locked -p app --features cuda
 if ($LASTEXITCODE) { throw "The build failed" }

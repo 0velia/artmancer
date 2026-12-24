@@ -12,7 +12,9 @@ $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches
 $to = "out\Artmancer"
 # On GitHub's machines the name is not a person's.
 if (-not $env:CI) {
-    $program = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes("$PWD\target\release\artmancer.exe"))
+    $bytes = [IO.File]::ReadAllBytes("$PWD\target\release\artmancer.exe")
+    # NVIDIA's asserts are stored with two bytes a letter. Without its zeros, both kinds read the same.
+    $program = [Text.Encoding]::GetEncoding(28591).GetString($bytes).Replace("`0", "")
     if ($program.IndexOf($env:USERPROFILE, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
         throw "The program has $env:USERPROFILE in it. Build it with tools\build.ps1."
     }
