@@ -27,7 +27,7 @@ Hold the pointer still over any button in the app and it tells you what it does.
 
 ## First start
 
-You need Windows 10 or 11 and an NVIDIA card, RTX 30 series or newer, with a recent driver.
+You need Windows 10 or 11 and an NVIDIA card, RTX 30 or 40 series, with a recent driver. RTX 50 comes with the next version, this one gives black images there.
 
 1. Get the zip from the [Releases page](https://github.com/0velia/artmancer/releases) and unzip **all** of it into one folder. The program needs the files beside it.
 2. Start `Artmancer.exe`. If Windows warns about an unknown publisher, choose **More info**, then **Run anyway**.

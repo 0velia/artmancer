@@ -59,7 +59,7 @@ It uses the model files you already have, such as the ones for ComfyUI. Point it
 ## What you need
 
 - Windows 10 or 11, 64-bit
-- An NVIDIA graphics card, RTX 30 series or newer, with a recent driver. Tested on an RTX 4070 Super with 12 GB and 64 GB of main memory. Reports from other cards are very welcome
+- An NVIDIA graphics card, RTX 30 or 40 series, with a recent driver. RTX 50 comes with the next version, this one gives black images there ([issue 3](https://github.com/0velia/artmancer/issues/3)). Tested on an RTX 4070 Super with 12 GB and 64 GB of main memory. Reports from other cards are very welcome
 - 6 to 19 GB of free space for each model
 
 ## Install
