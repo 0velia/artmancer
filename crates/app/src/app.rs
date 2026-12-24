@@ -16,6 +16,8 @@ use crate::icons::{self, Icon};
 use crate::models::{self, Family, Found, Part};
 use crate::person::Panel;
 use crate::quips;
+use crate::refmod_panel::{Act, RefModPanel};
+use crate::refmods::{self, RefMod};
 use crate::sizes::{self, Size};
 use crate::store::{self, Length, Settings};
 use crate::styles::{self, Library, Picker, Shelf, Style};
@@ -23,6 +25,7 @@ use crate::tasks::{self, Tasks, BUILT_IN};
 use crate::painter::{self, Painter};
 use crate::mask::Painted;
 use crate::viewer::Viewer;
+use crate::words;
 use crate::info::Info;
 use crate::theme;
 use crate::worker::{Job, News, Order, Upscale, Worker};
@@ -66,9 +69,10 @@ const TOP: f32 = 64.0;
 const PROMPT_HEIGHT: f32 = 224.0;
 /// The tabs that pull out the styles and the character.
 const TAB: f32 = 28.0;
-const TABS: [(Drawer, &str, f32, egui::Key, &str); 2] = [
+const TABS: [(Drawer, &str, f32, egui::Key, &str); 3] = [
     (Drawer::Styles, "STYLES", 116.0, egui::Key::L, "Looks to pick by an example (Ctrl+L)"),
     (Drawer::Character, "CHARACTER", 156.0, egui::Key::K, "Describe a person with lists and dice (Ctrl+K)"),
+    (Drawer::RefMods, "REFMODS", 136.0, egui::Key::R, "Your characters and styles, each from a few pictures (Ctrl+R)"),
 ];
 const DELETE: &str = "Delete: moves it to the Recycle Bin";
 const INFO: &str = "Info: the model, LoRAs, seed and everything else it was made with";
@@ -88,6 +92,7 @@ enum Page {
 enum Drawer {
     Styles,
     Character,
+    RefMods,
 }
 
 /// A picture to work from.
@@ -132,6 +137,9 @@ pub struct App {
     drawer: Option<Drawer>,
     last_drawer: Drawer,
     character: Panel,
+    refmods: RefModPanel,
+    /// The graphics card and its memory, or why there is none. `None` until that is known.
+    card: Option<Result<(String, usize), String>>,
     moodboards_problem: Option<String>,
     /// The example of the chosen style, small.
     style_picture: Option<(&'static str, egui::TextureHandle)>,
@@ -208,6 +216,8 @@ impl App {
             drawer: None,
             last_drawer: Drawer::Styles,
             character: Panel::default(),
+            refmods: RefModPanel::new(store::refmods()),
+            card: None,
             moodboards_problem: None,
             style_picture: None,
             stage: Stage::Idle,
@@ -248,7 +258,7 @@ impl App {
         app
     }
 
-    /// `APP_DEMO=reference|edit|edit-several|view|done|loading|working|preview|upscaling|upscale|writing|sizes|models|task|about|more-styles|downloads|download|gallery|styles|style|character|character-on|long|page|hidden|no-side|no-prompt|notice`: fills the screen with the
+    /// `APP_DEMO=reference|edit|edit-several|view|done|loading|working|preview|upscaling|upscale|writing|sizes|models|task|about|more-styles|downloads|download|gallery|styles|style|character|character-on|refmod|refmod-on|refmod-form|long|page|hidden|no-side|no-prompt|notice`: fills the screen with the
     /// pictures in `APP_HOME`, for looking at the design.
     #[cfg(debug_assertions)]
     fn demo(&mut self, ctx: &egui::Context) {
@@ -320,6 +330,23 @@ impl App {
             self.prompt = "The cat from".into();
             self.name_in_prompt(ctx, 1);
             self.name_in_prompt(ctx, 2);
+        }
+        if mode.starts_with("refmod") {
+            let files: Vec<PathBuf> = self.gallery.pictures.iter().filter_map(|p| p.file.clone()).collect();
+            let names = ["Old Car", "Neon Rain", "Old Knight", "Ice Age", "Diver", "Campfire"];
+            for (i, name) in names.iter().enumerate().take(files.len()) {
+                let kind = if i % 2 == 1 && i < 4 { refmods::Kind::Style } else { refmods::Kind::Character };
+                let pages = (0..=(i * 2) % 3).map(|n| refmods::Page::open(&files[(i + n) % files.len()]).expect("a picture").0).collect();
+                let file = self.refmods.shelf.save(&refmods::Album { name: name.to_string(), kind, pages }, None).expect("saved");
+                if i == 2 {
+                    self.settings.refmod = Some(file);
+                }
+            }
+            self.prompt = "Old Knight eats noodles at a street stall".into();
+            self.drawer = (mode != "refmod-on").then_some(Drawer::RefMods);
+            if mode == "refmod-form" {
+                self.refmods.demo(ctx, &files[..3.min(files.len())]);
+            }
         }
         if mode == "loading" {
             self.stage = Stage::Loading("the model", 0.45);
@@ -447,7 +474,9 @@ impl App {
     fn generate(&mut self) {
         self.notice = None;
         if let Some(n) = self.unknown_picture() {
+            let loaded = if self.edits() { self.references.len() } else { 0 };
             self.notice = Some(match self.references.len() {
+                _ if self.refmod_pictures() > 0 => format!("Your prompt names {}, but there are only {} images, with those of the RefMod.", name_of(n), loaded + self.refmod_pictures()),
                 0 => format!("Your prompt names {}, but no image is loaded. Load one in the sidebar.", name_of(n)),
                 _ if !self.edits() => format!("Your prompt names {}, but \"Edit this image\" is off.", name_of(n)),
                 count => format!("Your prompt names {}, but there {} {count} image{} in the sidebar.", name_of(n), if count == 1 { "is only" } else { "are only" }, if count == 1 { "" } else { "s" }),
@@ -517,6 +546,7 @@ impl App {
             variety: self.variety(),
             seed: self.seed.into(),
             edit: if self.edits() { self.references.iter().map(|r| r.file.clone()).collect() } else { Vec::new() },
+            refmod: self.refmod().filter(|_| self.family().edits()).map(|r| refmods::Use { file: r.file.clone(), name: r.name.clone(), kind: r.kind }),
             painted: self.references.first().filter(|_| self.edits()).and_then(|r| Some(r.painted.as_ref()?.0.clone())),
             upscale: self.upscale(),
         })));
@@ -592,7 +622,7 @@ impl App {
             text_encoder,
             task: self.task().map(String::from),
             words: self.settings.length.words(),
-            idea: self.styled(),
+            idea: words::plain(&self.styled()),
             reference: self.references.first().map(|r| (r.file.clone(), first)),
             seed: new_seed().into(),
         });
@@ -684,7 +714,7 @@ impl App {
 
     /// The first picture in the prompt that is not there.
     fn unknown_picture(&self) -> Option<usize> {
-        let count = if self.edits() { self.references.len() } else { 0 };
+        let count = if self.edits() { self.references.len() } else { 0 } + self.refmod_pictures();
         let mut unknown = None;
         rename(&self.prompt, |n| {
             if n == 0 || n > count {
@@ -708,7 +738,42 @@ impl App {
     /// Whether Enhance prompt has a say. It would turn "make the hair red" into the
     /// description of a new picture.
     fn enhances(&self) -> bool {
-        self.settings.enhance && !self.edits()
+        self.settings.enhance && !self.edits() && self.refmod_pictures() == 0
+    }
+
+    /// The chosen one, if its file is still there.
+    fn refmod(&self) -> Option<&RefMod> {
+        self.refmods.shelf.called(self.settings.refmod.as_ref()?)
+    }
+
+    /// How many of its pictures the model gets, after those that are loaded.
+    fn refmod_pictures(&self) -> usize {
+        let family = self.family();
+        let loaded = if self.edits() { self.references.len() } else { 0 };
+        self.refmod().filter(|_| family.edits()).map_or(0, |r| r.pictures.min(family.most_pictures().saturating_sub(loaded)))
+    }
+
+    fn set_refmod(&mut self, file: Option<String>) {
+        self.forget_enhanced();
+        self.settings.refmod = file;
+        self.save_settings();
+    }
+
+    fn drop_on_refmods(&mut self, ctx: &egui::Context, files: Vec<PathBuf>) {
+        if !files.is_empty() {
+            self.drawer = Some(Drawer::RefMods);
+            let acts = self.refmods.take(ctx, files);
+            self.refmod_acts(acts);
+        }
+    }
+
+    fn refmod_acts(&mut self, acts: Vec<Act>) {
+        for act in acts {
+            match act {
+                Act::Use(file) => self.set_refmod(file),
+                Act::Tell(problem) => self.notice = Some(problem),
+            }
+        }
     }
 
     /// An edited picture keeps its shape, unless the user picks another one after that.
@@ -849,6 +914,11 @@ impl App {
         self.gallery.listen();
         while let Ok(news) = self.worker.news.try_recv() {
             match news {
+                // Pictures for the help page are taken where there is none.
+                #[cfg(debug_assertions)]
+                News::Card(_) if std::env::var_os("APP_DEMO").is_some() => self.card = Some(Ok(("NVIDIA GeForce RTX 4070 SUPER".into(), 12 << 30))),
+                News::Card(card) => self.card = Some(card),
+                News::RefMod => self.refmods.shelf.look(),
                 News::Found { found, files, done } => {
                     if let Some(f) = found {
                         self.found = f;
@@ -1183,6 +1253,11 @@ impl App {
                 ui.label(RichText::new("SETTINGS").font(theme::black(20.0)));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(theme::muted(store::version())));
             });
+            match &self.card {
+                Some(Ok(card)) => drop(ui.label(theme::muted(format!("Graphics card: {}", card_name(card))))),
+                Some(Err(why)) => drop(ui.label(theme::muted(format!("No graphics card to use: {why}")).color(theme::WARN))),
+                None => {}
+            }
             ui.horizontal(|ui| {
                 for (page, name) in [(Page::Folders, "Folders"), (Page::Downloads, "Downloads"), (Page::Task, "Enhance prompt"), (Page::Styles, "Styles"), (Page::About, "About")] {
                     if ui.add(egui::Button::new(name).selected(self.page == page)).clicked() {
@@ -1286,7 +1361,12 @@ impl App {
             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, crate::NAME));
             ui.painter().galley(rect.left_center() - Vec2::new(0.0, name.size().y / 2.0), name, theme::TEXT);
             ui.add_space(4.0);
-            ui.label(theme::muted(store::VERSION).size(12.5));
+            let version = ui.label(theme::muted(store::VERSION).size(12.5));
+            match &self.card {
+                Some(Ok(card)) => drop(version.on_hover_text(format!("Uses {}", card_name(card)))),
+                Some(Err(why)) => drop(ui.label(theme::muted("No NVIDIA card").size(12.5).color(theme::WARN)).on_hover_text(format!("Images can't be made on this computer yet: {why}."))),
+                None => {}
+            }
             ui.add_space(20.0);
             let hidden = self.settings.hide_sidebar;
             let (hint, icon) = if hidden { ("Show the choices (Ctrl+B)", &icons::RIGHT) } else { ("Hide the choices (Ctrl+B)", &icons::LEFT) };
@@ -1443,6 +1523,7 @@ impl App {
                 }
                 self.style_line(ui);
                 self.character_line(ui);
+                self.refmod_line(ui);
                 self.lora_line(ui);
                 self.upscale_menu(ui);
                 self.reference_line(ui);
@@ -1826,6 +1907,10 @@ impl App {
                 self.way_to_edit(ui);
             }
             let edits = self.edits();
+            if !edits && self.refmod_pictures() > 0 {
+                ui.label(theme::muted("Not used, because a RefMod is in use"));
+                return;
+            }
             if !edits && !self.settings.enhance {
                 ui.label(theme::muted("Not used, because Enhance prompt is off"));
                 return;
@@ -1857,10 +1942,15 @@ impl App {
         }
     }
 
+    /// The best one of those that take pictures along, if the user has any.
+    fn better_family(&self) -> Option<(Family, &'static str)> {
+        let ready = |f: &Family| f.parts().iter().all(|p| self.chosen(*p).is_some());
+        [(Family::Qwen21, "Qwen Image 2.1"), (Family::Klein9, "FLUX.2 Klein"), (Family::Klein4, "FLUX.2 Klein")].into_iter().find(|(f, _)| ready(f))
+    }
+
     /// For a picture that this model cannot change: what can, best one first.
     fn way_to_edit(&mut self, ui: &mut egui::Ui) {
-        let ready = |f: &Family| f.parts().iter().all(|p| self.chosen(*p).is_some());
-        let better = [(Family::Qwen21, "Qwen Image 2.1"), (Family::Klein9, "FLUX.2 Klein"), (Family::Klein4, "FLUX.2 Klein")].into_iter().find(|(f, _)| ready(f));
+        let better = self.better_family();
         let lora = self.found.all(Part::Lora).iter().find(|l| models::edits_with(l).is_some());
         let lora = lora.filter(|_| self.family() == Family::Krea2).cloned();
         let mut edit = false;
@@ -2074,6 +2164,68 @@ impl App {
         });
     }
 
+    /// The RefMod in use. It is chosen in its own panel.
+    fn refmod_line(&mut self, ui: &mut egui::Ui) {
+        const SIDE: f32 = 84.0;
+        let Some(r) = self.refmod().cloned() else { return };
+        let (used, loaded) = (self.refmod_pictures(), if self.edits() { self.references.len() } else { 0 });
+        line(ui, "RefMod", |ui| {
+            ui.horizontal(|ui| {
+                ui.set_min_height(30.0);
+                let name = Vec2::new(ui.available_width() - 36.0, 30.0);
+                ui.allocate_ui_with_layout(name, Layout::left_to_right(Align::Center), |ui| {
+                    ui.add(egui::Label::new(&r.name).truncate());
+                });
+                if icon_button(ui, "No RefMod", &icons::CLOSE).clicked() {
+                    self.set_refmod(None);
+                }
+            });
+            ui.horizontal(|ui| {
+                let (area, picture) = ui.allocate_exact_size(Vec2::splat(SIDE), Sense::click());
+                if let Some(t) = self.refmods.shelf.card(ui.ctx(), &r.file) {
+                    square(ui, t, area);
+                }
+                if picture.on_hover_text("Show your RefMods").clicked() {
+                    self.drawer = (self.drawer != Some(Drawer::RefMods)).then_some(Drawer::RefMods);
+                }
+                ui.add_space(6.0);
+                ui.vertical(|ui| {
+                    ui.add_space(8.0);
+                    let about = ui.label(theme::muted(r.about()));
+                    if used > 0 {
+                        let numbers = if used == 1 { name_of(loaded + 1) } else { format!("{} to {}", name_of(loaded + 1), name_of(loaded + used)) };
+                        about.on_hover_text(format!("In your prompt they are {numbers}, but you don't need to name them."));
+                    }
+                    if used == 0 && !self.family().edits() {
+                        match self.better_family() {
+                            Some((family, name)) => {
+                                let hint = "This model can't take pictures along. You can go back under Advanced.";
+                                if action(ui, &icons::WRITE, &format!("Use it with {name}"), true).on_hover_text(hint).clicked() {
+                                    self.settings.family = family;
+                                    self.enhanced = None;
+                                    self.save_settings();
+                                }
+                            }
+                            None => {
+                                let hint = "This model can't take pictures along, but Qwen Image 2.1 can. Opens Downloads.";
+                                if action(ui, &icons::DOWN, "Get Qwen Image 2.1 for it", true).on_hover_text(hint).clicked() {
+                                    self.open_downloads();
+                                }
+                            }
+                        }
+                    } else if used < r.pictures {
+                        ui.label(theme::muted(format!("Only {used} of them fit beside your images")).color(theme::WARN));
+                    } else if r.kind == refmods::Kind::Character {
+                        ui.label(theme::muted("Say who it is in your prompt"));
+                    } else {
+                        ui.label(theme::muted("Your prompt says what to show"));
+                    }
+                });
+            });
+            ui.add_space(6.0);
+        });
+    }
+
     fn character_panel(&mut self, ui: &mut egui::Ui) {
         let text = self.dressed(&self.prompt);
         let mut who = self.settings.character.clone();
@@ -2241,7 +2393,7 @@ impl App {
         let writing = self.writing();
         let idle = matches!(self.stage, Stage::Idle);
         let mut on = self.settings.enhance;
-        if self.edits() {
+        if self.edits() || self.refmod_pictures() > 0 {
             ui.horizontal(|ui| {
                 ui.set_min_height(30.0);
                 let mut named = false;
@@ -2249,10 +2401,11 @@ impl App {
                     named = true;
                     String::new()
                 });
-                if self.references.len() > 1 && !named {
+                if self.edits() && self.references.len() > 1 && !named {
                     ui.label(RichText::new("Click an image to add its name here").color(theme::YELLOW));
                 } else {
-                    ui.label(theme::muted("Your words go to the model as they are"));
+                    let with = self.refmod_pictures() > 0;
+                    ui.label(theme::muted(if with { "Your words go to the model together with the RefMod" } else { "Your words go to the model as they are" }));
                 }
             });
             return;
@@ -2808,6 +2961,11 @@ fn select_all(ctx: &egui::Context, prompt: &str) {
 }
 
 /// Why there cannot be more than `most` pictures to edit.
+/// "NVIDIA GeForce RTX 4070 SUPER, 12 GB"
+fn card_name((name, memory): &(String, usize)) -> String {
+    format!("{name}, {:.0} GB", *memory as f64 / (1u64 << 30) as f64)
+}
+
 fn too_many(most: usize) -> String {
     let other = if most < 10 { " Qwen Image 2.1 takes up to 10." } else { "" };
     format!("{most} images are the most that this model can use at once.{other}")
@@ -2819,7 +2977,7 @@ fn name_of(number: usize) -> String {
 }
 
 /// The middle of a picture.
-fn square(ui: &egui::Ui, texture: &egui::TextureHandle, area: Rect) {
+pub fn square(ui: &egui::Ui, texture: &egui::TextureHandle, area: Rect) {
     let shape = texture.resolution_vec2();
     let part = Vec2::splat(shape.min_elem()) / shape / 2.0;
     let middle = Rect::from_min_max((Vec2::splat(0.5) - part).to_pos2(), (Vec2::splat(0.5) + part).to_pos2());
@@ -2880,7 +3038,7 @@ pub fn line(ui: &mut egui::Ui, name: &str, inside: impl FnOnce(&mut egui::Ui)) {
 }
 
 /// Two or more words next to each other, of which one is on. Returns another one after a click.
-fn choices<T: Copy + PartialEq>(ui: &mut egui::Ui, now: T, all: &[(T, &str, &str)]) -> Option<T> {
+pub fn choices<T: Copy + PartialEq>(ui: &mut egui::Ui, now: T, all: &[(T, &str, &str)]) -> Option<T> {
     let mut picked = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
@@ -3079,7 +3237,9 @@ impl eframe::App for App {
         self.fit_model();
         let dropped: Vec<PathBuf> = ui.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
         if !dropped.is_empty() && !self.writing() {
-            self.add_references(&ui.ctx().clone(), dropped);
+            let (refmods, pictures) = dropped.into_iter().partition(|f| self.drawer == Some(Drawer::RefMods) || refmods::is_refmod_file(f));
+            self.drop_on_refmods(ui.ctx(), refmods);
+            self.add_references(&ui.ctx().clone(), pictures);
         }
         // Ctrl+Enter still works behind it.
         let idle = matches!(self.stage, Stage::Idle);
@@ -3157,12 +3317,21 @@ impl eframe::App for App {
             let panel = Rect::from_min_size(Pos2::new(end, window.top() + TOP), Vec2::new(drawer, window.height() - TOP));
             ui.painter().rect_filled(panel, 0.0, theme::PANEL);
             let inside = Rect::from_min_max(panel.min + Vec2::splat(16.0), panel.max - Vec2::new(8.0, 12.0));
-            let name = if self.last_drawer == Drawer::Styles { "styles" } else { "character" };
+            let name = match self.last_drawer {
+                Drawer::Styles => "styles",
+                Drawer::Character => "character",
+                Drawer::RefMods => "refmods",
+            };
             ui.scope_builder(part_of(name, inside), |ui| {
                 ui.shrink_clip_rect(panel);
                 match self.last_drawer {
                     Drawer::Styles => self.styles_panel(ui),
                     Drawer::Character => self.character_panel(ui),
+                    Drawer::RefMods => {
+                        let open = !self.writing();
+                        let acts = self.refmods.show(ui, self.settings.refmod.as_deref(), open);
+                        self.refmod_acts(acts);
+                    }
                 }
             });
         }

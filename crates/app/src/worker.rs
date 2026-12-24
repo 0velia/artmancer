@@ -23,8 +23,10 @@ use seedvr2::upscale::{self, Upscaler};
 use crate::gallery;
 use crate::mask::{Painted, Patch};
 use crate::models::{self, Family, Found, Known, Part};
+use crate::refmods::{self, Album, Latent};
 use crate::sizes::{self, Size};
 use crate::store::{self, log};
+use crate::words;
 
 /// Pixels of a picture that Upscale still makes larger by itself: the largest that a
 /// model makes, and a bit.
@@ -78,10 +80,16 @@ pub struct Order {
     pub edit: Vec<PathBuf>,
     /// The part of the first one that is made new. The rest stays as it is.
     pub painted: Option<Painted>,
+    /// More pictures to take things from, after those in `edit`.
+    pub refmod: Option<refmods::Use>,
     pub upscale: Option<Upscale>,
 }
 
 pub enum News {
+    /// The name of the graphics card and its memory in bytes, or why there is none to use.
+    Card(Result<(String, usize), String>),
+    /// This file has more in it now.
+    RefMod,
     /// What was found so far, and among how many model files.
     Found { found: Option<Found>, files: usize, done: bool },
     /// What is being read from the disk, and how much of it is, from 0 to 1.
@@ -122,6 +130,12 @@ impl Worker {
                 let _ = tell_out.send(n);
                 tell_ctx.request_repaint();
             };
+            let card = gpu::card();
+            log(&match &card {
+                Ok((name, memory)) => format!("{name}, {:.1} GB", *memory as f64 / 1e9),
+                Err(e) => format!("no graphics card: {e}"),
+            });
+            tell(News::Card(card));
             let mut model: Option<Model> = None;
             let mut read: Option<ReadPrompt> = None;
             let mut upscaler = Upscaling::default();
@@ -472,8 +486,28 @@ impl Model {
     }
 }
 
+/// The first time, what the model made of the pictures goes into the file as well, for
+/// ComfyUI. Returns whether it was changed.
+fn keep_reading(q: &QwenImage21, mut album: Album, pictures: &[ToEdit], file: &Path) -> Result<bool, String> {
+    if pictures.len() < album.pages.len() || album.pages.iter().all(|p| p.latent.is_some()) {
+        return Ok(false);
+    }
+    // The user may have changed it since.
+    let now = Album::open(file)?;
+    if now.pages.len() != album.pages.len() || now.pages.iter().zip(&album.pages).any(|(a, b)| a.picture != b.picture) {
+        return Ok(false);
+    }
+    (album.name, album.kind) = (now.name, now.kind);
+    for (page, picture) in album.pages.iter_mut().zip(pictures) {
+        let Some((shape, numbers)) = q.reading(picture).map_err(|e| e.to_string())? else { return Ok(false) };
+        page.latent = Some(Latent { shape, bytes: numbers.iter().flat_map(|n| n.to_le_bytes()).collect() });
+    }
+    album.save(file)?;
+    Ok(true)
+}
+
 fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPrompt>, order: Order, stop: &AtomicBool, tell: &dyn Fn(News)) -> candle_core::Result<News> {
-    let Order { family, files, loras, prompt, style, look, character, size, steps, guidance, seed, boost, variety, edit, painted, upscale } = order;
+    let Order { family, files, loras, prompt, style, look, character, size, steps, guidance, seed, boost, variety, edit, painted, refmod, upscale } = order;
     let start = Instant::now();
     let time = |what: &str| log(&format!("{:7.1}s {what}", start.elapsed().as_secs_f32()));
     log(&format!("\n{} x {}, {steps} steps, seed {seed}", size.w, size.h));
@@ -537,6 +571,15 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
         let others = others.enumerate().map(|(i, f)| to_edit(f, size, count + i));
         edited = first.map(|f| f.map(as_it_is)).into_iter().chain(others).collect::<Result<_, _>>().map_err(candle_core::Error::msg)?;
     }
+    let mut album = None;
+    let loaded = edited.len();
+    if let Some(r) = refmod.as_ref().filter(|_| family.edits()) {
+        let all = Album::open(&r.file).map_err(candle_core::Error::msg)?;
+        let room = family.most_pictures().saturating_sub(loaded);
+        edited.extend(all.pages.iter().take(room).map(|p| as_it_is(image::DynamicImage::ImageRgb8(p.picture.clone()).into_rgba8())));
+        log(&format!("RefMod {}, {} of {} pictures", r.name, edited.len() - loaded, all.pages.len()));
+        album = Some(all);
+    }
     for (i, b) in besides.iter().enumerate() {
         let (p, v) = (&b.pixels, &b.view);
         log(&format!("editing, image {} at {} x {}, seen at {} x {}, looked at {} times", i + 1, p.width, p.height, v.width, v.height, b.pull));
@@ -554,6 +597,13 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
         Some(all) => all.preview(p),
         None => p,
     })));
+    // The user's own words are what is saved, but the models get them without what they don't know.
+    let typed = prompt;
+    let mut prompt = words::plain(&typed);
+    let look = look.map(|(words, times)| (words::plain(&words), times));
+    if let Some(r) = refmod.as_ref().filter(|_| album.is_some()) {
+        prompt = refmods::told(&prompt, &r.name, r.kind, loaded + 1, edited.len() - loaded);
+    }
     let picture = match model {
         Model::Krea2(k) => {
             k.set_loras(&loras)?;
@@ -587,7 +637,16 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
             q.set_stress(look);
             let pace = models::pace([files.image_model.as_path()].into_iter().chain(loras.iter().map(|l| l.0.as_path())));
             let prompt = if edited.is_empty() { prompt.clone() } else { rename(&prompt, |n| format!("<image{n}>")) };
-            q.picture(&prompt, &edited, renew.as_deref(), w, h, steps, pace, guidance, seed, report, show)?
+            let made = q.picture(&prompt, &edited, renew.as_deref(), w, h, steps, pace, guidance, seed, report, show)?;
+            if let (Some(r), Some(album), true) = (&refmod, album, made.is_some()) {
+                match keep_reading(q, album, &edited[loaded..], &r.file) {
+                    Ok(false) => {}
+                    Ok(true) => tell(News::RefMod),
+                    // The image matters more.
+                    Err(e) => log(&format!("the RefMod could not be completed: {e}")),
+                }
+            }
+            made
         }
     };
     let Some(p) = picture else {
@@ -607,6 +666,9 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
         let names: Vec<_> = edit.iter().map(|f| f.file_name().unwrap_or_default().to_string_lossy()).collect();
         settings += &format!(", edited from {}", names.join(" + "));
     }
+    if let Some(r) = refmod.filter(|_| family.edits()) {
+        settings += &format!(", RefMod {}", r.name);
+    }
     if partly.is_some() {
         settings += ", only the painted part";
     }
@@ -622,6 +684,7 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
     if variety > 0.0 {
         settings += &format!(", variety {variety:.1}");
     }
+    let prompt = typed;
     let p = match partly {
         Some(partly) => partly.whole(p),
         None => p,

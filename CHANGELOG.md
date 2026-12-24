@@ -2,6 +2,13 @@
 
 Every version that is sent out for testing gets its own number. It is in the window title, next to the app's name, in the log and in the zip's name.
 
+## 0.27.0
+
+- RefMods, in a panel of their own on the right edge (Ctrl+R): keep a person, an animal, a thing or a look across your images, from 1 to 10 pictures and without any training. Works with Qwen Image 2.1 and FLUX.2 Klein
+- Opens RefMod files made with Nougan_Nodes for ComfyUI when their pictures are inside. After its first image with Qwen Image 2.1, your own RefMod can be opened there too
+- Weights from ComfyUI prompts, such as (detailed text:1.4), no longer end up as words in the image. The same goes for LoRA names in angle brackets
+- Settings shows which graphics card is used. Without one that works, the app says so at the top from the start, and why
+
 ## 0.26.0 (2026-12-24)
 
 - Krea 2 edits images when you choose a LoRA made for that, such as Identity Edit by conradlocke: one image, two at once (first the place, then who or what goes there), or only a painted part. The app knows such a LoRA by the word "edit" in its name

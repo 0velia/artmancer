@@ -12,6 +12,25 @@ pub fn open() -> Result<Device> {
     Device::new_cuda(0)
 }
 
+/// The name and the memory of the card, in bytes. Takes nothing of it, unlike `open`.
+pub fn card() -> std::result::Result<(String, usize), String> {
+    #[cfg(feature = "cuda")]
+    {
+        use candle_core::cuda_backend::cudarc::driver::{result::{device, init}, DriverError};
+        #[cfg(windows)]
+        dll::load().map_err(|e| e.to_string())?;
+        let ask = || -> std::result::Result<(String, usize), DriverError> {
+            init()?;
+            let card = device::get(0)?;
+            // Safety: the card was just found.
+            Ok((device::get_name(card)?, unsafe { device::total_mem(card)? }))
+        };
+        ask().map_err(|e| format!("NVIDIA's driver found no card it can use ({e:?})"))
+    }
+    #[cfg(not(feature = "cuda"))]
+    Err("this version of the app was built without NVIDIA support".into())
+}
+
 /// Free and whole memory in bytes, where the device can tell.
 pub fn memory(device: &Device) -> Option<(usize, usize)> {
     match device {

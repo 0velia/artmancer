@@ -235,3 +235,28 @@ fn makes_only_a_part_new() -> Result<()> {
     assert_eq!(largest_difference(&all, &usual.expect("not stopped"))?, 0.0);
     Ok(())
 }
+
+/// `VAE=… REFMOD=…`: a RefMod that Nougan's nodes wrote for Qwen Image 2.1 has a picture and
+/// what ComfyUI's VAE made of it. Ours should make the same. On the GPU when there is one.
+#[test]
+#[ignore = "needs real files"]
+fn reads_pictures_as_comfyui_does() {
+    use candle_core::{DType, Device, Tensor};
+    use krea2::{gpu, qwen21_vae, weights::Weights};
+    let device = gpu::open().unwrap_or(Device::Cpu);
+    let theirs = candle_core::safetensors::load(std::env::var("REFMOD").unwrap(), &Device::Cpu).unwrap();
+    let picture = theirs["img_0"].permute((0, 3, 1, 2)).unwrap().to_dtype(DType::F32).unwrap();
+    let picture = ((picture * (2.0 / 255.0)).unwrap() - 1.0).unwrap();
+    let (_, _, h, w) = picture.dims4().unwrap();
+    let picture = Tensor::cat(&[&picture, &Tensor::ones((1, 1, h, w), DType::F32, &Device::Cpu).unwrap()], 1).unwrap();
+    let mut vae = Weights::open(&[std::env::var("VAE").unwrap()]).unwrap();
+    let ours = qwen21_vae::Encoder::load(&mut vae, 1 << 25, &device).unwrap().encode(&picture.contiguous().unwrap(), 1 << 13).unwrap();
+    let ours = qwen21_vae::as_read(&ours).unwrap().flatten_all().unwrap().to_vec1::<f32>().unwrap();
+    let theirs = theirs["lat_0"].flatten_all().unwrap().to_vec1::<f32>().unwrap();
+    assert_eq!(ours.len(), theirs.len());
+    let off = ours.iter().zip(&theirs).map(|(a, b)| (a - b).powi(2) as f64).sum::<f64>();
+    let all = theirs.iter().map(|b| b.powi(2) as f64).sum::<f64>();
+    let off = (off / all).sqrt();
+    println!("{:?}: {:.4} % apart", device.location(), off * 100.0);
+    assert!(off < 0.03);
+}

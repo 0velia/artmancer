@@ -13,12 +13,15 @@ mod models;
 mod painter;
 mod person;
 mod quips;
+mod refmod_panel;
+mod refmods;
 mod sizes;
 mod store;
 mod styles;
 mod tasks;
 mod theme;
 mod viewer;
+mod words;
 mod worker;
 
 /// Also in the window title, the log and the names of files.

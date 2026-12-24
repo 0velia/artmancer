@@ -63,6 +63,11 @@ pub fn models() -> PathBuf {
     home().join("models")
 }
 
+/// One file for each RefMod, to copy, share and back up.
+pub fn refmods() -> PathBuf {
+    home().join("user/refmods")
+}
+
 /// Every picture goes here by itself.
 pub fn pictures() -> PathBuf {
     home().join("output")
@@ -130,6 +135,8 @@ pub struct Settings {
     pub favourite_styles: BTreeSet<String>,
     /// The folder with Krea's moodboards, for more styles.
     pub moodboards: Option<PathBuf>,
+    /// The RefMod in use: the name of its file.
+    pub refmod: Option<String>,
     /// Who is in the images.
     pub character: Character,
     /// These two are not remembered: every start shows both panels.

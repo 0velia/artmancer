@@ -10,8 +10,10 @@ Everything the app can do, from the first start to fixing problems. You need onl
 - [Better prompts](#better-prompts)
 - [Styles](#styles)
 - [Characters](#characters)
+- [RefMods: your own characters and looks](#refmods)
 - [LoRAs](#loras)
 - [Editing an image](#editing-an-image)
+- [Combining several images](#combining-several-images)
 - [Changing only a part](#changing-only-a-part)
 - [Upscaling](#upscaling)
 - [Gallery and saved images](#gallery-and-saved-images)
@@ -58,7 +60,7 @@ Not happy with it? Press Generate again. You get another image from the same wor
 5. **Advanced.** The model, steps and seed. Closed at first.
 6. **Enhance prompt.** Turns a few words into a full description.
 7. **Below the image:** its seed, then info, copy the prompt, delete, preview and save. A right-click on the image shows more.
-8. **Styles and Character.** Each tab pulls out a panel.
+8. **Styles, Character and RefMods.** Each tab pulls out a panel.
 9. **Gallery and Settings.** The two buttons at the top left hide the choices and the prompt, for more room.
 10. **Your latest images.** Click a square to go back to one.
 
@@ -109,6 +111,8 @@ Switch on **Enhance prompt** and a language model on your own PC turns your few 
 
 **From a picture.** Load an image under **Reference**, or drop one on the window, and Enhance prompt describes it for you. If your model can edit, switch **Edit this image** off for this. The slide beside the picture decides which counts more: the image, or your own words. With **Only the pose** or **Only the background**, in the same menu as Short and Long, it takes just that from the picture.
 
+**Prompts made for ComfyUI** often have weights in them, such as `(detailed text:1.4)`. No model here knows those, so the app takes the brackets and numbers out and leaves the words. The same goes for `<lora:name:0.8>`.
+
 **Your own instructions.** Settings, **Enhance prompt** shows what the language model is told. Click **Copy and change** to write your own version.
 
 **Prompt boost** is there with Krea 2. It makes the image follow your prompt more closely, down to small details. 1 is the usual strength, and higher values can look overdone.
@@ -141,7 +145,38 @@ Pull out **Character** on the right edge, or press Ctrl+K. It describes a person
 - **A new one for every image** gives you someone else each time. Off, you keep the same description.
 - Your own prompt goes in too. Use it for what the lists don't have, such as what the person is doing.
 
-The text at the bottom shows what the model will read. The same description gives you a similar person, not exactly the same face each time.
+The text at the bottom shows what the model will read. The same description gives you a similar person, not exactly the same face each time. For that, use a [RefMod](#refmods).
+
+## RefMods
+
+![The RefMods panel: a wall of cards, each with a picture, a name and how many pictures are in it](pictures/manual/refmods.jpg)
+
+A RefMod keeps the same person, animal, thing or look across your images. It is a small collection of reference pictures in one file, with nothing to train, and it is ready at once. The idea and the file format come from [Nougan_Nodes](https://github.com/Winnougan/Nougan_Nodes) by Winnougan.
+
+RefMods work with **Qwen Image 2.1** and **FLUX.2 Klein**. With another model, the app offers to change.
+
+**Make one**
+
+1. Pull out **RefMods** on the right edge, or press Ctrl+R, and click **New RefMod**.
+2. Choose 1 to 10 pictures. You can also drop them on the open panel.
+3. Give it a name, choose **Character** or **Style**, and click **Save**.
+
+**Use one**
+
+1. Click its card. A second click takes it off again.
+2. Write your prompt. For a character, use the name: `Old Knight eats noodles at a street stall`. For a style, write only what the image should show.
+3. Press Generate.
+
+- **Good pictures matter most.** Take sharp ones of about 1000 × 1000 pixels or more, where the face is easy to see. The app marks those that are small.
+- **Fewer is fine.** One to four pictures are often enough. Each one makes the image slower, and needs more memory.
+- **Different clothes?** Say so in the prompt: `wearing a red raincoat`.
+- **Together with your own images.** You can load images to edit as well. They come first, and together there can be 10.
+- **Change or delete one** with the pencil that appears on its card.
+- While you use one, your words go to the model without Enhance prompt.
+
+**RefMods from ComfyUI.** Choose a RefMod file under New RefMod, or drop it on the window. The app makes a copy and leaves yours as it is. It opens all that have their pictures inside, such as those for Qwen Image 2.1.
+
+**The other way round.** Yours are in `user\refmods`, one file for each, so you can copy and share them. After its first image with Qwen Image 2.1, a RefMod can be opened by Nougan's nodes for that model too. The pictures are inside the file, so whoever gets it can see them.
 
 ## LoRAs
 
@@ -279,6 +314,7 @@ Nobody needs these to make an image. The app sets steps and guidance to what sui
 | Ctrl+G | Gallery |
 | Ctrl+L | Styles |
 | Ctrl+K | Character |
+| Ctrl+R | RefMods |
 | Ctrl+B | Hide or show the choices |
 | Ctrl+J | Hide or show the prompt |
 | F11 | Full screen |
@@ -295,6 +331,7 @@ Everything is in the folder you unzipped:
 | `output` | Your images |
 | `models` | What the app downloaded |
 | `user\settings` | Your settings |
+| `user\refmods` | Your RefMods, one file for each |
 | `user\prompts` | Your own instructions for Enhance prompt |
 | `user\logs` | The log, for reporting problems |
 
@@ -313,6 +350,8 @@ If Artmancer isn't allowed to write in its folder, for example under Program Fil
 **A model doesn't show up.** Settings, Folders says what was found and what is missing. It has to be a `.safetensors` file of one of the models above. Other models, such as SDXL or FLUX.1, don't work in Artmancer.
 
 **It says a library was not found.** Unzip all files into one folder, and don't move `Artmancer.exe` out of it. If it names `nvcuda.dll`, install NVIDIA's current driver.
+
+**"No NVIDIA card" beside the version number.** Point at it, and it says why. AMD and Intel cards don't work yet.
 
 **The images look rough or overcooked.** You may have two things for few steps at once, such as a turbo model and a turbo LoRA. Take one off. Lowering LoRAs, the style or Prompt boost can help too.
 

@@ -9,7 +9,7 @@ use candle_core::{DType, Device, Error, Result, Tensor};
 use crate::laps::note;
 use crate::pipeline::{fitting, is_full, shrink, Files, Picture, Preview, Progress};
 use crate::qwen21::{Edited, Qwen21};
-use crate::qwen21_vae::{Decoder, Encoder};
+use crate::qwen21_vae::{self, Decoder, Encoder};
 use crate::sampling::{self, Kept, Pace, QWEN21_COMPRESSION};
 use crate::text::{Config, Prompts, TextEncoder, PICTURE};
 use crate::vision::{self, Eyes, Sight};
@@ -217,6 +217,15 @@ impl QwenImage21 {
         note(format!("the VAE read the image in {:.1} s", time.elapsed().as_secs_f32()));
         self.edited.push((key, latent.clone()));
         Ok(latent)
+    }
+
+    /// What the VAE made of a picture that was just edited, before anything is evened out:
+    /// the shape, and the numbers. This is how ComfyUI keeps it.
+    pub fn reading(&self, picture: &ToEdit) -> Result<Option<(Vec<usize>, Vec<f32>)>> {
+        let key = picture.key();
+        let Some((_, latent)) = self.edited.iter().find(|(k, _)| *k == key) else { return Ok(None) };
+        let latent = qwen21_vae::as_read(latent)?;
+        Ok(Some((latent.dims().to_vec(), latent.flatten_all()?.to_vec1()?)))
     }
 
     /// `edit` has pictures to change or to take things from, instead of a new one from

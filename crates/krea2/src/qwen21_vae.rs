@@ -27,6 +27,12 @@ const STD: [f32; CHANNELS] = [
 /// Blocks after the middle one. All but the last double the size.
 const BLOCKS: usize = 5;
 
+/// A latent as it was before `Encoder::encode` evened it out, in main memory.
+pub fn as_read(latent: &Tensor) -> Result<Tensor> {
+    let row = |v: &[f32]| Tensor::from_slice(v, (1, CHANNELS, 1, 1), &Device::Cpu);
+    latent.to_device(&Device::Cpu)?.to_dtype(DType::F32)?.broadcast_mul(&row(&STD)?)?.broadcast_add(&row(&MEAN)?)
+}
+
 /// The name in ComfyUI's file for a name in the official file.
 pub fn comfy_name(official: &str) -> String {
     if let Some(rest) = official.strip_prefix("quant_conv.") {
