@@ -24,3 +24,15 @@ powershell -ExecutionPolicy Bypass -File tools\pack.ps1 -Cuda $env:CUDA_PATH
 ```
 
 The last line puts the program, NVIDIA's libraries and all licences into `out\Artmancer`, and makes the zip.
+
+## Adding another engine, for example for AMD cards
+
+The window never touches a model. It sends a `Job` to `crates/app/src/worker.rs` and hears `News` back, so another engine only has to fit in there.
+
+- **What goes in**: `Job::Picture` holds an `Order`: the three model files, LoRAs with their strength, prompt, size, steps, guidance, seed, and images to edit. Boost, variety, a stressed look and painted parts change how our own models calculate. An engine that cannot do them can leave them out, but then hide their controls too.
+- **What comes back**: a `Picture`, which is width, height and RGB bytes. On the way, `report(Progress::Step(n))` after each step, which returns false when the user pressed Stop, and `show(Preview { .. })` for an early look if there is one.
+- **Where to plug it in**: `enum Model` with `load`, and the `match model` inside `make`. Around that, `make` already saves the image, writes the log, puts painted parts back and runs the upscaler.
+- **What else uses the card**: `krea2::gpu::open` at the start of `make` refuses to work without CUDA, so it has to go or learn about the other card. Enhance prompt (`enhance`) and Upscale (`crates/seedvr2`) also run on candle, and need an engine of their own, or a switch that hides them.
+- **Finding files**: `krea2::recognise` tells what a safetensors file holds. It uses no graphics card and can stay. It does not know GGUF.
+
+Start with one model, text to image, without LoRAs. When that works, open an issue and show it.
