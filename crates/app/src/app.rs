@@ -456,7 +456,7 @@ impl App {
         }
         let most = self.family().most_pictures();
         if self.edits() && self.references.len() > most {
-            self.notice = Some(format!("This model can use {most} images at once, and there are {} in the sidebar.", self.references.len()));
+            self.notice = Some(too_many(most));
             return;
         }
         self.follow_files();
@@ -599,14 +599,16 @@ impl App {
 
     /// Pictures join those that are edited. Only one is of use for a prompt.
     fn add_references(&mut self, ctx: &egui::Context, files: Vec<PathBuf>) {
+        let several = files.len() > 1;
         for file in files {
-            if self.references.is_empty() || !self.edits() {
+            let most = self.family().most_pictures();
+            if self.references.is_empty() || !self.edits() || (most == 1 && !several) {
                 self.refer_to(ctx, file);
                 if !self.edits() {
                     return;
                 }
-            } else if self.references.len() >= self.family().most_pictures() {
-                self.notice = Some(format!("{} images are the most that this model can use at once.", self.family().most_pictures()));
+            } else if self.references.len() >= most {
+                self.notice = Some(too_many(most));
                 return;
             } else if !self.add_reference(ctx, file) {
                 return;
@@ -2143,7 +2145,7 @@ impl App {
         } else {
             "Writes the prompt from an image, with or without your words. You can also drop one on the window."
         };
-        let adds = self.edits();
+        let adds = self.edits() && self.family().most_pictures() > 1;
         let room = !adds || self.references.len() < self.family().most_pictures();
         if action(ui, &icons::LOAD, if adds { "Add image" } else { "Load image" }, room).on_hover_text(hint).clicked() {
             let kinds = ["png", "jpg", "jpeg"];
@@ -2712,6 +2714,14 @@ fn select_all(ctx: &egui::Context, prompt: &str) {
     state.cursor.set_char_range(Some(egui::text::CCursorRange::two(at(0), at(prompt.chars().count()))));
     state.store(ctx, id);
     ctx.memory_mut(|m| m.request_focus(id));
+}
+
+/// Why there cannot be more than `most` pictures to edit.
+fn too_many(most: usize) -> String {
+    match most {
+        1 => "This model edits one image at a time. For several, choose Qwen Image 2.1 under Advanced.".into(),
+        _ => format!("{most} images are the most that this model can use at once."),
+    }
 }
 
 /// How the prompt calls a picture that is edited.
