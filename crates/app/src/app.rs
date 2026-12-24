@@ -1931,7 +1931,7 @@ impl App {
         line(ui, "Reference", |ui| {
             let Some(texture) = self.references.first().map(|r| r.texture.clone()) else {
                 self.load_image(ui);
-                let can = if self.can_edit() { "Edit, combine, paint over a part, or remix it" } else { "Remix it, paint over a part, or describe it" };
+                let can = if self.can_edit() { "Edit, combine, paint over a part, or image to image" } else { "Image to image, paint over a part, or describe it" };
                 ui.label(theme::muted(can));
                 return;
             };
@@ -1955,7 +1955,7 @@ impl App {
             });
             let ways = [
                 (With::Edit, "Edit", "Changes the image as your prompt says, and keeps the rest. With several, name them: the woman from <image_1> in the dress from <image_2>."),
-                (With::Remix, "Remix", "Image to image: starts from this image instead of from nothing. Describe the whole image you want."),
+                (With::Remix, "Remix", "Image to image: covers this image with noise and paints it again with your prompt. Describe the whole image you want. Denoise sets how much may change."),
                 (With::Describe, "Describe", "Only writes a prompt from it, and makes a new image."),
             ];
             let ways = if self.can_edit() { &ways[..] } else { &ways[1..] };
@@ -1968,6 +1968,11 @@ impl App {
                 self.unfollow();
                 self.save_settings();
             }
+            ui.label(theme::muted(match self.with_picture() {
+                With::Edit => "Changes what you ask for, and keeps the rest",
+                With::Remix => "Image to image: paints it again with your prompt",
+                With::Describe => "Turns it into words, for a new image",
+            }));
             if self.with_picture() == With::Describe && !self.can_edit() {
                 self.way_to_edit(ui);
             }
