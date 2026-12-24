@@ -599,10 +599,9 @@ impl App {
 
     /// Pictures join those that are edited. Only one is of use for a prompt.
     fn add_references(&mut self, ctx: &egui::Context, files: Vec<PathBuf>) {
-        let several = files.len() > 1;
         for file in files {
             let most = self.family().most_pictures();
-            if self.references.is_empty() || !self.edits() || (most == 1 && !several) {
+            if self.references.is_empty() || !self.edits() {
                 self.refer_to(ctx, file);
                 if !self.edits() {
                     return;
@@ -1785,8 +1784,12 @@ impl App {
             ui.horizontal(|ui| {
                 self.load_image(ui);
                 let most = self.family().most_pictures();
-                if self.edits() && most > 1 {
-                    ui.label(theme::muted(format!("{} of {most}", self.references.len()))).on_hover_text(format!("This model can use up to {most} images in one edit"));
+                if self.edits() {
+                    ui.label(theme::muted(format!("{} of {most}", self.references.len()))).on_hover_text(if self.family() == Family::Krea2 {
+                        "Krea 2 can use two images: first the place, then who or what goes there".into()
+                    } else {
+                        format!("This model can use up to {most} images in one edit")
+                    });
                 }
                 if icon_button(ui, if self.references.len() > 1 { "Leave all images out" } else { "Leave the image out" }, &icons::CLOSE).clicked() {
                     self.references.clear();
@@ -2149,7 +2152,7 @@ impl App {
         } else {
             "Writes the prompt from an image, with or without your words. You can also drop one on the window."
         };
-        let adds = self.edits() && self.family().most_pictures() > 1;
+        let adds = self.edits();
         let room = !adds || self.references.len() < self.family().most_pictures();
         if action(ui, &icons::LOAD, if adds { "Add image" } else { "Load image" }, room).on_hover_text(hint).clicked() {
             let kinds = ["png", "jpg", "jpeg"];
@@ -2731,10 +2734,8 @@ fn select_all(ctx: &egui::Context, prompt: &str) {
 
 /// Why there cannot be more than `most` pictures to edit.
 fn too_many(most: usize) -> String {
-    match most {
-        1 => "This model edits one image at a time. For several, choose Qwen Image 2.1 under Advanced.".into(),
-        _ => format!("{most} images are the most that this model can use at once."),
-    }
+    let other = if most < 10 { " Qwen Image 2.1 takes up to 10." } else { "" };
+    format!("{most} images are the most that this model can use at once.{other}")
 }
 
 /// How the prompt calls a picture that is edited.

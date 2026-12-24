@@ -4,7 +4,7 @@ Every version that is sent out for testing gets its own number. It is in the win
 
 ## 0.26.0 (not out yet)
 
-- Krea 2 edits images when you choose a LoRA made for that, such as Identity Edit by conradlocke: one image at a time, or only a painted part of it. The app knows such a LoRA by the word "edit" in its name
+- Krea 2 edits images when you choose a LoRA made for that, such as Identity Edit by conradlocke: one image, two at once (first the place, then who or what goes there), or only a painted part. The app knows such a LoRA by the word "edit" in its name
 - An open drawer closes when an image starts, so the image gets the room
 - While a model loads, there is something to read. Settings, About has a switch for it
 - With several images to edit, the app counts them, and says how to name them in the prompt

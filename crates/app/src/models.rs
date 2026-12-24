@@ -100,10 +100,9 @@ impl Family {
         self == Family::Qwen21 || self.is_klein()
     }
 
-    /// How many pictures it can use at once. The LoRAs for editing with Krea 2 can take two,
-    /// but then faces change, so that is left to the others.
+    /// How many pictures it can use at once.
     pub fn most_pictures(self) -> usize {
-        if self == Family::Krea2 { 1 } else { 10 }
+        if self == Family::Krea2 { 2 } else { 10 }
     }
 
     /// Steps, and how hard to steer, for these files: what is made to be quick needs few
