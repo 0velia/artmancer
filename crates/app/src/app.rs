@@ -2035,7 +2035,7 @@ impl App {
                 ui.spacing_mut().slider_width = 128.0;
                 ui.spacing_mut().interact_size.y = 28.0;
                 let slider = rail(ui, egui::Slider::new(&mut denoise, 0.05..=1.0).step_by(0.05).fixed_decimals(2));
-                let slider = slider.on_hover_text("How much of the image may change, as in ComfyUI. Up to 0.35 the changes stay small, above 0.5 new things appear, from 0.8 the composition changes too, and at 1 nothing is left of it.");
+                let slider = slider.on_hover_text("How much of the image may change, as in ComfyUI. Up to 0.35 the changes stay small, above 0.5 new things appear, from 0.7 the composition changes too, and at 1 nothing is left of it.");
                 if slider.changed() {
                     self.settings.denoise = Some(denoise);
                 }
@@ -2045,7 +2045,7 @@ impl App {
                 ui.label(theme::muted(match denoise {
                     d if d < 0.375 => "Keeps nearly everything",
                     d if d < 0.525 => "Same things, new look",
-                    d if d < 0.775 => "Same composition, new things",
+                    d if d < 0.675 => "Same composition, new things",
                     d if d < 0.95 => "Keeps rough shapes",
                     _ => "Keeps nothing of it",
                 }));
