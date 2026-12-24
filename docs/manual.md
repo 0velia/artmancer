@@ -176,7 +176,7 @@ Put a person into another place, or dress someone in the clothes from another im
 |---|---|
 | Qwen Image 2.1 | Up to 10. The best one for this |
 | FLUX.2 Klein | Up to 10 |
-| Krea 2 with an editing LoRA | Two: first the place, then the person |
+| Krea 2 with an editing LoRA | Two: first the place, then who or what goes there |
 | MOSS-Image and Z-Image | None |
 
 1. Load the first image. The new one starts out with its shape, so begin with the place or the main image. You can pick another shape afterwards: click the large yellow size.
@@ -187,6 +187,7 @@ Put a person into another place, or dress someone in the clothes from another im
 
 4. Press Generate.
 
+- **Works with things, too.** Give someone a toy, a hat or a guitar from another image, and say what the hands do: `hugging the plushie from <image_2> with both arms`.
 - **Say what comes from which image.** `The dress from <image_2>` works better than "use both images".
 - **Every image should have a job.** Leave out those you don't mention.
 - **Fewer is easier.** With two or three images the details survive best.
