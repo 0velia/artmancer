@@ -164,7 +164,11 @@ The original is never changed. The result is a new image. Saying what should sta
 
 **Moving someone to another place?** Describe the pose too: `The same person sitting upright on a chair in a cafe, both hands around a cup`. What you don't mention stays as it was, so a hand that leaned on a fence may end up in the middle of a table.
 
-**If the image looks funky, roll again.** Editing is harder than making a new image, and the first try isn't always right. Press Generate once more: the next one is often fine.
+Three rules help most of the time:
+
+- **Looks funky? Roll again.** Editing is harder than making a new image, and the first try isn't always right. Press Generate once more: the next one is often fine.
+- **Not enough room? Make the room.** If someone barely fits into an upright image, pick a wide shape after loading it. The model then adds the rest of the scene by itself.
+- **Not enough details? Upscale and roll again.** In a small image, small things have only a few pixels. Edit the upscaled one, and there is room for stitches, letters and fingers.
 
 While you edit, your words go to the model exactly as you write them, without Enhance prompt.
 
@@ -192,7 +196,6 @@ Put a person into another place, or dress someone in the clothes from another im
 - **Every image should have a job.** Leave out those you don't mention.
 - **Fewer is easier.** With two or three images the details survive best.
 - **Give people a real spot.** "Sitting" needs a seat that is in the image: `sitting on the chair at the left table`. Otherwise they sit on air. If someone comes out too large for the room, add `seen from head to toe`.
-- **Not enough room? Make the room.** If someone barely fits into an upright image, pick a wide shape after loading it. The model then adds the rest of the room by itself.
 
 ## Changing only a part
 
