@@ -180,7 +180,7 @@ RefMods work with **Qwen Image 2.1** and **FLUX.2 Klein**. With another model, t
 
 ## LoRAs
 
-A LoRA is a small file that teaches a model a style, a person or a trick. Put them in one of your model folders, and a **LoRA** line appears. It only offers the ones made for the model you have chosen.
+A LoRA is a small file that teaches a model a style, a person or a trick. Put them in one of your model folders, and you can choose them in the **LoRA** line. It only offers the ones made for the model you have chosen.
 
 Click **Add** and pick one, or several. The slider sets how strongly it changes the image. 1 is usual. Go lower if it takes over.
 

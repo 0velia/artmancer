@@ -1573,10 +1573,18 @@ impl App {
         }
     }
 
-    /// Only there when the user has LoRAs for this kind of model.
     fn lora_line(&mut self, ui: &mut egui::Ui) {
         let all = self.found.all(self.family().lora()).to_vec();
         if all.is_empty() && self.loras().is_empty() {
+            // Some thought that there are none in the app, because nothing said so.
+            line(ui, "LoRA", |ui| {
+                ui.set_min_height(30.0);
+                if self.looking.is_some() {
+                    ui.label(theme::muted("Looking…"));
+                } else if action(ui, &icons::FOLDER, "None for this model yet", true).on_hover_text("Put LoRAs in one of your model folders, and they can be chosen here, as many as you like. Shows your folders.").clicked() {
+                    (self.show_settings, self.page) = (true, Page::Folders);
+                }
+            });
             return;
         }
         line(ui, "LoRA", |ui| {
@@ -1874,7 +1882,11 @@ impl App {
         let top = ui.cursor().top();
         line(ui, "Reference", |ui| {
             let Some(texture) = self.references.first().map(|r| r.texture.clone()) else {
-                return self.load_image(ui);
+                self.load_image(ui);
+                if self.can_edit() {
+                    ui.label(theme::muted("To change it, combine several, or paint over a part"));
+                }
+                return;
             };
             ui.horizontal(|ui| {
                 if self.edits() {
