@@ -118,7 +118,8 @@ footer{display:grid;grid-template-columns:minmax(120px,300px) minmax(0,1fr);gap:
 footer p{margin-top:18px;max-width:60ch}
 .links{display:flex;flex-wrap:wrap;gap:8px 26px}
 
-@media(max-width:1000px){nav{display:none}.get{margin-left:auto}.more{grid-template-columns:1fr 1fr}}
+@media(max-width:1000px){nav a:not(:last-child){display:none}.more{grid-template-columns:1fr 1fr}}
+@media(max-width:560px){nav{display:none}.get{margin-left:auto}}
 @media(max-width:760px){
   .hero{min-height:calc(100svh - 60px)}
   .shade{background:linear-gradient(0deg,rgb(0 0 0/.92) 20%,rgb(0 0 0/.15) 60%,rgb(0 0 0/.78))}
