@@ -239,6 +239,9 @@ fn whole(w: &mut Weights, name: &str, device: &Device) -> Result<Linear> {
     Ok(Linear::new(w.take(&format!("{name}.weight"), dtype)?, bias))
 }
 
+/// The speeds of the positions, which are calculated here.
+const SPEEDS: &str = "rope.bands";
+
 pub struct Moss {
     device: Device,
     dtype: DType,
@@ -258,12 +261,6 @@ impl Moss {
         if layers == 0 {
             candle_core::bail!("this file does not hold MOSS-Image")
         }
-        let mut blocks = Vec::with_capacity(layers);
-        for i in 0..layers {
-            tell(i as f32 / layers as f32);
-            blocks.push(Block::load(w, &format!("layers.{i}"), true, device)?);
-        }
-        note(format!("reading the file {:.1} s, converting {:.1} s", w.time.reading.as_secs_f32(), w.time.converting.as_secs_f32()));
         let ends = Ends {
             first: whole(w, "video_embedder", device)?,
             text: whole(w, "text_embedder.proj", device)?,
@@ -274,8 +271,17 @@ impl Moss {
             last_norm: Norm::load(w, "final_norm_video")?,
             last: whole(w, "final_linear_video", device)?,
         };
-        // The speeds of the positions, which are calculated here.
-        if let Some(name) = w.unused().find(|n| *n != "rope.bands") {
+        w.nothing_new(&["layers.", SPEEDS])?;
+        let mut blocks = Vec::with_capacity(layers);
+        for i in 0..layers {
+            tell(i as f32 / layers as f32);
+            blocks.push(Block::load(w, &format!("layers.{i}"), true, device)?);
+            if i == 0 {
+                w.nothing_new(&[SPEEDS])?;
+            }
+        }
+        note(format!("reading the file {:.1} s, converting {:.1} s", w.time.reading.as_secs_f32(), w.time.converting.as_secs_f32()));
+        if let Some(name) = w.unused().find(|n| *n != SPEEDS) {
             candle_core::bail!("the model file has parts this app does not know, such as {name}")
         }
         let dtype = if device.is_cpu() { DType::F32 } else { DType::BF16 };

@@ -246,7 +246,7 @@ impl App {
         app
     }
 
-    /// `APP_DEMO=reference|edit|edit-several|view|done|loading|working|preview|upscaling|upscale|writing|sizes|models|task|about|more-styles|downloads|download|gallery|styles|style|character|character-on|page|hidden|no-side|no-prompt|notice`: fills the screen with the
+    /// `APP_DEMO=reference|edit|edit-several|view|done|loading|working|preview|upscaling|upscale|writing|sizes|models|task|about|more-styles|downloads|download|gallery|styles|style|character|character-on|long|page|hidden|no-side|no-prompt|notice`: fills the screen with the
     /// pictures in `APP_HOME`, for looking at the design.
     #[cfg(debug_assertions)]
     fn demo(&mut self, ctx: &egui::Context) {
@@ -321,6 +321,10 @@ impl App {
         }
         if mode == "loading" {
             self.stage = Stage::Loading("the model", 0.45);
+        }
+        if mode == "long" {
+            self.settings.enhance = true;
+            self.prompt = "a long and detailed prompt with many words, ".repeat(40);
         }
         if mode == "writing" {
             self.stage = Stage::Writing;
@@ -784,6 +788,13 @@ impl App {
     /// Whether there is anything to make a picture from.
     fn has_words(&self) -> bool {
         !self.prompt.trim().is_empty() || self.settings.character.on || (self.enhances() && !self.references.is_empty())
+    }
+
+    /// Whether Enhance prompt would only shorten what is in the box. Nothing is said about
+    /// what it wrote itself, or what is used as it is.
+    fn is_detailed(&self) -> bool {
+        let new = self.idea.is_none() && self.enhanced.as_ref() != Some(&self.prompt);
+        self.enhances() && !self.writing() && new && self.prompt.split_whitespace().nth(Length::Long.words().1).is_some()
     }
 
     /// The model that enhances prompts: the user's choice, or the text encoder.
@@ -1695,6 +1706,8 @@ impl App {
     fn prompt_bar(&mut self, ui: &mut egui::Ui) {
         // Whether there is a second row of buttons.
         let second = self.settings.enhance || self.boosts();
+        let detailed = self.is_detailed();
+        let buttons = if second { 60.0 } else { 30.0 } + if detailed { 20.0 } else { 0.0 };
         let writing = self.writing();
         let hint = match (self.edits(), self.references.len()) {
             (true, _) if self.references[0].painted.is_some() => "Write what the painted part should become",
@@ -1713,7 +1726,7 @@ impl App {
         // Lines are a whole number of pixels high.
         let dots = ui.pixels_per_point();
         let row = (ui.fonts_mut(|f| f.row_height(&FontId::proportional(16.0))) * dots).round() / dots;
-        let text = ((ui.available_height() - if second { 66.0 } else { 38.0 }) / row).floor() * row + 2.0;
+        let text = ((ui.available_height() - buttons - if second { 6.0 } else { 8.0 }) / row).floor() * row + 2.0;
         let whole = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), text));
         let area = whole.with_max_x(whole.right() - 34.0);
         ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
@@ -1732,7 +1745,14 @@ impl App {
         }
         ui.spacing_mut().item_spacing.y = 0.0;
         // The buttons stand at the end, whatever is left between.
-        ui.add_space((ui.available_height() - if second { 60.0 } else { 30.0 }).max(0.0));
+        ui.add_space((ui.available_height() - buttons).max(0.0));
+        if detailed {
+            ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 20.0), Layout::left_to_right(Align::Center), |ui| {
+                ui.set_min_height(20.0);
+                let words = if ui.available_width() > 420.0 { "Your prompt is detailed already, so try it without Enhance prompt too" } else { "Detailed already: try it without Enhance" };
+                ui.add(egui::Label::new(theme::muted(words)).truncate());
+            });
+        }
         self.enhance_row(ui);
     }
 

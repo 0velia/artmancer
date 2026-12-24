@@ -250,6 +250,9 @@ fn whole(w: &mut Weights, name: &str, device: &Device) -> Result<Linear> {
 /// The text as the blocks need it, ready for every step.
 pub struct Read(Tensor);
 
+/// Some files have this norm, which the model never uses.
+const SPARE: &str = "norm_final.weight";
+
 pub struct ZImage {
     device: Device,
     dtype: DType,
@@ -270,12 +273,6 @@ impl ZImage {
         if layers == 0 || !w.has("cap_pad_token") {
             candle_core::bail!("this file does not hold Z-Image")
         }
-        let mut blocks = Vec::with_capacity(layers);
-        for i in 0..layers {
-            tell(i as f32 / layers as f32);
-            blocks.push(Block::load(w, &format!("layers.{i}"), device)?);
-        }
-        note(format!("reading the file {:.1} s, converting {:.1} s", w.time.reading.as_secs_f32(), w.time.converting.as_secs_f32()));
         let dtype = if device.is_cpu() { DType::F32 } else { DType::BF16 };
         let mut group = |name: &str| (0..count(w, name)).map(|i| Block::load(w, &format!("{name}.{i}"), device)).collect::<Result<Vec<_>>>();
         let (picture_blocks, text_blocks) = (group("noise_refiner")?, group("context_refiner")?);
@@ -293,8 +290,17 @@ impl ZImage {
             last_adjust: whole(w, &format!("{last}.adaLN_modulation.1"), device)?,
             last: whole(w, &format!("{last}.linear"), device)?,
         };
-        // Some files have one norm that the model never uses.
-        if let Some(name) = w.unused().find(|n| *n != "norm_final.weight") {
+        w.nothing_new(&["layers.", SPARE])?;
+        let mut blocks = Vec::with_capacity(layers);
+        for i in 0..layers {
+            tell(i as f32 / layers as f32);
+            blocks.push(Block::load(w, &format!("layers.{i}"), device)?);
+            if i == 0 {
+                w.nothing_new(&[SPARE])?;
+            }
+        }
+        note(format!("reading the file {:.1} s, converting {:.1} s", w.time.reading.as_secs_f32(), w.time.converting.as_secs_f32()));
+        if let Some(name) = w.unused().find(|n| *n != SPARE) {
             candle_core::bail!("the model file has parts this app does not know, such as {name}")
         }
         Ok(Self { device: device.clone(), dtype, ends, ends_awake: None, blocks: Stack::new(blocks, resident, device) })

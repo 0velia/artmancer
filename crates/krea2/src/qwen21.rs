@@ -317,12 +317,6 @@ impl Qwen21 {
         if layers == 0 || !w.has("txt_in.text_norm.weight") {
             candle_core::bail!("this file does not hold Qwen Image 2.1")
         }
-        let mut blocks = Vec::with_capacity(layers);
-        for i in 0..layers {
-            tell(i as f32 / layers as f32);
-            blocks.push(Block::load(w, &format!("transformer_blocks.{i}"), device)?);
-        }
-        note(format!("reading the file {:.1} s, converting {:.1} s", w.time.reading.as_secs_f32(), w.time.converting.as_secs_f32()));
         let dtype = if device.is_cpu() { DType::F32 } else { DType::BF16 };
         // These stay in 16 bits: they are small, and an error in the time or in the last
         // layer reaches every pixel.
@@ -337,6 +331,16 @@ impl Qwen21 {
             // Stored as the difference from one.
             text_norm: (w.take("txt_in.text_norm.weight", DType::F32)? + 1.0)?,
         };
+        w.nothing_new(&["transformer_blocks."])?;
+        let mut blocks = Vec::with_capacity(layers);
+        for i in 0..layers {
+            tell(i as f32 / layers as f32);
+            blocks.push(Block::load(w, &format!("transformer_blocks.{i}"), device)?);
+            if i == 0 {
+                w.nothing_new(&[])?;
+            }
+        }
+        note(format!("reading the file {:.1} s, converting {:.1} s", w.time.reading.as_secs_f32(), w.time.converting.as_secs_f32()));
         if let Some(name) = w.unused().next() {
             candle_core::bail!("the model file has parts this app does not know, such as {name}")
         }

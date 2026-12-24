@@ -2,6 +2,11 @@
 
 Every version that is sent out for testing gets its own number. It is in the window title, next to the app's name, in the log and in the zip's name.
 
+## 0.25.2 (not out yet)
+
+- When a model file has parts the app does not know, it says so after the first block, and not after the whole file was read
+- With more than 250 words in the prompt box, a line suggests trying them without Enhance prompt, which would shorten them
+
 ## 0.25.1 (2026-12-24)
 
 - Opens newer files made for ComfyUI that name a way of calculating attention, such as MOSS-Image and Qwen Image 2.1 Turbo from Downloads. They were refused before

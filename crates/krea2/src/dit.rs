@@ -292,6 +292,14 @@ impl Dit {
         let core = |w: &mut Weights, name: String| Core::load(w, &name, cfg.txtkvheads, cfg.max_scores, dtype, None);
         let layerwise = (0..2).map(|i| core(w, format!("txtfusion.layerwise_blocks.{i}"))).collect::<Result<_>>()?;
         let refiner = (0..2).map(|i| core(w, format!("txtfusion.refiner_blocks.{i}"))).collect::<Result<_>>()?;
+        let mut l = |name: &str, bias| linear(w, name, bias, dtype);
+        let (first, projector, last) = (l("first", true)?, l("txtfusion.projector", false)?, l("last.linear", true)?);
+        let tmlp = [l("tmlp.0", true)?, l("tmlp.2", true)?];
+        let tproj = l("tproj.1", true)?;
+        let txtmlp = [l("txtmlp.1", true)?, l("txtmlp.3", true)?];
+        let (txtnorm, last_norm) = (RmsNorm::load(w, "txtmlp.0")?, RmsNorm::load(w, "last.norm")?);
+        let last_mod = w.take("last.modulation.lin", dtype)?;
+        w.nothing_new(&["blocks."])?;
         let mut blocks = Vec::with_capacity(cfg.layers);
         for i in 0..cfg.layers {
             tell(i as f32 / cfg.layers as f32);
@@ -300,15 +308,11 @@ impl Dit {
                 modulation: w.take(&format!("{name}.mod.lin"), dtype)?,
                 core: Core::load(w, &name, cfg.kvheads, cfg.max_scores, dtype, squeeze.map(|kind| (kind, device)))?,
             });
+            if i == 0 {
+                w.nothing_new(&[])?;
+            }
         }
         note(format!("reading the file {:.1} s, converting {:.1} s", w.time.reading.as_secs_f32(), w.time.converting.as_secs_f32()));
-        let mut l = |name: &str, bias| linear(w, name, bias, dtype);
-        let (first, projector, last) = (l("first", true)?, l("txtfusion.projector", false)?, l("last.linear", true)?);
-        let tmlp = [l("tmlp.0", true)?, l("tmlp.2", true)?];
-        let tproj = l("tproj.1", true)?;
-        let txtmlp = [l("txtmlp.1", true)?, l("txtmlp.3", true)?];
-        let (txtnorm, last_norm) = (RmsNorm::load(w, "txtmlp.0")?, RmsNorm::load(w, "last.norm")?);
-        let last_mod = w.take("last.modulation.lin", dtype)?;
         if let Some(name) = w.unused().next() {
             candle_core::bail!("the model file has parts this app does not know, such as {name}")
         }

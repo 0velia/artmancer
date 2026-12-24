@@ -298,6 +298,16 @@ impl Klein {
         if doubles == 0 || singles == 0 || !w.has("double_stream_modulation_img.lin.weight") || w.has("guidance_in.in_layer.weight") {
             candle_core::bail!("this file does not hold FLUX.2 Klein")
         }
+        let mut l = |name: &str| whole(w, name, device);
+        let ends = Ends {
+            first: l("img_in")?,
+            text: l("txt_in")?,
+            time: [l("time_in.in_layer")?, l("time_in.out_layer")?],
+            adjust: [l("double_stream_modulation_img.lin")?, l("double_stream_modulation_txt.lin")?, l("single_stream_modulation.lin")?],
+            last_adjust: l("final_layer.adaLN_modulation.1")?,
+            last: l("final_layer.linear")?,
+        };
+        w.nothing_new(&["double_blocks.", "single_blocks."])?;
         let mut blocks = Vec::with_capacity(doubles + singles);
         for i in 0..doubles + singles {
             tell(i as f32 / (doubles + singles) as f32);
@@ -313,18 +323,14 @@ impl Klein {
                     out: linear(w, &format!("{at}.linear2"), device)?,
                 }
             });
+            if i == 0 {
+                w.nothing_new(&["single_blocks."])?;
+            } else if i == doubles {
+                w.nothing_new(&[])?;
+            }
         }
         note(format!("reading the file {:.1} s, converting {:.1} s", w.time.reading.as_secs_f32(), w.time.converting.as_secs_f32()));
         let text_width = w.shape("txt_in.weight").and_then(|s| s.get(1).copied()).unwrap_or(0);
-        let mut l = |name: &str| whole(w, name, device);
-        let ends = Ends {
-            first: l("img_in")?,
-            text: l("txt_in")?,
-            time: [l("time_in.in_layer")?, l("time_in.out_layer")?],
-            adjust: [l("double_stream_modulation_img.lin")?, l("double_stream_modulation_txt.lin")?, l("single_stream_modulation.lin")?],
-            last_adjust: l("final_layer.adaLN_modulation.1")?,
-            last: l("final_layer.linear")?,
-        };
         if let Some(name) = w.unused().next() {
             candle_core::bail!("the model file has parts this app does not know, such as {name}")
         }

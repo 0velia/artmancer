@@ -3,7 +3,7 @@
 //! come out as ordinary numbers.
 
 use std::cell::Cell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -63,6 +63,8 @@ pub struct Int8 {
 pub struct Weights {
     source: Source,
     unused: BTreeSet<String>,
+    /// The names of what was taken, with `#` for their numbers.
+    kinds: HashSet<String>,
     pub time: LoadTime,
 }
 
@@ -76,7 +78,7 @@ const NOTES: [&str; 6] = ["comfy_quant", "weight_scale", "weight_scale_2", "scal
 
 impl From<HashMap<String, Tensor>> for Weights {
     fn from(map: HashMap<String, Tensor>) -> Self {
-        Self { unused: map.keys().cloned().collect(), source: Source::Memory(map), time: LoadTime::default() }
+        Self { unused: map.keys().cloned().collect(), kinds: HashSet::new(), source: Source::Memory(map), time: LoadTime::default() }
     }
 }
 
@@ -121,7 +123,7 @@ impl Weights {
             .filter(|n| *n != "scaled_fp8" && !n.ends_with(ATTENTION) && !NOTES.contains(&n.rsplit('.').next().unwrap_or(n)))
             .map(String::from)
             .collect();
-        Ok(Self { unused, source: Source::File(File { called, tensors, prefix, layers, files: opened, speed: Cell::new(0.0), places }), time: LoadTime::default() })
+        Ok(Self { unused, kinds: HashSet::new(), source: Source::File(File { called, tensors, prefix, layers, files: opened, speed: Cell::new(0.0), places }), time: LoadTime::default() })
     }
 
     pub fn has(&self, name: &str) -> bool {
@@ -140,9 +142,7 @@ impl Weights {
 
     /// On the CPU.
     pub fn take(&mut self, name: &str, dtype: DType) -> Result<Tensor> {
-        if !self.unused.remove(name) {
-            candle_core::bail!("the model file has no {name}")
-        }
+        self.tick(name)?;
         match &mut self.source {
             Source::Memory(m) => m.remove(name).expect("listed").to_dtype(dtype),
             Source::File(f) => f.load(name)?.to_dtype(dtype),
@@ -152,10 +152,10 @@ impl Weights {
     /// A matrix as Q8, on the CPU.
     pub fn take_q8(&mut self, name: &str) -> Result<QTensor> {
         if let Source::File(f) = &self.source {
-            if !self.unused.remove(name) {
-                candle_core::bail!("the model file has no {name}")
+            if self.unused.remove(name) {
+                self.kinds.insert(kind(name));
+                return f.load_q8(name, &mut self.time);
             }
-            return f.load_q8(name, &mut self.time);
         }
         QTensor::quantize(&self.take(name, DType::F32)?, GgmlDType::Q8_0)
     }
@@ -169,14 +169,39 @@ impl Weights {
         }
         let int8 = f.load_int8(name, &mut self.time)?;
         if int8.is_some() {
-            self.unused.remove(name);
+            self.tick(name)?;
         }
         Ok(int8)
+    }
+
+    fn tick(&mut self, name: &str) -> Result<()> {
+        if !self.unused.remove(name) {
+            candle_core::bail!("the model file has no {name}")
+        }
+        self.kinds.insert(kind(name));
+        Ok(())
+    }
+
+    /// Fails if a part is left that is unlike all that were taken so far, apart from the
+    /// numbers in their names. After the first block this tells within a second what
+    /// would otherwise come out once the whole file was read. Names that start with one
+    /// of `later` are left for later.
+    pub fn nothing_new(&self, later: &[&str]) -> Result<()> {
+        match self.unused().find(|n| !later.iter().any(|l| n.starts_with(l)) && !self.kinds.contains(&kind(n))) {
+            Some(name) => candle_core::bail!("the model file has parts this app does not know, such as {name}"),
+            None => Ok(()),
+        }
     }
 
     pub fn unused(&self) -> impl Iterator<Item = &str> {
         self.unused.iter().map(String::as_str)
     }
+}
+
+/// `layers.12.norm1.weight` becomes `layers.#.norm1.weight`.
+fn kind(name: &str) -> String {
+    let parts: Vec<_> = name.split('.').map(|p| if p.bytes().all(|b| b.is_ascii_digit()) { "#" } else { p }).collect();
+    parts.join(".")
 }
 
 /// What a safetensors file says about itself at its start.
@@ -532,6 +557,22 @@ mod tests {
         }
         drop(w);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_new_part_shows_after_the_first_block() {
+        let weights = |names: &[&str]| Weights::from(names.iter().map(|n| (n.to_string(), Tensor::zeros(1, DType::F32, &Device::Cpu).unwrap())).collect::<HashMap<_, _>>());
+        let known = ["first.weight", "blocks.0.a.weight", "blocks.0.b.0.weight", "blocks.11.a.weight", "blocks.11.b.0.weight"];
+        for (more, fine) in [(None, true), (Some("blocks.11.c.weight"), false), (Some("second.weight"), false)] {
+            let mut w = weights(&known.into_iter().chain(more).collect::<Vec<_>>());
+            w.take("first.weight", DType::F32).unwrap();
+            assert_eq!(w.nothing_new(&["blocks."]).is_ok(), more != Some("second.weight"));
+            w.take("blocks.0.a.weight", DType::F32).unwrap();
+            w.take("blocks.0.b.0.weight", DType::F32).unwrap();
+            let checked = w.nothing_new(&[]);
+            assert_eq!(checked.is_ok(), fine);
+            assert!(more.is_none_or(|m| checked.unwrap_err().to_string().contains(m)));
+        }
     }
 
     #[test]
