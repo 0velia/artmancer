@@ -6,6 +6,7 @@ Every version that is sent out for testing gets its own number. It is in the win
 
 - When a model file has parts the app does not know, it says so after the first block, and not after the whole file was read
 - With more than 250 words in the prompt box, a line suggests trying them without Enhance prompt, which would shorten them
+- About begins with where Artmancer comes from
 
 ## 0.25.1 (2026-12-24)
 
