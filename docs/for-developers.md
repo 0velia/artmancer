@@ -33,6 +33,9 @@ The window never touches a model. It sends a `Job` to `crates/app/src/worker.rs`
 - **What comes back**: a `Picture`, which is width, height and RGB bytes. On the way, `report(Progress::Step(n))` after each step, which returns false when the user pressed Stop, and `show(Preview { .. })` for an early look if there is one.
 - **Where to plug it in**: `enum Model` with `load`, and the `match model` inside `make`. Around that, `make` already saves the image, writes the log, puts painted parts back and runs the upscaler.
 - **What else uses the card**: `krea2::gpu::open` at the start of `make` refuses to work without CUDA, so it has to go or learn about the other card. Enhance prompt (`enhance`) and Upscale (`crates/seedvr2`) also run on candle, and need an engine of their own, or a switch that hides them.
-- **Finding files**: `krea2::recognise` tells what a safetensors file holds. It uses no graphics card and can stay. It does not know GGUF.
+- **Finding files**: `krea2::recognise` tells what a safetensors file holds. It uses no graphics card and can stay. It does not know GGUF. If your engine reads GGUF, teach `recognise` that format and let `models::look` see those files, both only in builds with your engine: our own models cannot read them, so other builds should not offer them.
+- **Controls to hide**: `enhances`, `upscales`, `enhance_row`, `upscale_menu` and `advanced` in `crates/app/src/app.rs` are where Enhance prompt, Upscale, Prompt boost and Variety come from.
+- **`--check`**: `check` in `crates/app/src/main.rs` says which card the app sees. Bug reports ask for it, so it should name yours too.
+- **Cargo features**: `cuda` passes through `app`, `krea2` and `seedvr2`. Give the new engine a feature of its own beside it. A build without any feature must keep working, because our tests run that way.
 
-Start with one model, text to image, without LoRAs. When that works, open an issue and show it.
+Start with one model, text to image, without LoRAs. A small pull request early is better than a large one later: we can check that the NVIDIA side still works, but have no other card to test with. When that works, open an issue and show it.
