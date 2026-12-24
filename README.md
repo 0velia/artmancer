@@ -21,7 +21,7 @@ Artmancer makes and edits images on your own Windows PC. It's a native program w
 ## What it does
 
 - **Images from words** with Krea 2, FLUX.2 Klein, Z-Image, Qwen Image 2.1 and MOSS-Image, up to 4 megapixels, also with your own LoRAs
-- **Edits images**: say what should change, combine several images, or paint over the part to change (FLUX.2 Klein and Qwen Image 2.1)
+- **Edits images**: say what should change, combine several images, or paint over the part to change (Qwen Image 2.1, FLUX.2 Klein, and Krea 2 with an editing LoRA)
 - **Upscales** to 2 or more times the size, with SeedVR2
 - **Writes better prompts** from a few words or from a picture, with a language model that also runs on your PC
 - **Over 1,100 styles** to pick from by their pictures, and a Character tab that describes a person for you, or rolls the dice
