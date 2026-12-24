@@ -130,6 +130,10 @@ impl Album {
         let all = SafeTensors::deserialize(&bytes).map_err(broken)?;
         let notes = header.metadata().clone().unwrap_or_default();
         let (name, kind) = named(&notes, file);
+        // Its pictures are only small copies, for the text encoder.
+        if notes.contains_key("nougan_krea2") {
+            return Err(format!("{} was made for Krea 2 and only has tiny copies of its pictures. Make a new RefMod from the original ones.", file_name(file)));
+        }
         let mut pages = Vec::new();
         while let Ok(t) = all.tensor(&format!("img_{}", pages.len())) {
             let [1, h, w, 3] = *t.shape() else { break };
@@ -420,6 +424,8 @@ mod tests {
         // One for another model still has pictures, but what that model made of them goes.
         theirs(&file, "nougan_fibo2", true);
         assert!(Album::open(&file).unwrap().pages[0].latent.is_none());
+        theirs(&file, "nougan_krea2", true);
+        assert!(Album::open(&file).err().unwrap().contains("tiny copies"));
         theirs(&file, "nougan_flux3", false);
         assert!(Album::open(&file).err().unwrap().contains("no pictures inside"));
         std::fs::write(&file, "something else").unwrap();

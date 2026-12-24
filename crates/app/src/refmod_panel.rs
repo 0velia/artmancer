@@ -11,6 +11,8 @@ use crate::icons;
 use crate::refmods::{self, Album, Kind, Page, RefMod, Shelf, MOST};
 use crate::theme;
 
+/// More pictures than this don't help.
+const ENOUGH: usize = 7;
 const GAP: f32 = 12.0;
 /// Below the picture of a card: its name and what is in it.
 const WORDS: f32 = 48.0;
@@ -263,7 +265,11 @@ impl RefModPanel {
                 let which = if small == 1 { "One picture is small and will look soft.".into() } else { format!("{small} pictures are small and will look soft.") };
                 ui.label(theme::muted(format!("{which} Pictures of about 1000 × 1000 or more work best.")).color(theme::WARN));
             }
-            ui.label(theme::muted("Best with 4 or 5 sharp pictures. Each one makes the image slower."));
+            ui.label(theme::muted(if form.pages.len() > ENOUGH {
+                "More than 7 don't make it better, only slower."
+            } else {
+                "Take 4 or 5 sharp ones: 5 good pictures are better than 10 bad ones."
+            }));
             if let Some(p) = &form.problem {
                 ui.label(theme::muted(p.as_str()).color(theme::WARN));
             }
