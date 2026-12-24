@@ -80,7 +80,11 @@ Models that share files download them only once. Each model's licence and rules 
 
 ## If something goes wrong
 
-The app keeps a log, `user\logs\log.txt` beside it. Please add it to your report, together with your graphics card. It holds the names of your model folders and files, so read it before you post it.
+[Tell me about it](../../issues/new/choose). The app keeps a log, `user\logs\log.txt` beside it. Please add it to your report, together with your graphics card. It holds the names of your model folders and files, so read it before you post it.
+
+## Helping
+
+Reports from other graphics cards, wishes and code are all welcome. [Helping with Artmancer](CONTRIBUTING.md) says how.
 
 ## Thanks
 

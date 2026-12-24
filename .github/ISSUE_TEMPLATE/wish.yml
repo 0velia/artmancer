@@ -1,0 +1,10 @@
+name: A wish
+description: Something Artmancer should be able to do
+body:
+  - type: textarea
+    id: wish
+    attributes:
+      label: What do you wish for?
+      description: Artmancer was born from wishes. Say what you would like to do, more than how it should be built.
+    validations:
+      required: true

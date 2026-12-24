@@ -1,0 +1,36 @@
+name: Something doesn't work
+description: An error, a strange image, or a model file that is refused
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, and what did you see instead of what you expected? A screenshot helps.
+    validations:
+      required: true
+  - type: input
+    id: card
+    attributes:
+      label: Graphics card and main memory
+      placeholder: RTX 3060 12 GB, 32 GB RAM
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version of Artmancer
+      description: It stands beside the name at the top left.
+      placeholder: 0.25.1
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Which model file?
+      description: Its name, and where you got it.
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: The file user\logs\log.txt beside the app. If you have started the app again since, take log-before.txt. It holds the names of your folders and files, so read it before you post it here.
+      render: text
