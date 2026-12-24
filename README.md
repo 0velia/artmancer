@@ -1,10 +1,21 @@
 # Artmancer
 
-Type a prompt, press Generate, get an image. Artmancer runs open image models on your own computer: no account, no cloud, no Python, no nodes to connect. After the models are downloaded it works offline, and nothing you type or make leaves your PC.
+**Unzip, start, type a prompt, get an image. No Python. No setup.**
+
+Artmancer makes and edits images on your own Windows PC. It's a native program written in Rust, down to the code that runs the models: no Python, no ComfyUI running behind it, no nodes, no terminal, no CUDA toolkit to install. Everything it needs is in the zip, and the models are a click away inside the app. No account, no cloud: once you have your models it works offline, and nothing you type or make leaves your PC.
 
 ![Artmancer's main screen, with five friends telling stories around a campfire](docs/pictures/main.png)
 
 *Made from the prompt at the lower left with a MOSS-Image model, in 8 steps, then upscaled to twice the size*
+
+## Why it's different
+
+| | |
+|---|---|
+| **No Python** | No environments, no pip, no version conflicts |
+| **Zero setup** | Unzip and start. The first time, pick a model and the app downloads it. All you need besides it is a normal NVIDIA driver |
+| **Built in Rust** | The code that runs the image models, the upscaler and the window are one program, not a shell around another tool. It stands on candle and egui, with some CUDA code for speed |
+| **Made for normal graphics cards** | Large models run on 12 GB, because parts of them wait in main memory until they are needed |
 
 ## What it does
 
