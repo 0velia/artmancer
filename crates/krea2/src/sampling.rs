@@ -8,7 +8,7 @@ use crate::dit::{self, Dit, Seen, Stress};
 use crate::klein::{self, Klein};
 use crate::laps::{self, note};
 use crate::moss::{self, Moss};
-use crate::pipeline::is_full;
+use crate::pipeline::{fitting, is_full};
 use crate::qwen21::{self, Edited, Qwen21};
 use crate::qwen21_pipeline::ToEdit;
 use crate::stack::{Block, Stack};
@@ -450,7 +450,16 @@ pub fn sample_qwen21(
     on_step: impl FnMut(usize, Option<&Tensor>) -> bool,
 ) -> Result<Option<Tensor>> {
     let (_, _, h, w) = noise.dims4()?;
+    let usual = model.blocks().resident();
     let mut read = |asked: Asked<Edited>| {
+        // All pictures go through the model at once here, and only this once.
+        let seen: usize = asked.edited.iter().map(|e| e.latent.elem_count() / e.latent.dims()[1] * QWEN21_COMPRESSION * QWEN21_COMPRESSION).sum();
+        if seen > 0 {
+            model.blocks().sleep();
+            noise.device().synchronize()?;
+            let size = model.blocks().block_size();
+            model.blocks().set_resident(fitting(noise.device(), size, seen).min(usual));
+        }
         let mut read = |text: &Tensor| with_room(model, noise.device(), |m| m.read(text, asked.edited));
         let mut text = read(asked.text)?;
         if let Some((part, weight)) = asked.stress {
@@ -460,6 +469,12 @@ pub fn sample_qwen21(
     };
     let first = read(asked)?;
     let later = later.map(|(asked, from)| Ok::<_, candle_core::Error>((read(asked)?, from))).transpose()?;
+    if model.blocks().resident() < usual {
+        note(format!("{} blocks were on the GPU for reading, now {usual}", model.blocks().resident()));
+        model.blocks().set_resident(usual);
+    }
+    // How full it was for that says nothing about the steps.
+    model.blocks().adapt(true)?;
     let look = |m: &Qwen21, i: usize, x: &Tensor, t| {
         let (text, unwanted) = later.as_ref().filter(|(_, from)| i >= *from).map_or(&first, |(l, _)| l);
         let v = m.velocity(x, text, t)?.to_dtype(DType::F32)?;
