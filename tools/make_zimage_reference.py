@@ -50,3 +50,13 @@ with torch.no_grad():
 save_file({f"model.{k}": v.clone().contiguous() for k, v in reader.state_dict().items()}, f"{out}/tiny-qwen3.safetensors")
 save_file({"ids": ids[0].int(), "read": read.contiguous()}, f"{out}/tiny-qwen3-expected.safetensors")
 print(*[k for k in state if not k.startswith("layers.")], len(state), expected["times"], step.std(), picture.std(), sep="\n")
+
+# The other way around, to start from a picture.
+torch.manual_seed(6)
+vae = AutoencoderKL(block_out_channels=(32, 32, 32, 64), latent_channels=4, layers_per_block=1, scaling_factor=0.3611, shift_factor=0.1159,
+                    use_quant_conv=False, use_post_quant_conv=False, down_block_types=("DownEncoderBlock2D",) * 4, up_block_types=("UpDecoderBlock2D",) * 4).eval()
+seen = torch.rand(1, 3, 32, 48) * 2 - 1
+with torch.no_grad():
+    read = (vae.encode(seen).latent_dist.mode() - vae.config.shift_factor) * vae.config.scaling_factor
+save_file({k: v.clone().contiguous() for k, v in vae.state_dict().items() if k.startswith("encoder.")}, f"{out}/tiny-flux1-encoder.safetensors")
+save_file({"seen": seen, "read": read.contiguous()}, f"{out}/tiny-flux1-encoder-expected.safetensors")

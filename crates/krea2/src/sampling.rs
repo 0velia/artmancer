@@ -1,16 +1,16 @@
 //! From noise to latent, in plain Euler steps.
 
-use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use candle_core::{DType, Device, Result, Tensor};
 
-use crate::dit::{self, Dit, Seen};
+use crate::dit::{self, Dit, Seen, Stress};
 use crate::klein::{self, Klein};
 use crate::laps::{self, note};
 use crate::moss::{self, Moss};
-use crate::pipeline::is_full;
+use crate::pipeline::{fitting, is_full};
 use crate::qwen21::{self, Edited, Qwen21};
+use crate::qwen21_pipeline::ToEdit;
 use crate::stack::{Block, Stack};
 use crate::zimage::{self, ZImage};
 
@@ -130,28 +130,53 @@ fn with_room<M: Stepper, T>(model: &mut M, device: &Device, work: impl Fn(&M) ->
     }
 }
 
-/// From `start` through `times`, which end with 0. `look` gets the model, the number
-/// of the step, the picture so far and its time, and says which way the noise is.
-/// `on_step` hears how many steps are done, with what the model has in mind by then, and
-/// returns false to stop, which gives `None`. With `adapt`, the GPU's memory is filled
-/// after what each step needed.
-fn walk<M: Stepper>(
-    model: &mut M,
-    start: Tensor,
-    times: &[f64],
-    adapt: bool,
-    look: impl Fn(&M, usize, &Tensor, f64) -> Result<Tensor>,
-    on_step: impl FnMut(usize, Option<&Tensor>) -> bool,
-) -> Result<Option<Tensor>> {
-    walk_around(model, start, times, None, adapt, look, on_step)
-}
-
 /// What stays of an older picture.
 pub struct Kept {
     /// Like the noise.
     pub latent: Tensor,
     /// (1, 1, height, width): 1 where it stays, 0 where a new one is made.
     pub places: Tensor,
+    /// What is made anew starts from nothing at 1. Below that it starts from the older
+    /// picture, with less noise the lower this is: the `denoise` of ComfyUI.
+    pub strength: f64,
+}
+
+/// The older picture that a new one starts from, and which part of it is made new.
+#[derive(Clone, Copy, Default)]
+pub struct Redo<'a> {
+    /// For each square of 16 x 16 pixels, row by row. All of it without that.
+    pub renew: Option<&'a [bool]>,
+    /// The picture, in the size of the new one, with `Kept::strength`. Without it, `renew`
+    /// is about the first picture to edit.
+    pub over: Option<(&'a ToEdit, f64)>,
+}
+
+impl Redo<'_> {
+    /// `first` is the size of the first picture to edit.
+    pub(crate) fn check(&self, first: Option<(usize, usize)>, width: usize, height: usize) -> Result<()> {
+        let size = self.over.map(|(p, _)| (p.width, p.height)).or(first);
+        let part = self.renew.is_some_and(|r| r.len() != width * height / 256);
+        if part || (self.renew.is_some() || self.over.is_some()) && size != Some((width, height)) {
+            candle_core::bail!("the image to start from does not fit the new one")
+        }
+        Ok(())
+    }
+
+    /// `latent` is of the picture that this is about, with `per` rows for each square.
+    pub(crate) fn kept(&self, latent: Option<&Tensor>, per: usize) -> Result<Option<Kept>> {
+        let Some(latent) = latent.filter(|_| self.renew.is_some() || self.over.is_some()) else { return Ok(None) };
+        let (_, _, h, w) = latent.dims4()?;
+        let new = |i: usize| self.renew.is_none_or(|r| r[i / w / per * (w / per) + i % w / per]);
+        let places: Vec<f32> = (0..h * w).map(|i| if new(i) { 0.0 } else { 1.0 }).collect();
+        Ok(Some(Kept { latent: latent.to_dtype(DType::F32)?, places: Tensor::from_vec(places, (1, 1, h, w), latent.device())?, strength: self.over.map_or(1.0, |o| o.1) }))
+    }
+}
+
+/// The last `steps` steps of a longer way, which starts at about `strength` of it.
+fn times_from(kept: Option<&Kept>, steps: usize, all: impl Fn(usize) -> Vec<f64>) -> Vec<f64> {
+    let strength = kept.map_or(1.0, |k| k.strength).clamp(0.05, 1.0);
+    let mut times = all((steps as f64 / strength) as usize);
+    times.split_off(times.len().saturating_sub(steps + 1))
 }
 
 impl Kept {
@@ -162,8 +187,12 @@ impl Kept {
     }
 }
 
-/// `walk` that makes only a part of the picture new, if `kept` says so.
-fn walk_around<M: Stepper>(
+/// From `start` through `times`, which end with 0. `look` gets the model, the number
+/// of the step, the picture so far and its time, and says which way the noise is.
+/// `on_step` hears how many steps are done, with what the model has in mind by then, and
+/// returns false to stop, which gives `None`. With `adapt`, the GPU's memory is filled
+/// after what each step needed. With `kept`, only a part of the picture is made new, or it starts from an older one.
+fn walk<M: Stepper>(
     model: &mut M,
     start: Tensor,
     times: &[f64],
@@ -175,7 +204,10 @@ fn walk_around<M: Stepper>(
     let device = start.device().clone();
     let steps = times.len() - 1;
     let start = start.to_dtype(DType::F32)?;
-    let mut img = start.clone();
+    let mut img = match kept.filter(|k| k.strength < 1.0) {
+        Some(k) => ((&k.latent * (1.0 - times[0]))? + (&start * times[0])?)?,
+        None => start.clone(),
+    };
     let mut guess = None;
     // Waiting for every part makes that step slower, so only once after the start.
     static MEASURED: AtomicBool = AtomicBool::new(false);
@@ -261,11 +293,11 @@ pub fn sample_edit(
     };
     let kept = match kept {
         // One number for each of the token's values.
-        Some(k) => Some(Kept { latent: patchify(&k.latent, p)?, places: patchify(&k.places.broadcast_as(noise.shape())?.contiguous()?, p)? }),
+        Some(k) => Some(Kept { latent: patchify(&k.latent, p)?, places: patchify(&k.places.broadcast_as(noise.shape())?.contiguous()?, p)?, strength: k.strength }),
         None => None,
     };
     let mut failed = None;
-    let img = walk_around(dit, patchify(noise, p)?, &timesteps(steps, mu), kept.as_ref(), adapt, look, |n, guess| {
+    let img = walk(dit, patchify(noise, p)?, &times_from(kept.as_ref(), steps, |n| timesteps(n, mu)), kept.as_ref(), adapt, look, |n, guess| {
         match guess.map(|g| unpatchify(g, p, h, w)).transpose() {
             Ok(guess) => on_step(n, guess.as_ref()),
             Err(e) => {
@@ -305,24 +337,27 @@ pub fn moss_timesteps(steps: usize) -> Vec<f64> {
     times
 }
 
-/// `noise` is (1, 128, height / 16, width / 16) and `text` (1, tokens, 4096). `stress`
-/// is a part of it that counts more than once, and how many times. `unwanted` is the text to steer away from, and how hard. Pictures to edit have their places in both. The rest is as in `walk`.
+/// `noise` is (1, 128, height / 16, width / 16) and `text` (1, tokens, 4096). `unwanted`
+/// is the text to steer away from, and how hard. The rest is as in `walk`.
+#[allow(clippy::too_many_arguments)]
 pub fn sample_moss(
     moss: &mut Moss,
     noise: &Tensor,
     text: &Tensor,
+    stress: Option<Stress>,
     unwanted: Option<(&Tensor, f64)>,
+    kept: Option<&Kept>,
     steps: usize,
     adapt: bool,
     on_step: impl FnMut(usize, Option<&Tensor>) -> bool,
 ) -> Result<Option<Tensor>> {
     let look = |m: &Moss, _: usize, x: &Tensor, t| {
-        let v = m.velocity(x, text, t, None)?.to_dtype(DType::F32)?;
+        let v = m.velocity(x, text, stress.as_ref(), t, None)?.to_dtype(DType::F32)?;
         let Some((text, guidance)) = unwanted else { return Ok(v) };
-        let not = m.velocity(x, text, t, Some(MOSS_SKIP))?.to_dtype(DType::F32)?;
+        let not = m.velocity(x, text, None, t, Some(MOSS_SKIP))?.to_dtype(DType::F32)?;
         &not + ((v - &not)? * guidance)?
     };
-    walk(moss, noise.clone(), &moss_timesteps(steps), adapt, look, on_step)
+    walk(moss, noise.clone(), &times_from(kept, steps, moss_timesteps), kept, adapt, look, on_step)
 }
 
 pub const QWEN21_STEPS: usize = 40;
@@ -366,17 +401,71 @@ pub fn qwen21_timesteps(steps: usize, tokens: usize, pace: Pace) -> Vec<f64> {
     times
 }
 
-/// `noise` is (1, 64, height / 16, width / 16) and `text` (1, tokens, 4096). `unwanted`
-/// is the text to steer away from, and how hard. With `kept`, only a part is made new. The
-/// rest is as in `walk`.
+/// What a model that edits is asked for.
+#[derive(Clone)]
+pub struct Asked<'a, E> {
+    /// (1, tokens, width) from the text encoder.
+    pub text: &'a Tensor,
+    pub stress: Option<Stress>,
+    /// The text to steer away from, and how hard.
+    pub unwanted: Option<(&'a Tensor, f64)>,
+    pub edited: &'a [E],
+}
+
+impl<'a, E> Asked<'a, E> {
+    pub fn new(text: &'a Tensor) -> Self {
+        Self { text, stress: None, unwanted: None, edited: &[] }
+    }
+}
+
+/// Another prompt with only the first few pictures, for when the others are not to have
+/// their full effect.
+#[derive(Clone, Debug)]
+pub struct Without {
+    pub prompt: String,
+    pub pictures: usize,
+    pub share: Share,
+}
+
+/// How much the other pictures have to say.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Share {
+    /// All of it, but only for this much of the steps, and at least for one. The last ones
+    /// are left to the words.
+    Until(f64),
+    /// This much of it in every step, for what is decided in the first ones, such as light.
+    /// Every step takes twice as long.
+    Mixed(f64),
+}
+
+impl Without {
+    pub fn is_needed(&self) -> bool {
+        let (Share::Until(much) | Share::Mixed(much)) = self.share;
+        much < 1.0
+    }
+}
+
+/// The step `i` of `steps`, with all pictures, without some, or between the two.
+fn shared<T>(first: &T, without: Option<&(T, Share)>, i: usize, steps: usize, step: impl Fn(&T) -> Result<Tensor>) -> Result<Tensor> {
+    match without {
+        Some((without, Share::Until(much))) if i >= ((much * steps as f64).round() as usize).max(1) => step(without),
+        Some((without, Share::Mixed(much))) => {
+            let not = step(without)?;
+            &not + ((step(first)? - &not)? * *much)?
+        }
+        _ => step(first),
+    }
+}
+
+/// `noise` is (1, 64, height / 16, width / 16). `without` is asked in the
+/// steps that don't see all pictures. With
+/// `kept`, only a part is made new. The rest is as in `walk`.
 #[allow(clippy::too_many_arguments)]
 pub fn sample_qwen21(
     model: &mut Qwen21,
     noise: &Tensor,
-    text: &Tensor,
-    stress: Option<(Range<usize>, f64)>,
-    unwanted: Option<(&Tensor, f64)>,
-    edited: &[Edited],
+    asked: Asked<Edited>,
+    without: Option<(Asked<Edited>, &Without)>,
     kept: Option<&Kept>,
     steps: usize,
     pace: Pace,
@@ -384,19 +473,41 @@ pub fn sample_qwen21(
     on_step: impl FnMut(usize, Option<&Tensor>) -> bool,
 ) -> Result<Option<Tensor>> {
     let (_, _, h, w) = noise.dims4()?;
-    let read = |model: &mut Qwen21, text: &Tensor| with_room(model, noise.device(), |m| m.read(text, edited));
-    let mut text = read(model, text)?;
-    if let Some((part, weight)) = stress {
-        text.stress(qwen21::shifted(edited, part), weight)?;
-    }
-    let unwanted = unwanted.map(|(t, guidance)| Ok::<_, candle_core::Error>((read(model, t)?, guidance))).transpose()?;
-    let look = |m: &Qwen21, _: usize, x: &Tensor, t| {
-        let v = m.velocity(x, &text, t)?.to_dtype(DType::F32)?;
-        let Some((text, guidance)) = &unwanted else { return Ok(v) };
-        let not = m.velocity(x, text, t)?.to_dtype(DType::F32)?;
-        &not + ((v - &not)? * *guidance)?
+    let times = times_from(kept, steps, |n| qwen21_timesteps(n, h * w, pace));
+    let usual = model.blocks().resident();
+    let mut read = |asked: Asked<Edited>| {
+        // All pictures go through the model at once here, and only this once.
+        let seen: usize = asked.edited.iter().map(|e| e.latent.elem_count() / e.latent.dims()[1] * QWEN21_COMPRESSION * QWEN21_COMPRESSION).sum();
+        if seen > 0 {
+            model.blocks().sleep();
+            noise.device().synchronize()?;
+            let size = model.blocks().block_size();
+            model.blocks().set_resident(fitting(noise.device(), size, seen).min(usual));
+        }
+        let mut read = |text: &Tensor| with_room(model, noise.device(), |m| m.read(text, asked.edited));
+        let mut text = read(asked.text)?;
+        if let Some((part, weight)) = asked.stress {
+            text.stress(qwen21::shifted(asked.edited, part), weight)?;
+        }
+        Ok::<_, candle_core::Error>((text, asked.unwanted.map(|(t, guidance)| Ok::<_, candle_core::Error>((read(t)?, guidance))).transpose()?))
     };
-    walk_around(model, noise.clone(), &qwen21_timesteps(steps, h * w, pace), kept, adapt, look, on_step)
+    let first = read(asked)?;
+    let without = without.map(|(asked, w)| Ok::<_, candle_core::Error>((read(asked)?, w.share))).transpose()?;
+    if model.blocks().resident() < usual {
+        note(format!("{} blocks were on the GPU for reading, now {usual}", model.blocks().resident()));
+        model.blocks().set_resident(usual);
+    }
+    // How full it was for that says nothing about the steps.
+    model.blocks().adapt(true)?;
+    let look = |m: &Qwen21, i: usize, x: &Tensor, t| {
+        shared(&first, without.as_ref(), i, steps, |(text, unwanted)| {
+            let v = m.velocity(x, text, t)?.to_dtype(DType::F32)?;
+            let Some((text, guidance)) = unwanted else { return Ok(v) };
+            let not = m.velocity(x, text, t)?.to_dtype(DType::F32)?;
+            &not + ((v - &not)? * *guidance)?
+        })
+    };
+    walk(model, noise.clone(), &times, kept, adapt, look, on_step)
 }
 
 /// Of FLUX.2 Klein itself. The usual one is made for KLEIN_TURBO_STEPS without guidance.
@@ -418,32 +529,40 @@ pub fn klein_timesteps(steps: usize, tokens: usize) -> Vec<f64> {
     timesteps(steps, mu)
 }
 
-/// `noise` is (1, 128, height / 16, width / 16) and `text` (1, tokens, width). `unwanted`
-/// is the text to steer away from, and how hard. `edited` are the pictures to edit, like
-/// the noise. With `kept`, only a part is made new. The rest is as in `walk`.
+/// `noise` is (1, 128, height / 16, width / 16), and the pictures to edit are like it.
+/// `without` is asked in the
+/// steps that don't see all pictures. With `kept`, only a part is made new. The rest is
+/// as in `walk`.
 #[allow(clippy::too_many_arguments)]
 pub fn sample_klein(
     model: &mut Klein,
     noise: &Tensor,
-    text: &Tensor,
-    unwanted: Option<(&Tensor, f64)>,
-    edited: &[Tensor],
+    asked: Asked<Tensor>,
+    without: Option<(Asked<Tensor>, &Without)>,
     kept: Option<&Kept>,
     steps: usize,
     adapt: bool,
     on_step: impl FnMut(usize, Option<&Tensor>) -> bool,
 ) -> Result<Option<Tensor>> {
     let (_, _, h, w) = noise.dims4()?;
-    let read = |model: &mut Klein, text: &Tensor| with_room(model, noise.device(), |m| m.read(text, edited));
-    let text = read(model, text)?;
-    let unwanted = unwanted.map(|(t, guidance)| Ok::<_, candle_core::Error>((read(model, t)?, guidance))).transpose()?;
-    let look = |m: &Klein, _: usize, x: &Tensor, t| {
-        let v = m.velocity(x, &text, t)?.to_dtype(DType::F32)?;
-        let Some((text, guidance)) = &unwanted else { return Ok(v) };
-        let not = m.velocity(x, text, t)?.to_dtype(DType::F32)?;
-        &not + ((v - &not)? * *guidance)?
+    let times = times_from(kept, steps, |n| klein_timesteps(n, h * w));
+    let mut read = |asked: Asked<Tensor>| {
+        let mut read = |text: &Tensor| with_room(model, noise.device(), |m| m.read(text, asked.edited));
+        let mut text = read(asked.text)?;
+        text.stress(asked.stress);
+        Ok::<_, candle_core::Error>((text, asked.unwanted.map(|(t, guidance)| Ok::<_, candle_core::Error>((read(t)?, guidance))).transpose()?))
     };
-    walk_around(model, noise.clone(), &klein_timesteps(steps, h * w), kept, adapt, look, on_step)
+    let first = read(asked)?;
+    let without = without.map(|(asked, w)| Ok::<_, candle_core::Error>((read(asked)?, w.share))).transpose()?;
+    let look = |m: &Klein, i: usize, x: &Tensor, t| {
+        shared(&first, without.as_ref(), i, steps, |(text, unwanted)| {
+            let v = m.velocity(x, text, t)?.to_dtype(DType::F32)?;
+            let Some((text, guidance)) = unwanted else { return Ok(v) };
+            let not = m.velocity(x, text, t)?.to_dtype(DType::F32)?;
+            &not + ((v - &not)? * *guidance)?
+        })
+    };
+    walk(model, noise.clone(), &times, kept, adapt, look, on_step)
 }
 
 /// Of Z-Image itself. Its Turbo needs TURBO_STEPS and no guidance.
@@ -459,16 +578,22 @@ pub fn sample_zimage(
     model: &mut ZImage,
     noise: &Tensor,
     text: &Tensor,
+    stress: Option<Stress>,
     early: Option<(&Tensor, usize)>,
     unwanted: Option<(&Tensor, f64)>,
+    kept: Option<&Kept>,
     steps: usize,
     adapt: bool,
     on_step: impl FnMut(usize, Option<&Tensor>) -> bool,
 ) -> Result<Option<Tensor>> {
     let read = |model: &mut ZImage, text: &Tensor| with_room(model, noise.device(), |m| m.read(text));
-    let text = read(model, text)?;
+    let mut text = read(model, text)?;
+    text.stress(stress.clone());
     let unwanted = unwanted.map(|(t, guidance)| Ok::<_, candle_core::Error>((read(model, t)?, guidance))).transpose()?;
-    let early = early.map(|(t, n)| Ok::<_, candle_core::Error>((read(model, t)?, n))).transpose()?;
+    let mut early = early.map(|(t, n)| Ok::<_, candle_core::Error>((read(model, t)?, n))).transpose()?;
+    if let Some((text, _)) = &mut early {
+        text.stress(stress);
+    }
     let look = |m: &ZImage, i: usize, x: &Tensor, t| {
         let text = early.as_ref().filter(|(_, n)| i < *n).map_or(&text, |(t, _)| t);
         let v = m.velocity(x, text, t)?.to_dtype(DType::F32)?;
@@ -476,12 +601,29 @@ pub fn sample_zimage(
         let not = m.velocity(x, text, t)?.to_dtype(DType::F32)?;
         &not + ((v - &not)? * *guidance)?
     };
-    walk(model, noise.clone(), &timesteps(steps, ZIMAGE_SHIFT.ln()), adapt, look, on_step)
+    walk(model, noise.clone(), &times_from(kept, steps, |n| timesteps(n, ZIMAGE_SHIFT.ln())), kept, adapt, look, on_step)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn starts_later_from_a_picture() -> Result<()> {
+        let picture = ToEdit { width: 32, height: 16, rgba: vec![0; 32 * 16 * 4] };
+        let latent = Tensor::zeros((1, 4, 2, 4), DType::F32, &Device::Cpu)?;
+        let from = |strength| Redo { renew: Some(&[true, false]), over: Some((&picture, strength)) }.kept(Some(&latent), 2);
+        let kept = from(0.5)?.unwrap();
+        assert_eq!(kept.places.flatten_all()?.to_vec1::<f32>()?, [0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0]);
+        let whole = timesteps(8, 1.15);
+        assert_eq!(times_from(Some(&kept), 4, |n| timesteps(n, 1.15)), whole[4..]);
+        assert_eq!(times_from(from(1.0)?.as_ref(), 8, |n| timesteps(n, 1.15)), whole);
+        assert_eq!(times_from(None, 8, |n| timesteps(n, 1.15)), whole);
+        assert!(Redo { renew: None, over: Some((&picture, 0.5)) }.check(None, 32, 32).is_err());
+        assert!(Redo { renew: Some(&[true, false]), over: None }.check(Some((32, 16)), 32, 16).is_ok());
+        assert!(Redo::default().kept(Some(&latent), 1)?.is_none());
+        Ok(())
+    }
 
     /// Against diffusers' FlowMatchEulerDiscreteScheduler with the settings of the model.
     #[test]

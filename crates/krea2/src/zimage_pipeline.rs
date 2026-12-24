@@ -1,14 +1,16 @@
 //! A prompt in, a picture out, with Z-Image. Its three models take turns on the GPU.
 
+use std::ops::Range;
 use std::path::PathBuf;
 use std::time::Instant;
 
 use candle_core::{DType, Device, Error, Result, Tensor};
 
 use crate::flux2_vae::Decoder;
+use crate::klein_pipeline::read_picture;
 use crate::laps::note;
 use crate::pipeline::{fitting, is_full, shrink, Files, Picture, Preview, Progress};
-use crate::sampling::{self, COMPRESSION};
+use crate::sampling::{self, Redo, COMPRESSION};
 use crate::text::{Config, Prompts, TextEncoder};
 use crate::weights::Weights;
 use crate::zimage::ZImage;
@@ -20,14 +22,26 @@ const CHANNELS: usize = 16;
 /// How many values the decoder works on at a time.
 const STRIPS: [usize; 2] = [1 << 25, 1 << 22];
 
+/// Where the answer would come.
+const END: &str = "<|im_end|>\n<|im_start|>assistant\n";
+
+fn asked(prompt: &str) -> String {
+    format!("<|im_start|>user\n{}", prompt)
+}
+
 /// What the text encoder is told, and whether the prompt was too long and lost its end.
 fn ids(prompts: &Prompts, prompt: &str) -> Result<(Vec<u32>, bool)> {
-    let end = prompts.ids("<|im_end|>\n<|im_start|>assistant\n")?;
-    let mut ids = prompts.ids(&format!("<|im_start|>user\n{}", prompt))?;
+    let end = prompts.ids(END)?;
+    let mut ids = prompts.ids(&asked(prompt))?;
     let cut = ids.len() + end.len() > LONGEST;
     ids.truncate(LONGEST - end.len());
     ids.extend(end);
     Ok((ids, cut))
+}
+
+/// Which of those tokens hold these words, `None` if they were cut off or are not there.
+fn place(prompts: &Prompts, prompt: &str, words: &str) -> Result<Option<Range<usize>>> {
+    prompts.find(&asked(prompt), prompt, words, LONGEST - prompts.ids(END)?.len())
 }
 
 pub struct ZImagePipeline {
@@ -36,16 +50,20 @@ pub struct ZImagePipeline {
     model: ZImage,
     device: Device,
     loras: Vec<(PathBuf, f64)>,
+    /// Words of the prompt that count more than once, and how many times.
+    stress: Option<(String, f64)>,
     /// How much more than usual the seeds differ, 0 for not at all.
     variety: f64,
     /// The last prompt and what was unwanted, already read.
     read: Vec<(Vec<u32>, Tensor)>,
+    /// The latent of the last picture to start from.
+    began: Option<(u64, Tensor)>,
 }
 
 impl ZImagePipeline {
     pub fn load(files: Files, device: &Device, tell: impl FnMut(f32)) -> Result<Self> {
         let model = ZImage::load(Weights::open(&[&files.image_model])?, 0, device, tell)?;
-        Ok(Self { files, prompts: Prompts::new()?, model, device: device.clone(), loras: Vec::new(), variety: 0.0, read: Vec::new() })
+        Ok(Self { files, prompts: Prompts::new()?, model, device: device.clone(), loras: Vec::new(), stress: None, variety: 0.0, read: Vec::new(), began: None })
     }
 
     pub fn files(&self) -> &Files {
@@ -77,6 +95,11 @@ impl ZImagePipeline {
         self.variety = strength;
     }
 
+    /// These words of the prompt count `weight` times, for a style.
+    pub fn set_stress(&mut self, words: Option<(String, f64)>) {
+        self.stress = words.filter(|(_, weight)| *weight > 1.0);
+    }
+
     /// What the text encoder makes of each prompt. It is only loaded for new ones.
     fn read(&mut self, wanted: Vec<Vec<u32>>) -> Result<Vec<Tensor>> {
         let known = |ids: &Vec<u32>| self.read.iter().find(|(old, _)| old == ids).map(|(_, t)| t.clone());
@@ -95,6 +118,8 @@ impl ZImagePipeline {
         Ok(found)
     }
 
+    /// `redo` starts from an older picture, or makes a part of it new.
+    ///
     /// `guidance` is how hard it steers away from a picture of nothing, which takes
     /// twice the time: 1 is off, for the LoRAs that need few steps. `None` when `tell`
     /// returned false. `show` gets a preview after some of the steps.
@@ -102,6 +127,7 @@ impl ZImagePipeline {
     pub fn picture(
         &mut self,
         prompt: &str,
+        redo: Redo,
         width: usize,
         height: usize,
         steps: usize,
@@ -113,6 +139,7 @@ impl ZImagePipeline {
         if !width.is_multiple_of(16) || !height.is_multiple_of(16) {
             candle_core::bail!("both sides must be a multiple of 16, not {width} x {height}")
         }
+        redo.check(None, width, height)?;
         if !tell(Progress::Reading) {
             return Ok(None);
         }
@@ -121,6 +148,15 @@ impl ZImagePipeline {
         if guidance != 1.0 {
             wanted.push(ids(&self.prompts, "")?.0);
         }
+        if let Some((picture, key)) = redo.over.map(|(p, _)| (p, p.key())).filter(|(_, key)| self.began.as_ref().is_none_or(|b| b.0 != *key)) {
+            self.model.sleep()?;
+            self.began = Some((key, read_picture(&self.files.decoder, picture, &self.device)?));
+        }
+        let stress = match &self.stress {
+            Some((words, weight)) => place(&self.prompts, prompt, words)?.map(|part| (part, *weight)),
+            None => None,
+        };
+        let kept = redo.kept(self.began.as_ref().map(|b| &b.1), 2)?;
         let texts = self.read(wanted)?;
 
         let (h, w) = (height / COMPRESSION, width / COMPRESSION);
@@ -137,7 +173,7 @@ impl ZImagePipeline {
         let shaken = if self.variety > 0.0 { Some(variety::shaken_by(&texts[0], self.variety * variety::ZIMAGE_REACH, seed)?) } else { None };
         let early = shaken.as_ref().map(|s| (s, variety::steps(steps)));
         let unwanted = texts.get(1).map(|t| (t, guidance));
-        let latent = sampling::sample_zimage(&mut self.model, &start, &texts[0], early, unwanted, steps, true, |n, guess| {
+        let latent = sampling::sample_zimage(&mut self.model, &start, &texts[0], stress, early, unwanted, kept.as_ref(), steps, true, |n, guess| {
             let go_on = tell(Progress::Step(n));
             if let (true, true, Some(d), Some(guess)) = (go_on, n < steps && n % every == 0, &decoder, guess) {
                 let time = Instant::now();

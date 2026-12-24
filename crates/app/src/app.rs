@@ -16,6 +16,8 @@ use crate::icons::{self, Icon};
 use crate::models::{self, Family, Found, Part};
 use crate::person::Panel;
 use crate::quips;
+use crate::refmod_panel::{Act, RefModPanel};
+use crate::refmods::{self, RefMod};
 use crate::sizes::{self, Size};
 use crate::store::{self, Length, Settings};
 use crate::styles::{self, Library, Picker, Shelf, Style};
@@ -23,6 +25,7 @@ use crate::tasks::{self, Tasks, BUILT_IN};
 use crate::painter::{self, Painter};
 use crate::mask::Painted;
 use crate::viewer::Viewer;
+use crate::words;
 use crate::info::Info;
 use crate::theme;
 use crate::worker::{Job, News, Order, Upscale, Worker};
@@ -33,6 +36,8 @@ const USUAL_BOOST: f64 = 1.0;
 /// How many times the words of a style count.
 const USUAL_STYLE: f64 = 2.0;
 const USUAL_VARIETY: f64 = 0.5;
+/// How much of an image changes in a remix.
+const USUAL_DENOISE: f64 = 0.6;
 
 const IDEAS: [(&str, &str); 3] = [
     ("A harvest mouse on a branch", "A tiny harvest mouse clinging to a thin branch among green leaves, soft natural light, macro photograph"),
@@ -66,9 +71,10 @@ const TOP: f32 = 64.0;
 const PROMPT_HEIGHT: f32 = 224.0;
 /// The tabs that pull out the styles and the character.
 const TAB: f32 = 28.0;
-const TABS: [(Drawer, &str, f32, egui::Key, &str); 2] = [
+const TABS: [(Drawer, &str, f32, egui::Key, &str); 3] = [
     (Drawer::Styles, "STYLES", 116.0, egui::Key::L, "Looks to pick by an example (Ctrl+L)"),
     (Drawer::Character, "CHARACTER", 156.0, egui::Key::K, "Describe a person with lists and dice (Ctrl+K)"),
+    (Drawer::RefMods, "REFMODS", 136.0, egui::Key::R, "Your characters and styles, each from a few pictures (Ctrl+R)"),
 ];
 const DELETE: &str = "Delete: moves it to the Recycle Bin";
 const INFO: &str = "Info: the model, LoRAs, seed and everything else it was made with";
@@ -88,6 +94,18 @@ enum Page {
 enum Drawer {
     Styles,
     Character,
+    RefMods,
+}
+
+/// What a loaded picture is for.
+#[derive(Clone, Copy, PartialEq)]
+enum With {
+    /// The model sees it and changes what the prompt says.
+    Edit,
+    /// The new picture starts from it, instead of from noise alone.
+    Remix,
+    /// Only the prompt is written from it.
+    Describe,
 }
 
 /// A picture to work from.
@@ -125,13 +143,16 @@ pub struct App {
     tasks: Tasks,
     /// The new name of one, while it is typed.
     naming: Option<String>,
-    /// The styles in their panel, while any of it is on the screen.
+    /// The styles in their panel, once it was open.
     styles: Option<Picker>,
     library: Library,
     /// What is pulled out on the right, and what was there last.
     drawer: Option<Drawer>,
     last_drawer: Drawer,
     character: Panel,
+    refmods: RefModPanel,
+    /// The graphics card and its memory, or why there is none. `None` until that is known.
+    card: Option<Result<(String, usize), String>>,
     moodboards_problem: Option<String>,
     /// The example of the chosen style, small.
     style_picture: Option<(&'static str, egui::TextureHandle)>,
@@ -167,6 +188,12 @@ pub struct App {
     enhanced: Option<String>,
     /// Make the picture as soon as the prompt is written.
     then_generate: bool,
+    /// How many images one press of Generate makes, each with its own seed.
+    images: u32,
+    /// Which of how many the next one is.
+    turn: (u32, u32),
+    /// What is being made, for the ones after it.
+    order: Option<Box<Order>>,
     worker: Worker,
     pub settings: Settings,
     pub found: Found,
@@ -208,6 +235,8 @@ impl App {
             drawer: None,
             last_drawer: Drawer::Styles,
             character: Panel::default(),
+            refmods: RefModPanel::new(store::refmods()),
+            card: None,
             moodboards_problem: None,
             style_picture: None,
             stage: Stage::Idle,
@@ -230,6 +259,9 @@ impl App {
             show_reference: false,
             pace: None,
             then_generate: false,
+            images: 1,
+            turn: (1, 1),
+            order: None,
             worker: Worker::start(cc.egui_ctx.clone()),
             settings,
             found: Found::default(),
@@ -248,7 +280,7 @@ impl App {
         app
     }
 
-    /// `APP_DEMO=reference|edit|edit-several|view|done|loading|working|preview|upscaling|upscale|writing|sizes|models|task|about|more-styles|downloads|download|gallery|styles|style|character|character-on|long|page|hidden|no-side|no-prompt|notice`: fills the screen with the
+    /// `APP_DEMO=reference|edit|remix|edit-several|view|done|loading|working|preview|upscaling|upscale|writing|sizes|models|task|about|more-styles|downloads|download|gallery|styles|style|character|character-on|refmod|refmod-on|refmod-form|long|page|hidden|no-side|no-prompt|notice`: fills the screen with the
     /// pictures in `APP_HOME`, for looking at the design.
     #[cfg(debug_assertions)]
     fn demo(&mut self, ctx: &egui::Context) {
@@ -293,6 +325,16 @@ impl App {
             }
             self.prompt = "blonde hair".into();
         }
+        if mode == "images" {
+            (self.images, self.turn, self.stage) = (4, (2, 4), Stage::Working(Progress::Step(3)));
+        }
+        if mode == "remix" {
+            self.settings.remix = true;
+            if let Some(f) = self.gallery.pictures.first().and_then(|p| p.file.clone()) {
+                self.refer_to(ctx, f);
+            }
+            self.prompt = "a watercolour of an old car in a lake at night".into();
+        }
         if mode == "edit" || mode == "edit-sizes" {
             if let Some(f) = self.gallery.pictures.first().and_then(|p| p.file.clone()) {
                 self.refer_to(ctx, f);
@@ -320,6 +362,23 @@ impl App {
             self.prompt = "The cat from".into();
             self.name_in_prompt(ctx, 1);
             self.name_in_prompt(ctx, 2);
+        }
+        if mode.starts_with("refmod") {
+            let files: Vec<PathBuf> = self.gallery.pictures.iter().filter_map(|p| p.file.clone()).collect();
+            let names = ["Old Car", "Neon Rain", "Old Knight", "Ice Age", "Diver", "Campfire"];
+            for (i, name) in names.iter().enumerate().take(files.len()) {
+                let kind = if i % 2 == 1 && i < 4 { refmods::Kind::Style } else { refmods::Kind::Character };
+                let pages = (0..=(i * 2) % 3).map(|n| refmods::Page::open(&files[(i + n) % files.len()]).expect("a picture").0).collect();
+                let file = self.refmods.shelf.save(&refmods::Album { name: name.to_string(), kind, pages }, None).expect("saved");
+                if i == 2 {
+                    self.settings.refmod = Some(file);
+                }
+            }
+            self.prompt = "Old Knight eats noodles at a street stall".into();
+            self.drawer = (mode != "refmod-on").then_some(Drawer::RefMods);
+            if mode == "refmod-form" {
+                self.refmods.demo(ctx, &files[..3.min(files.len())]);
+            }
         }
         if mode == "loading" {
             self.stage = Stage::Loading("the model", 0.45);
@@ -447,9 +506,11 @@ impl App {
     fn generate(&mut self) {
         self.notice = None;
         if let Some(n) = self.unknown_picture() {
+            let loaded = if self.edits() { self.references.len() } else { 0 };
             self.notice = Some(match self.references.len() {
+                _ if self.refmod_pictures() > 0 => format!("Your prompt names {}, but there are only {} images, with those of the RefMod.", name_of(n), loaded + self.refmod_pictures()),
                 0 => format!("Your prompt names {}, but no image is loaded. Load one in the sidebar.", name_of(n)),
-                _ if !self.edits() => format!("Your prompt names {}, but \"Edit this image\" is off.", name_of(n)),
+                _ if !self.edits() => format!("Your prompt names {}, but the image is not set to Edit.", name_of(n)),
                 count => format!("Your prompt names {}, but there {} {count} image{} in the sidebar.", name_of(n), if count == 1 { "is only" } else { "are only" }, if count == 1 { "" } else { "s" }),
             });
             return;
@@ -502,7 +563,7 @@ impl App {
         // The new image gets the room.
         self.drawer = None;
         let loras = self.loras().clone();
-        self.worker.start_job(Job::Picture(Box::new(Order {
+        let order = Box::new(Order {
             family,
             files,
             loras,
@@ -517,9 +578,33 @@ impl App {
             variety: self.variety(),
             seed: self.seed.into(),
             edit: if self.edits() { self.references.iter().map(|r| r.file.clone()).collect() } else { Vec::new() },
-            painted: self.references.first().filter(|_| self.edits()).and_then(|r| Some(r.painted.as_ref()?.0.clone())),
+            refmod: self.refmod().map(|r| refmods::Use { file: r.file.clone(), name: r.name.clone(), kind: r.kind, strength: self.settings.refmod_strength.unwrap_or(1.0) }),
+            over: self.references.first().filter(|_| self.remixes()).map(|r| (r.file.clone(), self.denoise())),
+            painted: self.references.first().filter(|_| self.edits() || self.remixes()).and_then(|r| Some(r.painted.as_ref()?.0.clone())),
             upscale: self.upscale(),
-        })));
+        });
+        self.order = (self.turn.0 < self.turn.1).then(|| order.clone());
+        self.worker.start_job(Job::Picture(order));
+    }
+
+    /// The next of several, if there is one. It is like the first, whatever was changed since.
+    fn next_image(&mut self) {
+        let Some(mut order) = self.order.take() else {
+            self.turn = (1, 1);
+            return;
+        };
+        self.turn.0 += 1;
+        if self.settings.character.on && self.settings.character.every {
+            // Someone new needs new words.
+            return self.go();
+        }
+        let seed = if self.keep_seed { (order.seed as u32).wrapping_add(1) } else { new_seed() };
+        order.seed = seed.into();
+        self.last_seed = Some(seed);
+        self.stage = Stage::Loading("the model", 0.0);
+        self.making = Some((order.size, order.steps));
+        self.order = (self.turn.0 < self.turn.1).then(|| order.clone());
+        self.worker.start_job(Job::Picture(order));
     }
 
     /// The other models make different images by themselves.
@@ -565,7 +650,7 @@ impl App {
 
     /// The picture of which only a painted part changes.
     fn painting(&self) -> Option<&Reference> {
-        self.references.first().filter(|r| self.edits() && r.painted.is_some())
+        self.references.first().filter(|r| (self.edits() || self.remixes()) && r.painted.is_some())
     }
 
     fn times(&self) -> u32 {
@@ -592,7 +677,7 @@ impl App {
             text_encoder,
             task: self.task().map(String::from),
             words: self.settings.length.words(),
-            idea: self.styled(),
+            idea: words::plain(&self.styled()),
             reference: self.references.first().map(|r| (r.file.clone(), first)),
             seed: new_seed().into(),
         });
@@ -635,7 +720,7 @@ impl App {
                 self.notice = None;
                 self.show_reference = true;
                 self.settings.hide_sidebar = false;
-                if !self.settings.enhance && !self.edits() {
+                if !self.settings.enhance && self.with_picture() == With::Describe {
                     self.settings.enhance = true;
                     self.save_settings();
                 }
@@ -684,7 +769,7 @@ impl App {
 
     /// The first picture in the prompt that is not there.
     fn unknown_picture(&self) -> Option<usize> {
-        let count = if self.edits() { self.references.len() } else { 0 };
+        let count = if self.edits() { self.references.len() } else { 0 } + self.refmod_pictures();
         let mut unknown = None;
         rename(&self.prompt, |n| {
             if n == 0 || n > count {
@@ -697,7 +782,29 @@ impl App {
 
     /// Whether the picture itself is changed. Otherwise only the prompt is written from it.
     fn edits(&self) -> bool {
-        !self.references.is_empty() && self.can_edit() && !self.settings.only_describe
+        !self.references.is_empty() && self.with_picture() == With::Edit
+    }
+
+    /// Whether the new picture starts from it.
+    fn remixes(&self) -> bool {
+        !self.references.is_empty() && self.with_picture() == With::Remix
+    }
+
+    /// Whether a loaded picture itself goes into the new one.
+    fn edits_or_remixes(&self) -> bool {
+        self.with_picture() != With::Describe
+    }
+
+    fn with_picture(&self) -> With {
+        match (self.settings.remix, self.can_edit() && !self.settings.only_describe) {
+            (true, _) => With::Remix,
+            (_, true) => With::Edit,
+            _ => With::Describe,
+        }
+    }
+
+    fn denoise(&self) -> f64 {
+        self.settings.denoise.unwrap_or(USUAL_DENOISE)
     }
 
     fn can_edit(&self) -> bool {
@@ -708,15 +815,52 @@ impl App {
     /// Whether Enhance prompt has a say. It would turn "make the hair red" into the
     /// description of a new picture.
     fn enhances(&self) -> bool {
-        self.settings.enhance && !self.edits()
+        self.settings.enhance && !self.edits() && self.refmod_pictures() == 0
+    }
+
+    /// The chosen one, if its file is still there.
+    fn refmod(&self) -> Option<&RefMod> {
+        self.refmods.shelf.called(self.settings.refmod.as_ref()?)
+    }
+
+    /// How many of its pictures the model gets, after those that are loaded.
+    fn refmod_pictures(&self) -> usize {
+        let family = self.family();
+        let loaded = if self.edits() { self.references.len() } else { 0 };
+        self.refmod().filter(|_| family.edits()).map_or(0, |r| r.pictures.min(family.most_pictures().saturating_sub(loaded)))
+    }
+
+    fn set_refmod(&mut self, file: Option<String>) {
+        self.forget_enhanced();
+        self.settings.refmod = file;
+        self.save_settings();
+    }
+
+    fn drop_on_refmods(&mut self, ctx: &egui::Context, files: Vec<PathBuf>) {
+        if !files.is_empty() {
+            self.drawer = Some(Drawer::RefMods);
+            let acts = self.refmods.take(ctx, files);
+            self.refmod_acts(acts);
+        }
+    }
+
+    fn refmod_acts(&mut self, acts: Vec<Act>) {
+        for act in acts {
+            match act {
+                Act::Use(file) => self.set_refmod(file),
+                Act::Tell(problem) => self.notice = Some(problem),
+            }
+        }
     }
 
     /// An edited picture keeps its shape, unless the user picks another one after that.
     fn follow_picture(&mut self) {
         match self.references.first() {
-            Some(r) if self.edits() => {
+            Some(r) if self.edits() || self.remixes() => {
                 if self.followed.is_none() {
-                    let (w, h) = sizes::with_shape(r.size.w, r.size.h, EDITED);
+                    // The first is what the models are used to for editing. The other is not less than the picture has.
+                    let pixels = if self.edits() { EDITED } else { (r.size.w * r.size.h).clamp(EDITED, sizes::MAX_PIXELS) };
+                    let (w, h) = sizes::with_shape(r.size.w, r.size.h, pixels);
                     let new = sizes::custom(w, h);
                     self.followed = Some((self.size, new));
                     self.size = new;
@@ -769,13 +913,15 @@ impl App {
         }
     }
 
-    /// Only Krea 2 lets some words count more.
+    /// How many times the words of the style count.
     fn style_strength(&self) -> f64 {
         match self.family() {
             Family::Krea2 => self.settings.style_strength.unwrap_or(USUAL_STYLE),
             // Not tried enough to be more from the start.
             Family::Qwen21 => self.settings.qwen21_style_strength.unwrap_or(1.0),
-            Family::Moss | Family::ZImage | Family::Klein4 | Family::Klein9 => 1.0,
+            Family::Moss => self.settings.moss_style_strength.unwrap_or(1.0),
+            Family::ZImage => self.settings.zimage_style_strength.unwrap_or(1.0),
+            Family::Klein4 | Family::Klein9 => self.settings.klein_style_strength.unwrap_or(1.0),
         }
     }
 
@@ -849,6 +995,11 @@ impl App {
         self.gallery.listen();
         while let Ok(news) = self.worker.news.try_recv() {
             match news {
+                // Pictures for the help page are taken where there is none.
+                #[cfg(debug_assertions)]
+                News::Card(_) if std::env::var_os("APP_DEMO").is_some() => self.card = Some(Ok(("NVIDIA GeForce RTX 4070 SUPER".into(), 12 << 30))),
+                News::Card(card) => self.card = Some(card),
+                News::RefMod => self.refmods.shelf.look(),
                 News::Found { found, files, done } => {
                     if let Some(f) = found {
                         self.found = f;
@@ -894,6 +1045,7 @@ impl App {
                     self.gallery.add(file, prompt, size, self.last_seed.map(u64::from), texture, before);
                     self.preview = None;
                     self.stage = Stage::Idle;
+                    self.next_image();
                 }
                 News::Prompt(text, false) => self.prompt = text,
                 News::Prompt(text, true) => {
@@ -913,6 +1065,8 @@ impl App {
                     }
                     self.preview = None;
                     self.stage = Stage::Idle;
+                    // Stop is for all of them.
+                    (self.order, self.turn) = (None, (1, 1));
                     if let News::Failed(e) = news {
                         self.notice = Some(e);
                     }
@@ -1183,6 +1337,11 @@ impl App {
                 ui.label(RichText::new("SETTINGS").font(theme::black(20.0)));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(theme::muted(store::version())));
             });
+            match &self.card {
+                Some(Ok(card)) => drop(ui.label(theme::muted(format!("Graphics card: {}", card_name(card))))),
+                Some(Err(why)) => drop(ui.label(theme::muted(format!("No graphics card to use: {why}")).color(theme::WARN))),
+                None => {}
+            }
             ui.horizontal(|ui| {
                 for (page, name) in [(Page::Folders, "Folders"), (Page::Downloads, "Downloads"), (Page::Task, "Enhance prompt"), (Page::Styles, "Styles"), (Page::About, "About")] {
                     if ui.add(egui::Button::new(name).selected(self.page == page)).clicked() {
@@ -1286,7 +1445,12 @@ impl App {
             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, crate::NAME));
             ui.painter().galley(rect.left_center() - Vec2::new(0.0, name.size().y / 2.0), name, theme::TEXT);
             ui.add_space(4.0);
-            ui.label(theme::muted(store::VERSION).size(12.5));
+            let version = ui.label(theme::muted(store::VERSION).size(12.5));
+            match &self.card {
+                Some(Ok(card)) => drop(version.on_hover_text(format!("Uses {}", card_name(card)))),
+                Some(Err(why)) => drop(ui.label(theme::muted("No NVIDIA card").size(12.5).color(theme::WARN)).on_hover_text(format!("Images can't be made on this computer yet: {why}."))),
+                None => {}
+            }
             ui.add_space(20.0);
             let hidden = self.settings.hide_sidebar;
             let (hint, icon) = if hidden { ("Show the choices (Ctrl+B)", &icons::RIGHT) } else { ("Hide the choices (Ctrl+B)", &icons::LEFT) };
@@ -1356,6 +1520,7 @@ impl App {
             if working {
                 self.worker.stop();
             } else {
+                self.turn = (1, self.images);
                 self.go();
             }
         }
@@ -1443,8 +1608,10 @@ impl App {
                 }
                 self.style_line(ui);
                 self.character_line(ui);
+                self.refmod_line(ui);
                 self.lora_line(ui);
                 self.upscale_menu(ui);
+                self.images_line(ui);
                 self.reference_line(ui);
                 if self.advanced(ui) {
                     for (part, title) in files {
@@ -1492,10 +1659,18 @@ impl App {
         }
     }
 
-    /// Only there when the user has LoRAs for this kind of model.
     fn lora_line(&mut self, ui: &mut egui::Ui) {
         let all = self.found.all(self.family().lora()).to_vec();
         if all.is_empty() && self.loras().is_empty() {
+            // Some thought that there are none in the app, because nothing said so.
+            line(ui, "LoRA", |ui| {
+                ui.set_min_height(30.0);
+                if self.looking.is_some() {
+                    ui.label(theme::muted("Looking…"));
+                } else if action(ui, &icons::FOLDER, "None for this model yet", true).on_hover_text("Put LoRAs in one of your model folders, and they can be chosen here, as many as you like. Shows your folders.").clicked() {
+                    (self.show_settings, self.page) = (true, Page::Folders);
+                }
+            });
             return;
         }
         line(ui, "LoRA", |ui| {
@@ -1585,6 +1760,20 @@ impl App {
         true
     }
 
+    fn images_line(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(4.0);
+        line(ui, "Images", |ui| {
+            let hint = "How many images one press of Generate makes, one after another. Each has its own seed";
+            let kinds = [(1, "1", hint), (2, "2", hint), (4, "4", hint), (8, "8", hint), (20, "20", hint)];
+            if let Some(images) = choices(ui, self.images, &kinds) {
+                self.images = images;
+            }
+            if self.turn.1 > 1 && !matches!(self.stage, Stage::Idle) {
+                ui.label(theme::muted(format!("Making {} of {}. Stop ends them all", self.turn.0, self.turn.1)));
+            }
+        });
+    }
+
     fn upscale_choices(&mut self, ui: &mut egui::Ui) {
         let row = ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
@@ -1631,12 +1820,13 @@ impl App {
         line(ui, "Advanced", |ui| {
             let steps = format!("{} steps, {} seed", self.steps, if self.keep_seed { "fixed" } else { "random" });
             // Closed, it says which model is in use.
-            let words = match self.chosen(self.family().parts()[0]) {
-                Some(f) if !open => models::name(f),
-                _ => steps,
-            };
-            if dropdown_with(ui, &words, theme::TEXT, if open { &icons::MENU_OPEN } else { &icons::MENU }).clicked() {
+            let model = self.chosen(self.family().parts()[0]).filter(|_| !open).map(|f| models::name(f));
+            let words = if model.is_some() { self.family().name() } else { &steps };
+            if dropdown_with(ui, words, theme::TEXT, if open { &icons::MENU_OPEN } else { &icons::MENU }).clicked() {
                 open = !open;
+            }
+            if let Some(file) = model {
+                ui.add(egui::Label::new(theme::muted(file.as_str())).truncate()).on_hover_text(&file);
             }
         });
         ui.data_mut(|d| d.insert_temp(id, open));
@@ -1793,7 +1983,10 @@ impl App {
         let top = ui.cursor().top();
         line(ui, "Reference", |ui| {
             let Some(texture) = self.references.first().map(|r| r.texture.clone()) else {
-                return self.load_image(ui);
+                self.load_image(ui);
+                let can = if self.can_edit() { "Edit, combine, paint over a part, or image to image" } else { "Image to image, paint over a part, or describe it" };
+                ui.label(theme::muted(can));
+                return;
             };
             ui.horizontal(|ui| {
                 if self.edits() {
@@ -1813,19 +2006,38 @@ impl App {
                     self.enhanced = None;
                 }
             });
-            let mut edit = !self.settings.only_describe;
-            if self.can_edit() {
-                let hint = "On: changes the image as your prompt says, and keeps the rest. With several, name them: the woman from <image_1> in the dress from <image_2>. Off: only writes a prompt from the first one.";
-                if switch(ui, &mut edit, true, "Edit this image", if self.references.len() > 1 { "Edit these images" } else { "Edit this image" }).on_hover_text(hint).changed() {
-                    self.settings.only_describe = !edit;
-                    self.enhanced = None;
-                    self.save_settings();
+            let ways = [
+                (With::Edit, "Edit", "Changes the image as your prompt says, and keeps the rest. With several, name them: the woman from <image_1> in the dress from <image_2>."),
+                (With::Remix, "Remix", "Image to image: covers this image with noise and paints it again with your prompt. Describe the whole image you want. Denoise sets how much may change."),
+                (With::Describe, "Describe", "Only writes a prompt from it, and makes a new image."),
+            ];
+            let ways = if self.can_edit() { &ways[..] } else { &ways[1..] };
+            if let Some(way) = choices(ui, self.with_picture(), ways) {
+                self.settings.remix = way == With::Remix;
+                if way != With::Remix {
+                    self.settings.only_describe = way == With::Describe && self.can_edit();
                 }
+                self.enhanced = None;
+                self.unfollow();
+                self.save_settings();
             }
-            if !self.can_edit() {
+            ui.label(theme::muted(match self.with_picture() {
+                With::Edit => "Changes what you ask for, and keeps the rest",
+                With::Remix => "Image to image: paints it again with your prompt",
+                With::Describe => "Turns it into words, for a new image",
+            }));
+            if self.with_picture() == With::Describe && !self.can_edit() {
                 self.way_to_edit(ui);
             }
             let edits = self.edits();
+            if self.remixes() {
+                self.remix_line(ui, SIDE);
+                return;
+            }
+            if !edits && self.refmod_pictures() > 0 {
+                ui.label(theme::muted("Not used, because a RefMod is in use"));
+                return;
+            }
             if !edits && !self.settings.enhance {
                 ui.label(theme::muted("Not used, because Enhance prompt is off"));
                 return;
@@ -1857,10 +2069,55 @@ impl App {
         }
     }
 
+    /// The picture to start from, and how much of it changes.
+    fn remix_line(&mut self, ui: &mut egui::Ui, side: f32) {
+        let Some((picture, painted)) = self.references.first().map(|r| (r.texture.clone(), r.painted.as_ref().map(|p| p.1.clone()))) else { return };
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            let (area, r) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
+            square(ui, &picture, area);
+            if let Some(painted) = &painted {
+                square(ui, painted, area);
+            }
+            r.on_hover_ui(|ui| drop(ui.add(egui::Image::from_texture(&picture).max_size(Vec2::splat(256.0)))));
+            ui.add_space(6.0);
+            ui.vertical(|ui| {
+                ui.add_space(4.0);
+                ui.label("Denoise");
+                let mut denoise = self.denoise();
+                ui.spacing_mut().slider_width = 128.0;
+                ui.spacing_mut().interact_size.y = 28.0;
+                let slider = rail(ui, egui::Slider::new(&mut denoise, 0.05..=1.0).step_by(0.05).fixed_decimals(2));
+                let slider = slider.on_hover_text("How much of the image may change, as in ComfyUI. Up to 0.35 the changes stay small, above 0.5 new things appear, from 0.7 the composition changes too, and at 1 nothing is left of it.");
+                if slider.changed() {
+                    self.settings.denoise = Some(denoise);
+                }
+                if settled(&slider) {
+                    self.save_settings();
+                }
+                ui.label(theme::muted(match denoise {
+                    d if d < 0.375 => "Keeps nearly everything",
+                    d if d < 0.525 => "Same things, new look",
+                    d if d < 0.675 => "Same composition, new things",
+                    d if d < 0.775 => "Keeps rough shapes",
+                    d if d < 0.975 => "Hardly a trace of it",
+                    _ => "Keeps nothing of it",
+                }));
+            });
+        });
+        self.paint_line(ui);
+        ui.add_space(6.0);
+    }
+
+    /// The best one of those that take pictures along, if the user has any.
+    fn better_family(&self) -> Option<(Family, &'static str)> {
+        let ready = |f: &Family| f.parts().iter().all(|p| self.chosen(*p).is_some());
+        [(Family::Qwen21, "Qwen Image 2.1"), (Family::Klein9, "FLUX.2 Klein"), (Family::Klein4, "FLUX.2 Klein")].into_iter().find(|(f, _)| ready(f))
+    }
+
     /// For a picture that this model cannot change: what can, best one first.
     fn way_to_edit(&mut self, ui: &mut egui::Ui) {
-        let ready = |f: &Family| f.parts().iter().all(|p| self.chosen(*p).is_some());
-        let better = [(Family::Qwen21, "Qwen Image 2.1"), (Family::Klein9, "FLUX.2 Klein"), (Family::Klein4, "FLUX.2 Klein")].into_iter().find(|(f, _)| ready(f));
+        let better = self.better_family();
         let lora = self.found.all(Part::Lora).iter().find(|l| models::edits_with(l).is_some());
         let lora = lora.filter(|_| self.family() == Family::Krea2).cloned();
         let mut edit = false;
@@ -1884,7 +2141,7 @@ impl App {
             ui.label(theme::muted("To change it, get Qwen Image 2.1")).on_hover_text("Settings, Downloads has it. This model can't change images.");
         }
         if edit {
-            self.settings.only_describe = false;
+            (self.settings.only_describe, self.settings.remix) = (false, false);
             self.enhanced = None;
             self.save_settings();
         }
@@ -2026,9 +2283,6 @@ impl App {
                 if r.on_hover_ui(|ui| drop(ui.add(egui::Image::from_texture(&texture).max_size(Vec2::splat(256.0))))).clicked() {
                     self.drawer = (self.drawer != Some(Drawer::Styles)).then_some(Drawer::Styles);
                 }
-                if !matches!(self.family(), Family::Krea2 | Family::Qwen21) {
-                    return;
-                }
                 ui.add_space(6.0);
                 let mut strength = self.style_strength();
                 ui.spacing_mut().slider_width = 128.0;
@@ -2038,8 +2292,11 @@ impl App {
                 let slider = slider.on_hover_text(format!("How much the style counts beside your prompt. {scale} Higher values can change what the image shows."));
                 if slider.changed() {
                     match self.family() {
+                        Family::Krea2 => self.settings.style_strength = Some(strength),
                         Family::Qwen21 => self.settings.qwen21_style_strength = Some(strength),
-                        _ => self.settings.style_strength = Some(strength),
+                        Family::Moss => self.settings.moss_style_strength = Some(strength),
+                        Family::ZImage => self.settings.zimage_style_strength = Some(strength),
+                        Family::Klein4 | Family::Klein9 => self.settings.klein_style_strength = Some(strength),
                     }
                 }
                 if settled(&slider) {
@@ -2071,6 +2328,93 @@ impl App {
                     self.save_settings();
                 }
             });
+        });
+    }
+
+    /// The RefMod in use. It is chosen in its own panel.
+    fn refmod_line(&mut self, ui: &mut egui::Ui) {
+        const SIDE: f32 = 84.0;
+        let Some(r) = self.refmod().cloned() else { return };
+        let (used, loaded) = (self.refmod_pictures(), if self.edits() { self.references.len() } else { 0 });
+        line(ui, "RefMod", |ui| {
+            ui.horizontal(|ui| {
+                ui.set_min_height(30.0);
+                let name = Vec2::new(ui.available_width() - 36.0, 30.0);
+                ui.allocate_ui_with_layout(name, Layout::left_to_right(Align::Center), |ui| {
+                    ui.add(egui::Label::new(&r.name).truncate());
+                });
+                if icon_button(ui, "No RefMod", &icons::CLOSE).clicked() {
+                    self.set_refmod(None);
+                }
+            });
+            ui.horizontal(|ui| {
+                let (area, picture) = ui.allocate_exact_size(Vec2::splat(SIDE), Sense::click());
+                if let Some(t) = self.refmods.shelf.card(ui.ctx(), &r.file) {
+                    square(ui, t, area);
+                }
+                if picture.on_hover_text("Show your RefMods").clicked() {
+                    self.drawer = (self.drawer != Some(Drawer::RefMods)).then_some(Drawer::RefMods);
+                }
+                ui.add_space(6.0);
+                ui.vertical(|ui| {
+                    let about = ui.label(theme::muted(r.about()));
+                    if used > 0 {
+                        let numbers = if used == 1 { name_of(loaded + 1) } else { format!("{} to {}", name_of(loaded + 1), name_of(loaded + used)) };
+                        about.on_hover_text(format!("In your prompt they are {numbers}, but you don't need to name them."));
+                    }
+                    if used > 0 {
+                        self.refmod_strength(ui, r.kind);
+                    }
+                    if used == 0 && !self.family().edits() {
+                        ui.label(theme::muted("This model can't use it").color(theme::WARN));
+                        match self.better_family() {
+                            Some((family, name)) => {
+                                let hint = "This model can't take pictures along. You can go back under Advanced.";
+                                if action(ui, &icons::WRITE, &format!("Use it with {name}"), true).on_hover_text(hint).clicked() {
+                                    self.settings.family = family;
+                                    self.enhanced = None;
+                                    self.save_settings();
+                                }
+                            }
+                            None => {
+                                let hint = "This model can't take pictures along, but Qwen Image 2.1 can. Opens Downloads.";
+                                if action(ui, &icons::DOWN, "Get Qwen Image 2.1 for it", true).on_hover_text(hint).clicked() {
+                                    self.open_downloads();
+                                }
+                            }
+                        }
+                    } else if used < r.pictures {
+                        ui.label(theme::muted(format!("Only {used} of them fit beside your images")).color(theme::WARN));
+                    } else if self.settings.refmod_strength.unwrap_or(1.0) < 0.695 {
+                        ui.label(theme::muted("Hardly shows below 0.7"));
+                    } else if r.kind == refmods::Kind::Character {
+                        ui.label(theme::muted("Say who it is, and what they wear"));
+                    } else {
+                        ui.label(theme::muted("Your prompt says what to show"));
+                    }
+                });
+            });
+            ui.add_space(6.0);
+        });
+    }
+
+    fn refmod_strength(&mut self, ui: &mut egui::Ui, kind: refmods::Kind) {
+        ui.horizontal(|ui| {
+            let mut strength = self.settings.refmod_strength.unwrap_or(1.0);
+            ui.spacing_mut().slider_width = 128.0;
+            ui.spacing_mut().interact_size.y = 28.0;
+            let hint = if kind == refmods::Kind::Light {
+                "How much of this light the image gets. 1 is all of it. Below 1, every step takes twice as long."
+            } else {
+                "How long the RefMod is looked at while the image is made. 1 is until the end, and right for most. Lower values leave the last steps to your prompt. Below 0.7, little of the RefMod is left."
+            };
+            let slider = rail(ui, egui::Slider::new(&mut strength, 0.1..=1.0).step_by(0.05).fixed_decimals(2)).on_hover_text(hint);
+            if slider.changed() {
+                self.settings.refmod_strength = Some(strength);
+            }
+            if settled(&slider) {
+                self.save_settings();
+            }
         });
     }
 
@@ -2219,11 +2563,11 @@ impl App {
 
     fn load_image(&mut self, ui: &mut egui::Ui) {
         let hint = if self.can_edit() {
-            "Images to change or combine, or one to write a prompt from. You can also drop them on the window."
+            "Images to change or combine, or one to start from or to write a prompt from. You can also drop them on the window."
         } else if self.family() == Family::Krea2 {
-            "Writes the prompt from an image, with or without your words. To change the image itself, choose an editing LoRA for Krea 2, such as Identity Edit."
+            "An image to start from, or to write a prompt from. To change it by words, choose an editing LoRA for Krea 2, such as Identity Edit."
         } else {
-            "Writes the prompt from an image, with or without your words. You can also drop one on the window."
+            "An image to start from, or to write a prompt from. You can also drop one on the window."
         };
         if action(ui, &icons::LOAD, "Load image", true).on_hover_text(hint).clicked() {
             self.pick_images(ui.ctx());
@@ -2241,7 +2585,7 @@ impl App {
         let writing = self.writing();
         let idle = matches!(self.stage, Stage::Idle);
         let mut on = self.settings.enhance;
-        if self.edits() {
+        if self.edits() || self.refmod_pictures() > 0 {
             ui.horizontal(|ui| {
                 ui.set_min_height(30.0);
                 let mut named = false;
@@ -2249,10 +2593,11 @@ impl App {
                     named = true;
                     String::new()
                 });
-                if self.references.len() > 1 && !named {
+                if self.edits() && self.references.len() > 1 && !named {
                     ui.label(RichText::new("Click an image to add its name here").color(theme::YELLOW));
                 } else {
-                    ui.label(theme::muted("Your words go to the model as they are"));
+                    let with = self.refmod_pictures() > 0;
+                    ui.label(theme::muted(if with { "Your words go to the model together with the RefMod" } else { "Your words go to the model as they are" }));
                 }
             });
             return;
@@ -2607,7 +2952,11 @@ impl App {
                     copy |= ui.button("Copy").clicked();
                     again |= ui.button("Try again").on_hover_text("The same prompt, a new image").clicked();
                     reuse |= use_prompt(ui, &picture.prompt);
-                    refer |= picture.file.is_some() && ui.button("Use as reference").on_hover_text(if self.can_edit() { "Changes this image as your next prompt says" } else { "Writes your next prompt from this image" }).clicked();
+                    refer |= picture.file.is_some() && ui.button("Use as reference").on_hover_text(match self.with_picture() {
+                        With::Edit => "Changes this image as your next prompt says",
+                        With::Remix => "Starts the next image from this one",
+                        With::Describe => "Writes your next prompt from this image",
+                    }).clicked();
                     if self.can_edit() && picture.file.is_some() {
                         part |= ui.button("Change a part…").on_hover_text("Paint over what should change. The rest stays as it is.").clicked();
                     }
@@ -2685,11 +3034,17 @@ impl App {
                     self.notice = self.take_out(ui.ctx(), i, copy).err();
                 }
                 if let (true, Some(file)) = (refer || part, self.gallery.pictures[i].file.clone()) {
-                    self.prompt.clear();
-                    self.idea = None;
+                    // A remix needs the whole description, which is often there already.
+                    if !self.settings.remix {
+                        self.prompt.clear();
+                        self.idea = None;
+                    }
+                    if part && !self.edits_or_remixes() {
+                        self.settings.only_describe = false;
+                        self.settings.remix = !self.can_edit();
+                    }
                     self.refer_to(&ui.ctx().clone(), file);
                     if part {
-                        self.settings.only_describe = false;
                         self.paint(&ui.ctx().clone());
                     }
                     return;
@@ -2808,6 +3163,11 @@ fn select_all(ctx: &egui::Context, prompt: &str) {
 }
 
 /// Why there cannot be more than `most` pictures to edit.
+/// "NVIDIA GeForce RTX 4070 SUPER, 12 GB"
+fn card_name((name, memory): &(String, usize)) -> String {
+    format!("{name}, {:.0} GB", *memory as f64 / (1u64 << 30) as f64)
+}
+
 fn too_many(most: usize) -> String {
     let other = if most < 10 { " Qwen Image 2.1 takes up to 10." } else { "" };
     format!("{most} images are the most that this model can use at once.{other}")
@@ -2819,7 +3179,7 @@ fn name_of(number: usize) -> String {
 }
 
 /// The middle of a picture.
-fn square(ui: &egui::Ui, texture: &egui::TextureHandle, area: Rect) {
+pub fn square(ui: &egui::Ui, texture: &egui::TextureHandle, area: Rect) {
     let shape = texture.resolution_vec2();
     let part = Vec2::splat(shape.min_elem()) / shape / 2.0;
     let middle = Rect::from_min_max((Vec2::splat(0.5) - part).to_pos2(), (Vec2::splat(0.5) + part).to_pos2());
@@ -2880,12 +3240,13 @@ pub fn line(ui: &mut egui::Ui, name: &str, inside: impl FnOnce(&mut egui::Ui)) {
 }
 
 /// Two or more words next to each other, of which one is on. Returns another one after a click.
-fn choices<T: Copy + PartialEq>(ui: &mut egui::Ui, now: T, all: &[(T, &str, &str)]) -> Option<T> {
+pub fn choices<T: Copy + PartialEq>(ui: &mut egui::Ui, now: T, all: &[(T, &str, &str)]) -> Option<T> {
+    let least = (ui.available_width() / all.len() as f32).min(84.0);
     let mut picked = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         for (value, name, hint) in all {
-            let button = egui::Button::new(*name).selected(*value == now).min_size(Vec2::new(84.0, 28.0));
+            let button = egui::Button::new(*name).selected(*value == now).min_size(Vec2::new(least, 28.0));
             if ui.add(button).on_hover_text(*hint).clicked() && *value != now {
                 picked = Some(*value);
             }
@@ -3079,7 +3440,9 @@ impl eframe::App for App {
         self.fit_model();
         let dropped: Vec<PathBuf> = ui.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
         if !dropped.is_empty() && !self.writing() {
-            self.add_references(&ui.ctx().clone(), dropped);
+            let (refmods, pictures) = dropped.into_iter().partition(|f| self.drawer == Some(Drawer::RefMods) || refmods::is_refmod_file(f));
+            self.drop_on_refmods(ui.ctx(), refmods);
+            self.add_references(&ui.ctx().clone(), pictures);
         }
         // Ctrl+Enter still works behind it.
         let idle = matches!(self.stage, Stage::Idle);
@@ -3157,17 +3520,28 @@ impl eframe::App for App {
             let panel = Rect::from_min_size(Pos2::new(end, window.top() + TOP), Vec2::new(drawer, window.height() - TOP));
             ui.painter().rect_filled(panel, 0.0, theme::PANEL);
             let inside = Rect::from_min_max(panel.min + Vec2::splat(16.0), panel.max - Vec2::new(8.0, 12.0));
-            let name = if self.last_drawer == Drawer::Styles { "styles" } else { "character" };
+            let name = match self.last_drawer {
+                Drawer::Styles => "styles",
+                Drawer::Character => "character",
+                Drawer::RefMods => "refmods",
+            };
             ui.scope_builder(part_of(name, inside), |ui| {
                 ui.shrink_clip_rect(panel);
                 match self.last_drawer {
                     Drawer::Styles => self.styles_panel(ui),
                     Drawer::Character => self.character_panel(ui),
+                    Drawer::RefMods => {
+                        let open = !self.writing();
+                        let acts = self.refmods.show(ui, self.settings.refmod.as_deref(), open);
+                        self.refmod_acts(acts);
+                    }
                 }
             });
         }
         if pulled == 0.0 || self.last_drawer != Drawer::Styles {
-            self.styles = None; // the models need the graphics card
+            if let Some(picker) = &mut self.styles {
+                picker.rest();
+            }
         }
         if !self.gallery.open {
             self.tabs(ui, Pos2::new(end - TAB, window.top() + TOP + 12.0));

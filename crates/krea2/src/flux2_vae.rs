@@ -254,9 +254,9 @@ impl Decoder {
     }
 }
 
-/// The other way around, for pictures to edit. Only of the FLUX.2 VAE.
+/// The other way around, for pictures to edit or to start from.
 pub struct Encoder {
-    measure: Measure,
+    measure: Option<Measure>,
     conv_in: Conv,
     /// Residual blocks, then half the size in all but the last.
     down: Vec<(Vec<Res>, Option<Conv>)>,
@@ -271,11 +271,12 @@ impl Encoder {
     /// Takes the official file or ComfyUI's. `strip` limits the memory.
     pub fn load(w: &mut Weights, strip: usize, device: &Device) -> Result<Self> {
         if !w.has("encoder.conv_in.weight") {
-            candle_core::bail!("this VAE can only make images, not read them. Pick the full FLUX.2 VAE to edit one")
+            candle_core::bail!("this VAE can only make images, not read them. Pick the full VAE for that")
         }
         let comfy = w.has("encoder.down.0.block.0.norm1.weight");
         let mut l = Loader { w, comfy: comfy.then_some(0), device };
-        let measure = l.measure()?;
+        let newer = l.has("bn.running_mean");
+        let measure = if newer { Some(l.measure()?) } else { None };
         let conv_in = l.conv("encoder.conv_in")?;
         let mut down = Vec::new();
         while l.has(&format!("encoder.down_blocks.{}.resnets.0.norm1.weight", down.len())) {
@@ -295,7 +296,8 @@ impl Encoder {
         })
     }
 
-    /// (1, 3, 16h, 16w) from -1 to 1, to (1, 128, h, w).
+    /// (1, 3, 16h, 16w) from -1 to 1, to (1, 128, h, w). With FLUX.1, (1, 3, 8h, 8w) to
+    /// (1, 16, h, w).
     pub fn encode(&self, picture: &Tensor) -> Result<Tensor> {
         let s = self.strip;
         let mut x = self.conv_in.forward(&picture.to_dtype(DType::F32)?.contiguous()?, s)?;
@@ -316,6 +318,9 @@ impl Encoder {
         }
         // The second half would say how sure it is.
         let x = x.narrow(1, 0, x.dim(1)? / 2)?.contiguous()?;
-        candle_nn::ops::pixel_unshuffle(&x, 2)?.broadcast_sub(&self.measure.0)?.broadcast_div(&self.measure.1)
+        match &self.measure {
+            Some((mean, size)) => candle_nn::ops::pixel_unshuffle(&x, 2)?.broadcast_sub(mean)?.broadcast_div(size),
+            None => (x - FLUX1_SHIFT)? * FLUX1_SCALE,
+        }
     }
 }

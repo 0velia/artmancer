@@ -10,10 +10,13 @@ Everything the app can do, from the first start to fixing problems. You need onl
 - [Better prompts](#better-prompts)
 - [Styles](#styles)
 - [Characters](#characters)
+- [RefMods: your own characters and looks](#refmods)
 - [LoRAs](#loras)
 - [Editing an image](#editing-an-image)
+- [Combining several images](#combining-several-images)
 - [Changing only a part](#changing-only-a-part)
 - [Upscaling](#upscaling)
+- [Several images at once](#several-images-at-once)
 - [Gallery and saved images](#gallery-and-saved-images)
 - [Advanced: steps, guidance, seed, variety](#advanced)
 - [Keyboard](#keyboard)
@@ -54,11 +57,11 @@ Not happy with it? Press Generate again. You get another image from the same wor
 1. **Prompt.** What you want to see. The two buttons beside it copy it, or paste something in its place.
 2. **Generate**, and Stop while an image is being made.
 3. **Shape and size.** Click it to choose others.
-4. **Choices.** LoRAs, Upscale and a reference image. A style or a character shows up here too, once you pick one. You can leave all of them alone.
-5. **Advanced.** The model, steps and seed. Closed at first.
+4. **Choices.** LoRAs, Upscale, how many images, and a reference image. A style, a character or a RefMod shows up here too, once you pick one. You can leave all of them alone.
+5. **Advanced.** The model, steps and seed. It's closed at first, and open in this picture.
 6. **Enhance prompt.** Turns a few words into a full description.
 7. **Below the image:** its seed, then info, copy the prompt, delete, preview and save. A right-click on the image shows more.
-8. **Styles and Character.** Each tab pulls out a panel.
+8. **Styles, Character and RefMods.** Each tab pulls out a panel.
 9. **Gallery and Settings.** The two buttons at the top left hide the choices and the prompt, for more room.
 10. **Your latest images.** Click a square to go back to one.
 
@@ -70,10 +73,10 @@ Change it under **Advanced, Model**. The list has a search box, and a star keeps
 |---|---|---|
 | Krea 2 Turbo | Most things, best at people | With an editing LoRA |
 | Qwen Image 2.1 | Editing, posters, writing in images | Yes, the best one here |
-| Z-Image Turbo | Quick, natural photos | No |
+| Z-Image Turbo | Quick, natural photos | No, but [remixes](#remixing-an-image) |
 | FLUX.2 Klein 4B | Weaker graphics cards | Simple edits |
 | FLUX.2 Klein 9B | Quick images, better than the 4B | Simple edits |
-| MOSS-Image | Photos that look like snapshots | No |
+| MOSS-Image | Photos that look like snapshots | No, but [remixes](#remixing-an-image) |
 
 **Each model needs three files:** the image model, a text encoder and a VAE. The Downloads page brings all three. If you collect files by yourself, these belong together:
 
@@ -107,7 +110,9 @@ Switch on **Enhance prompt** and a language model on your own PC turns your few 
 - **Short, Normal, Long** choose how much it writes.
 - If your prompt is long and detailed already, try it without Enhance prompt as well. It may be better as it is.
 
-**From a picture.** Load an image under **Reference**, or drop one on the window, and Enhance prompt describes it for you. If your model can edit, switch **Edit this image** off for this. The slide beside the picture decides which counts more: the image, or your own words. With **Only the pose** or **Only the background**, in the same menu as Short and Long, it takes just that from the picture.
+**From a picture.** Load an image under **Reference**, or drop one on the window, and Enhance prompt describes it for you. Choose **Describe** below the picture for this. The slide beside the picture decides which counts more: the image, or your own words. With **Only the pose** or **Only the background**, in the same menu as Short and Long, it takes just that from the picture.
+
+**Prompts made for ComfyUI** often have weights in them, such as `(detailed text:1.4)`. No model here knows those, so the app takes the brackets and numbers out and leaves the words. The same goes for `<lora:name:0.8>`.
 
 **Your own instructions.** Settings, **Enhance prompt** shows what the language model is told. Click **Copy and change** to write your own version.
 
@@ -119,7 +124,7 @@ Switch on **Enhance prompt** and a language model on your own PC turns your few 
 
 Pull out **Styles** on the right edge, or press Ctrl+L. There are over 1,100, each with an example. Click one to use it, and click it again to take it off. The star keeps a style in **Your favourites**, and the search box finds one by its name.
 
-The style is added around your prompt, so write only what should be in the image. With Krea 2 and Qwen Image 2.1, a slider sets how much the style counts. Very high values can change what the image shows.
+The style is added around your prompt, so write only what should be in the image. A slider sets how much the style counts, for each model on its own. At 1 its words count like all others, which is often enough. If the style hardly shows, try 2 or 3. Very high values can change what the image shows.
 
 ### More styles: Krea's moodboards
 
@@ -141,11 +146,50 @@ Pull out **Character** on the right edge, or press Ctrl+K. It describes a person
 - **A new one for every image** gives you someone else each time. Off, you keep the same description.
 - Your own prompt goes in too. Use it for what the lists don't have, such as what the person is doing.
 
-The text at the bottom shows what the model will read. The same description gives you a similar person, not exactly the same face each time.
+The text at the bottom shows what the model will read. The same description gives you a similar person, not exactly the same face each time. For that, use a [RefMod](#refmods).
+
+## RefMods
+
+![The RefMods panel: a wall of cards, each with a picture, a name and how many pictures are in it](pictures/manual/refmods.jpg)
+
+A RefMod keeps the same person, animal, thing, hairstyle, outfit, light or look across your images. It is a small collection of reference pictures in one file, with nothing to train, and it is ready at once. The idea and the file format come from [Nougan_Nodes](https://github.com/Winnougan/Nougan_Nodes) by Winnougan.
+
+RefMods work with **Qwen Image 2.1** and **FLUX.2 Klein**. With another model, the app offers to change.
+
+**Make one**
+
+1. Pull out **RefMods** on the right edge, or press Ctrl+R, and click **New RefMod**.
+2. Choose 1 to 10 pictures. You can also drop them on the open panel.
+3. Give it a name, choose what it's for, **Character**, **Hairstyle**, **Clothing**, **Light** or **Style**, and click **Save**.
+
+**Use one**
+
+1. Click its card. A second click takes it off again.
+2. Write your prompt. For a character, use the name: `Old Knight eats noodles at a street stall`. For a hairstyle or clothes, say who has them: `a woman reading on a train`. For light or a style, write only what the image should show.
+3. Press Generate.
+
+- **The slider** sets how long the RefMod is looked at while the image is made. 1 is until the end, and right for most. At 0.8, the last part of the way follows only your prompt, which gives more freedom. Below 0.7, little of the RefMod is left.
+- **Good pictures matter most:** 5 good ones are better than 10 bad ones. Take sharp ones of about 1000 × 1000 pixels or more, where the face is easy to see. The app marks those that are small.
+- **Three angles make a good character:** from the front, in profile, and a close-up of the face. The other pictures are up to you.
+- **For clothes, vary them.** Four or five different clothes in the same style teach more than the same ones five times. For one exact outfit, load its picture and use [Combining several images](#combining-several-images) instead.
+- **Four or five pictures are right for most.** More than seven don't make it better, only slower.
+- **Mind the light.** It's what a RefMod passes on most strongly. Four or five overly bright pictures make every image look as if it was taken with a direct flash. For a style, choose pictures with the light you want. For a character, choose even, soft light, or different light in each picture, and say in your prompt what light the image should have.
+- **A light slider of your own.** What a RefMod passes on most strongly is light, so make one just for that: put in four or five different overexposed pictures, choose **Light**, and its slider sets how much of that light your image gets. Below 1, every step takes twice as long. The same works for candlelight, neon or fog.
+- **Different clothes?** Say so in the prompt: `wearing a red raincoat`.
+- **New hair or clothes for someone you have already?** Load their image, choose **Edit**, and click the card of the hairstyle or the clothes.
+- **Together with your own images.** You can load images to edit as well. They come first, and together there can be 10.
+- **Change or delete one** with the pencil that appears on its card.
+- While you use one, your words go to the model without Enhance prompt.
+
+**The same person several times?** If you see your evil clone, roll with it: some seeds put the same character in twice, and a new seed gets rid of them. It also helps to describe one person, with their hair and what they wear. When the prompt leaves that open, the model may take each of your pictures for someone else.
+
+**RefMods from ComfyUI.** Choose a RefMod file under New RefMod, or drop it on the window. The app makes a copy and leaves yours as it is. It opens all that have their pictures inside, such as those for Qwen Image 2.1. Those for Krea 2 only have tiny copies in them, so make a new one from the original pictures.
+
+**The other way round.** Yours are in `user\refmods`, one file for each, so you can copy and share them. After its first image with Qwen Image 2.1, a RefMod can be opened by Nougan's nodes for that model too. The pictures are inside the file, so whoever gets it can see them.
 
 ## LoRAs
 
-A LoRA is a small file that teaches a model a style, a person or a trick. Put them in one of your model folders, and a **LoRA** line appears. It only offers the ones made for the model you have chosen.
+A LoRA is a small file that teaches a model a style, a person or a trick. Put them in one of your model folders, and you can choose them in the **LoRA** line. It only offers the ones made for the model you have chosen.
 
 Click **Add** and pick one, or several. The slider sets how strongly it changes the image. 1 is usual. Go lower if it takes over.
 
@@ -153,10 +197,10 @@ Some LoRAs are there for speed, with names like "turbo" or "8 steps". When the n
 
 ## Editing an image
 
-This works with **Qwen Image 2.1** and **FLUX.2 Klein**. **Krea 2** can edit too, with a LoRA made for that, such as [Identity Edit by conradlocke](https://huggingface.co/conradlocke/krea2-identity-edit). Choose the LoRA first, and "Edit this image" appears as soon as you load an image. Krea 2 takes up to two images: first the place, then who or what goes there. Check the licence on the LoRA's page, because version 2 is not for commercial use.
+This works with **Qwen Image 2.1** and **FLUX.2 Klein**. **Krea 2** can edit too, with a LoRA made for that, such as [Identity Edit by conradlocke](https://huggingface.co/conradlocke/krea2-identity-edit). Choose the LoRA first, and **Edit** appears as soon as you load an image. Krea 2 takes up to two images: first the place, then who or what goes there. Check the licence on the LoRA's page, because version 2 is not for commercial use.
 
 1. Click **Load image** beside Reference, or drop an image on the window. For one you made here, right-click it and choose **Use as reference**.
-2. Leave **Edit this image** on. If you see **Edit it with Qwen Image 2.1** instead, click that: your present model can't change images, and this one can.
+2. Leave it on **Edit**. If you see **Edit it with Qwen Image 2.1** instead, click that: your present model can't change images, and this one can.
 3. Write what should change: `Change the night into a sunny morning. Keep everything else.`
 4. Press Generate.
 
@@ -171,6 +215,27 @@ Three rules help most of the time:
 - **Not enough details? Upscale and roll again.** In a small image, small things have only a few pixels. Edit the upscaled one, and there is room for stitches, letters and fingers.
 
 While you edit, your words go to the model exactly as you write them, without Enhance prompt.
+
+## Remixing an image
+
+**Edit** follows an instruction. **Remix** is what many know as image to image: the app covers your image with noise and paints it again with your prompt. It works with **every model**, without an editing LoRA.
+
+1. Load an image and choose **Remix** below it.
+2. Describe the whole image you want, not only the change: `a watercolour of an old car in a lake at night`.
+3. Set **Denoise** and press Generate.
+
+**Denoise** decides how much may change:
+
+| Denoise | What happens |
+|---|---|
+| Up to 0.35 | As little as possible changes: texture, light, small details |
+| 0.4 to 0.5 | The same things in a new look: a photo turns into a painting |
+| 0.55 to 0.65 | The composition stays, but faces, people and things can become new ones. A good start is 0.6 |
+| 0.7 to 0.75 | The composition changes too. Rough shapes and colours stay |
+| 0.8 to 0.95 | Hardly a trace of the old composition: a new image with the same idea |
+| 1 | Nothing stays, as without the image |
+
+Every model reacts a little differently, so try two or three values with the same seed. The new image takes the shape of yours. A style, a LoRA and Upscale work here too.
 
 ## Combining several images
 
@@ -202,7 +267,7 @@ Put a person into another place, or dress someone in the clothes from another im
 
 ![The window to paint in, with yellow stripes over the part that will change](pictures/manual/paint.jpg)
 
-When everything else has to stay exactly the same, paint over the part that should change. Load an image as above and click **Paint what changes**, or right-click an image and choose **Change a part…**
+When everything else has to stay exactly the same, paint over the part that should change. Load an image as above and click **Paint what changes**, or right-click an image and choose **Change a part…** This is inpainting, and it works with every model: those that can't edit do it with **Remix**. Then describe what the painted part shows, and set with **Denoise** how much of the old may shine through.
 
 1. Paint over the part. Go a little beyond its edge.
 2. Click **Done**.
@@ -233,6 +298,10 @@ Switch on **Upscale** to make every new image larger and sharper. It needs SeedV
 - For an image you already have, right-click it and choose **Upscale**.
 
 To save time, look for a good image with Upscale off, then upscale only that one. **Preview**, then **Compare**, shows before and after of an image you have just upscaled.
+
+## Several images at once
+
+**Images** sets how many images one press of Generate makes: 1, 2, 4, 8 or 20. They are made one after another, so they need no more graphics memory than one. All of them use the prompt and settings from when you pressed the button, and each gets its own seed. With a **Fixed** seed, the number goes up by one each time. If the Character panel makes someone new for every image, that happens here too. **Stop** ends them all, and finished images are kept.
 
 ## Gallery and saved images
 
@@ -279,6 +348,7 @@ Nobody needs these to make an image. The app sets steps and guidance to what sui
 | Ctrl+G | Gallery |
 | Ctrl+L | Styles |
 | Ctrl+K | Character |
+| Ctrl+R | RefMods |
 | Ctrl+B | Hide or show the choices |
 | Ctrl+J | Hide or show the prompt |
 | F11 | Full screen |
@@ -295,6 +365,7 @@ Everything is in the folder you unzipped:
 | `output` | Your images |
 | `models` | What the app downloaded |
 | `user\settings` | Your settings |
+| `user\refmods` | Your RefMods, one file for each |
 | `user\prompts` | Your own instructions for Enhance prompt |
 | `user\logs` | The log, for reporting problems |
 
@@ -313,6 +384,8 @@ If Artmancer isn't allowed to write in its folder, for example under Program Fil
 **A model doesn't show up.** Settings, Folders says what was found and what is missing. It has to be a `.safetensors` file of one of the models above. Other models, such as SDXL or FLUX.1, don't work in Artmancer.
 
 **It says a library was not found.** Unzip all files into one folder, and don't move `Artmancer.exe` out of it. If it names `nvcuda.dll`, install NVIDIA's current driver.
+
+**"No NVIDIA card" beside the version number.** Point at it, and it says why. AMD and Intel cards don't work yet.
 
 **The images look rough or overcooked.** You may have two things for few steps at once, such as a turbo model and a turbo LoRA. Take one off. Lowering LoRAs, the style or Prompt boost can help too.
 

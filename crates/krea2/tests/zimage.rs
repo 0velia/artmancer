@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use candle_core::{DType, Device, Result, Tensor};
-use krea2::flux2_vae::{comfy_name, Decoder};
+use krea2::flux2_vae::{comfy_name, Decoder, Encoder};
 use krea2::text::{Config, TextEncoder};
 use krea2::zimage::ZImage;
 
@@ -78,13 +78,22 @@ fn steers_away_from_the_unwanted() -> Result<()> {
         let (yes, no) = (m.velocity(&x, &yes, t[0])?, m.velocity(&x, &no, t[0])?);
         x = (&x + ((&no + ((yes - &no)? * 4.0)?)? * (t[1] - t[0]))?)?;
     }
-    let ours = krea2::sampling::sample_zimage(&mut m, noise, text, None, Some((&other, 4.0)), 3, true, |_, _| true)?;
+    let ours = krea2::sampling::sample_zimage(&mut m, noise, text, None, None, Some((&other, 4.0)), None, 3, true, |_, _| true)?;
     assert!(largest_difference(&ours.expect("not stopped"), &x)? < 1e-4);
     // Another text for the first step.
     let times = krea2::sampling::timesteps(2, 3f64.ln());
     let half = (noise + (m.velocity(noise, &no, times[0])? * (times[1] - times[0]))?)?;
     let end = (&half + (m.velocity(&half, &yes, times[1])? * (times[2] - times[1]))?)?;
-    let ours = krea2::sampling::sample_zimage(&mut m, noise, text, Some((&other, 1)), None, 2, true, |_, _| true)?;
+    // From an older picture, less changes the lower the strength is.
+    let old = (&other.mean_all()?.broadcast_as(noise.shape())? + 0.5)?;
+    let mut far = Vec::new();
+    for strength in [0.1, 0.5, 1.0] {
+        let kept = krea2::sampling::Kept { latent: old.clone(), places: Tensor::zeros(noise.shape(), noise.dtype(), &Device::Cpu)?, strength };
+        let new = krea2::sampling::sample_zimage(&mut m, noise, text, None, None, None, Some(&kept), 3, true, |_, _| true)?.expect("not stopped");
+        far.push((new - &old)?.sqr()?.mean_all()?.to_scalar::<f32>()?);
+    }
+    assert!(far[0] < far[1] * 0.5 && far[1] < far[2], "{far:?}");
+    let ours = krea2::sampling::sample_zimage(&mut m, noise, text, None, Some((&other, 1)), None, None, 2, true, |_, _| true)?;
     assert!(largest_difference(&ours.expect("not stopped"), &end)? < 1e-4);
     Ok(())
 }
@@ -154,6 +163,20 @@ fn reads_the_same() -> Result<()> {
 }
 
 #[test]
+fn reads_a_picture_the_same() -> Result<()> {
+    let e = data("tiny-flux1-encoder-expected");
+    let official = data("tiny-flux1-encoder");
+    let comfy: HashMap<_, _> = official.iter().map(|(n, t)| (comfy_name(n, 4), t.clone())).collect();
+    for (weights, strip) in [(official, usize::MAX), (comfy, 700)] {
+        let latent = Encoder::load(&mut weights.into(), strip, &Device::Cpu)?.encode(&e["seen"])?;
+        let d = largest_difference(&latent, &e["read"])?;
+        println!("{d:e} off");
+        assert!(d < 1e-5, "{d:e} off");
+    }
+    Ok(())
+}
+
+#[test]
 fn makes_the_same_picture() -> Result<()> {
     let e = data("tiny-flux1-vae-expected");
     let official = data("tiny-flux1-vae");
@@ -164,5 +187,20 @@ fn makes_the_same_picture() -> Result<()> {
         println!("{d:e} off");
         assert!(d < 1e-5, "{d:e} off");
     }
+    Ok(())
+}
+
+#[test]
+fn words_that_count_more() -> Result<()> {
+    let e = data("tiny-zimage-expected");
+    let mut m = load(data("tiny-zimage"), 1)?;
+    m.wake()?;
+    let look = |stress| {
+        let mut text = m.read(&e["filled.text"])?;
+        text.stress(stress);
+        m.velocity(&e["filled.noise"], &text, 0.7)
+    };
+    assert!(largest_difference(&look(Some((1..3, 1.0)))?, &look(None)?)? < 1e-6);
+    assert!(largest_difference(&look(Some((1..3, 3.0)))?, &look(None)?)? > 1e-4);
     Ok(())
 }

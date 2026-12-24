@@ -9,8 +9,8 @@ use candle_core::{DType, Device, Error, Result, Tensor};
 use crate::laps::note;
 use crate::pipeline::{fitting, is_full, shrink, Files, Picture, Preview, Progress};
 use crate::qwen21::{Edited, Qwen21};
-use crate::qwen21_vae::{Decoder, Encoder};
-use crate::sampling::{self, Kept, Pace, QWEN21_COMPRESSION};
+use crate::qwen21_vae::{self, Decoder, Encoder};
+use crate::sampling::{self, Asked, Pace, Redo, Without, QWEN21_COMPRESSION};
 use crate::text::{Config, Prompts, TextEncoder, PICTURE};
 use crate::vision::{self, Eyes, Sight};
 use crate::weights::Weights;
@@ -108,6 +108,7 @@ pub struct QwenImage21 {
     loras: Vec<(PathBuf, f64)>,
     /// Words that count more than once, and how many times.
     stress: Option<(String, f64)>,
+    without: Option<Without>,
     /// The last prompt and what was unwanted, already read, each with the keys of the
     /// pictures to edit.
     read: Vec<(Vec<u32>, Vec<u64>, Tensor)>,
@@ -118,7 +119,7 @@ pub struct QwenImage21 {
 impl QwenImage21 {
     pub fn load(files: Files, device: &Device, tell: impl FnMut(f32)) -> Result<Self> {
         let model = Qwen21::load(Weights::open(&[&files.image_model])?, 0, device, tell)?;
-        Ok(Self { files, prompts: Prompts::new()?, model, device: device.clone(), loras: Vec::new(), stress: None, read: Vec::new(), edited: Vec::new() })
+        Ok(Self { files, prompts: Prompts::new()?, model, device: device.clone(), loras: Vec::new(), stress: None, without: None, read: Vec::new(), edited: Vec::new() })
     }
 
     pub fn files(&self) -> &Files {
@@ -151,23 +152,29 @@ impl QwenImage21 {
         self.stress = words.filter(|(_, weight)| *weight > 1.0);
     }
 
+    /// Leaves some pictures out in a part of the steps.
+    pub fn set_without(&mut self, without: Option<Without>) {
+        self.without = without;
+    }
+
     /// What the text encoder makes of each prompt. It is only loaded for new ones. Each
     /// picture comes with its key and its first token.
-    fn read(&mut self, wanted: Vec<Vec<u32>>, skip: usize, pictures: &[(Tensor, u64, usize)]) -> Result<Vec<Tensor>> {
+    fn read(&mut self, wanted: Vec<(Vec<u32>, usize)>, skip: usize, pictures: &[(Tensor, u64, usize)]) -> Result<Vec<Tensor>> {
         let keys: Vec<u64> = pictures.iter().map(|p| p.1).collect();
-        let known = |ids: &Vec<u32>| self.read.iter().find(|(old, k, _)| old == ids && *k == keys).map(|r| r.2.clone());
+        let known = |(ids, n): &(Vec<u32>, usize)| self.read.iter().find(|(old, k, _)| old == ids && k == &keys[..*n]).map(|r| r.2.clone());
         let mut found: Vec<Option<Tensor>> = wanted.iter().map(known).collect();
         if found.iter().any(Option::is_none) {
             self.model.sleep()?;
             let dtype = if self.device.is_cpu() { DType::F32 } else { DType::BF16 };
-            let sights = if pictures.is_empty() { Vec::new() } else { self.see(pictures)? };
+            let most = wanted.iter().zip(&found).filter(|(_, t)| t.is_none()).map(|(w, _)| w.1).max().unwrap_or(0);
+            let sights = if most == 0 { Vec::new() } else { self.see(&pictures[..most])? };
             let reader = TextEncoder::load(Config::qwen3_vl_8b(skip), &mut Weights::open(&self.files.text_encoder)?, dtype, &self.device)?;
-            for (ids, t) in wanted.iter().zip(&mut found).filter(|(_, t)| t.is_none()) {
-                *t = Some(reader.encode_seeing(ids, &sights)?.squeeze(2)?);
+            for ((ids, n), t) in wanted.iter().zip(&mut found).filter(|(_, t)| t.is_none()) {
+                *t = Some(reader.encode_seeing(ids, &sights[..*n])?.squeeze(2)?);
             }
         }
         let found: Vec<Tensor> = found.into_iter().flatten().collect();
-        self.read = wanted.into_iter().zip(&found).map(|(ids, t)| (ids, keys.clone(), t.clone())).collect();
+        self.read = wanted.into_iter().zip(&found).map(|((ids, n), t)| (ids, keys[..n].to_vec(), t.clone())).collect();
         self.device.synchronize()?;
         Ok(found)
     }
@@ -219,12 +226,20 @@ impl QwenImage21 {
         Ok(latent)
     }
 
+    /// What the VAE made of a picture that was just edited, before anything is evened out:
+    /// the shape, and the numbers. This is how ComfyUI keeps it.
+    pub fn reading(&self, picture: &ToEdit) -> Result<Option<(Vec<usize>, Vec<f32>)>> {
+        let key = picture.key();
+        let Some((_, latent)) = self.edited.iter().find(|(k, _)| *k == key) else { return Ok(None) };
+        let latent = qwen21_vae::as_read(latent)?;
+        Ok(Some((latent.dims().to_vec(), latent.flatten_all()?.to_vec1()?)))
+    }
+
     /// `edit` has pictures to change or to take things from, instead of a new one from
     /// nothing. The prompt can call them <image1>, <image2> and so on.
     ///
-    /// With `renew`, only a part of the first one is made new, which must have the size of
-    /// the new picture. It says so for each square of 16 x 16 pixels, row by row. The rest
-    /// is nearly as before: whoever needs it exact puts the old pixels back.
+    /// `redo` makes only a part of an older picture new, or starts from one. What stays is
+    /// only nearly as before: whoever needs it exact puts the old pixels back.
     ///
     /// `guidance` is how hard it steers away from a picture of nothing, which takes
     /// twice the time: 1 is off, as the model is meant to be used. `None` when `tell`
@@ -234,7 +249,7 @@ impl QwenImage21 {
         &mut self,
         prompt: &str,
         edit: &[ToEdit],
-        renew: Option<&[bool]>,
+        redo: Redo,
         width: usize,
         height: usize,
         steps: usize,
@@ -248,39 +263,42 @@ impl QwenImage21 {
             candle_core::bail!("both sides must be a multiple of 16, not {width} x {height}")
         }
         let (h, w) = (height / QWEN21_COMPRESSION, width / QWEN21_COMPRESSION);
-        if renew.is_some_and(|r| r.len() != h * w || edit.first().is_none_or(|e| (e.width, e.height) != (width, height))) {
-            candle_core::bail!("the part to make new does not fit the image")
-        }
+        redo.check(edit.first().map(|e| (e.width, e.height)), width, height)?;
         if !tell(Progress::Reading) {
             return Ok(None);
         }
         let seen: Vec<usize> = edit.iter().map(|e| e.width * e.height / (EDIT_STEP * EDIT_STEP)).collect();
         let (words, skip, prompt_was_cut) = self.prompts.for_qwen21(prompt, &seen)?;
-        let stress = match &self.stress {
-            Some((words, weight)) => self.prompts.place_qwen21(prompt, &seen, words)?.map(|part| (part, *weight)),
-            None => None,
+        let stress = |prompt: &str, seen: &[usize]| match &self.stress {
+            Some((words, weight)) => Ok::<_, Error>(self.prompts.place_qwen21(prompt, seen, words)?.map(|part| (part, *weight))),
+            None => Ok(None),
         };
+        // The prompt of the steps that go without some of the pictures.
+        let without = self.without.clone().filter(|l| l.is_needed() && l.pictures < edit.len());
+        let stresses = (stress(prompt, &seen)?, without.as_ref().map(|l| stress(&l.prompt, &seen[..l.pictures])).transpose()?.flatten());
         let mark = self.prompts.id(PICTURE)?;
         // Something stands between any two of them.
         let starts: Vec<usize> = (1..words.len()).filter(|i| words[*i] == mark && words[i - 1] != mark).collect();
-        let mut wanted = vec![words];
+        let mut wanted = vec![(words, seen.len())];
         if guidance != 1.0 {
-            wanted.push(self.prompts.for_qwen21("", &seen)?.0);
+            wanted.push((self.prompts.for_qwen21("", &seen)?.0, seen.len()));
+        }
+        if let Some(l) = &without {
+            let seen = &seen[..l.pictures];
+            wanted.push((self.prompts.for_qwen21(&l.prompt, seen)?.0, seen.len()));
+            if guidance != 1.0 {
+                wanted.push((self.prompts.for_qwen21("", seen)?.0, seen.len()));
+            }
         }
         let pictures = edit.iter().zip(starts).map(|(e, at)| Ok((e.tensor()?, e.key(), at))).collect::<Result<Vec<_>>>()?;
-        self.edited.retain(|(key, _)| pictures.iter().any(|p| p.1 == *key));
+        let over = redo.over.map(|(p, _)| Ok::<_, Error>((p.in_steps(16)?, p.key()))).transpose()?;
+        self.edited.retain(|(key, _)| pictures.iter().any(|p| p.1 == *key) || over.as_ref().is_some_and(|o| o.1 == *key));
         let mut edited = Vec::with_capacity(pictures.len());
         for (picture, key, at) in &pictures {
             edited.push(Edited { latent: self.encode(picture, *key)?, at: at - skip });
         }
-        let kept = match renew {
-            Some(renew) => {
-                let places: Vec<f32> = renew.iter().map(|new| if *new { 0.0 } else { 1.0 }).collect();
-                let latent = edited[0].latent.to_dtype(DType::F32)?;
-                Some(Kept { latent, places: Tensor::from_vec(places, (1, 1, h, w), &self.device)? })
-            }
-            None => None,
-        };
+        let over = over.map(|(picture, key)| self.encode(&picture, key)).transpose()?;
+        let kept = redo.kept(over.as_ref().or(edited.first().map(|e| &e.latent)), 1)?;
         let texts = self.read(wanted, skip, &pictures)?;
 
         let start = Tensor::from_vec(noise::torch_randn(seed, CHANNELS * h * w), (1, CHANNELS, h, w), &self.device)?;
@@ -295,8 +313,15 @@ impl QwenImage21 {
         let device = &self.device;
         // Many of them would cost more time than they are worth.
         let every = steps.div_ceil(12);
-        let unwanted = texts.get(1).map(|t| (t, guidance));
-        let latent = sampling::sample_qwen21(&mut self.model, &start, &texts[0], stress, unwanted, &edited, kept.as_ref(), steps, pace, true, |n, guess| {
+        // Each prompt, and after it what is unwanted.
+        let mut texts = texts.chunks(if guidance == 1.0 { 1 } else { 2 });
+        let mut ask = |stress, edited| {
+            let texts = texts.next().expect("read above");
+            Asked { text: &texts[0], stress, unwanted: texts.get(1).map(|t| (t, guidance)), edited }
+        };
+        let asked = ask(stresses.0, &edited[..]);
+        let without = without.as_ref().map(|l| (ask(stresses.1, &edited[..l.pictures]), l));
+        let latent = sampling::sample_qwen21(&mut self.model, &start, asked, without, kept.as_ref(), steps, pace, true, |n, guess| {
             let go_on = tell(Progress::Step(n));
             if let (true, true, Some(d), Some(guess)) = (go_on, n < steps && n % every == 0, &decoder, guess) {
                 let time = Instant::now();

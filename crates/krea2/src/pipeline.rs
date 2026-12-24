@@ -9,7 +9,7 @@ use candle_core::{DType, Device, Error, Result, Tensor};
 use crate::dit::{self, Dit};
 use crate::laps::note;
 use crate::qwen21_pipeline::{images, over_white, ToEdit, EDIT_STEP};
-use crate::sampling::Kept;
+use crate::sampling::Redo;
 use crate::text::{self, Prompts, TextEncoder, PICTURE};
 use crate::vae::{self, Decoder, Encoder};
 use crate::vision::{self, Eyes, Sight};
@@ -262,9 +262,8 @@ impl Krea2 {
     /// `edit` has pictures to change or to take things from, instead of a new one from
     /// nothing: the scene first, then what goes into it.
     ///
-    /// With `renew`, only a part of the first one is made new, which must have the size of
-    /// the new picture. It says so for each square of 16 x 16 pixels, row by row. The rest
-    /// is nearly as before: whoever needs it exact puts the old pixels back.
+    /// `redo` makes only a part of an older picture new, or starts from one. What stays is
+    /// only nearly as before: whoever needs it exact puts the old pixels back.
     ///
     /// `None` when `tell` returned false, which stops the work. `show` gets a
     /// preview after each step but the last.
@@ -273,7 +272,7 @@ impl Krea2 {
         &mut self,
         prompt: &str,
         edit: &[Beside],
-        renew: Option<&[bool]>,
+        redo: Redo,
         width: usize,
         height: usize,
         steps: usize,
@@ -285,25 +284,18 @@ impl Krea2 {
             candle_core::bail!("both sides must be a multiple of 16, not {width} x {height}")
         }
         let (h, w) = (height / sampling::COMPRESSION, width / sampling::COMPRESSION);
-        if renew.is_some_and(|r| r.len() != h * w / 4 || edit.first().is_none_or(|e| (e.pixels.width, e.pixels.height) != (width, height))) {
-            candle_core::bail!("the part to make new does not fit the image")
-        }
+        redo.check(edit.first().map(|e| (e.pixels.width, e.pixels.height)), width, height)?;
         if !tell(Progress::Reading) {
             return Ok(None);
         }
         let seen: Vec<usize> = edit.iter().map(|e| e.view.width * e.view.height / (EDIT_STEP * EDIT_STEP)).collect();
         let (ids, prompt_was_cut) = self.prompts.encode(prompt, &seen)?;
-        let keys: Vec<u64> = edit.iter().map(|e| e.pixels.key()).collect();
+        let keys: Vec<u64> = edit.iter().map(|e| &e.pixels).chain(redo.over.map(|o| o.0)).map(ToEdit::key).collect();
         self.edited.retain(|(key, _)| keys.contains(key));
         let edited = edit.iter().map(|e| Ok((self.encode(&e.pixels)?, e.pull))).collect::<Result<Vec<_>>>()?;
-        let kept = match renew {
-            Some(renew) => {
-                // Four latent pixels for each square.
-                let places: Vec<f32> = (0..h * w).map(|i| if renew[i / w / 2 * (w / 2) + i % w / 2] { 0.0 } else { 1.0 }).collect();
-                Some(Kept { latent: edited[0].0.to_dtype(DType::F32)?, places: Tensor::from_vec(places, (1, 1, h, w), &self.device)? })
-            }
-            None => None,
-        };
+        let over = redo.over.map(|(p, _)| self.encode(p)).transpose()?;
+        // Four latent pixels for each square.
+        let kept = redo.kept(over.as_ref().or(edited.first().map(|e| &e.0)), 2)?;
         let context = self.read(ids, edit)?;
         self.dit.rows = match &self.stress {
             Some((words, weight)) => self.prompts.place(prompt, &seen, words)?.map(|part| dit::weighted(context.dim(1).unwrap_or(0), part, *weight)),

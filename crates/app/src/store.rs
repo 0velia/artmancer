@@ -63,6 +63,11 @@ pub fn models() -> PathBuf {
     home().join("models")
 }
 
+/// One file for each RefMod, to copy, share and back up.
+pub fn refmods() -> PathBuf {
+    home().join("user/refmods")
+}
+
 /// Every picture goes here by itself.
 pub fn pictures() -> PathBuf {
     home().join("output")
@@ -73,7 +78,12 @@ fn settings(file: &str) -> PathBuf {
 }
 
 /// Its number is in the main Cargo.toml, and CHANGELOG.md says what is new in it.
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// A program that is only for testing says which one it is, with `ARTMANCER_VERSION="0.27.0 test 4"`
+/// when it is built.
+pub const VERSION: &str = match option_env!("ARTMANCER_VERSION") {
+    Some(test) => test,
+    None => env!("CARGO_PKG_VERSION"),
+};
 
 /// The version with the commit, which GitHub sets while it builds.
 pub fn version() -> String {
@@ -130,6 +140,10 @@ pub struct Settings {
     pub favourite_styles: BTreeSet<String>,
     /// The folder with Krea's moodboards, for more styles.
     pub moodboards: Option<PathBuf>,
+    /// The RefMod in use: the name of its file.
+    pub refmod: Option<String>,
+    /// How much of the way to an image it is seen, from 0 to 1.
+    pub refmod_strength: Option<f64>,
     /// Who is in the images.
     pub character: Character,
     /// These two are not remembered: every start shows both panels.
@@ -145,6 +159,10 @@ pub struct Settings {
     pub picture_first: bool,
     /// Only takes the prompt from it, even where the model could edit it.
     pub only_describe: bool,
+    /// Starts from it instead, with every kind of model.
+    pub remix: bool,
+    /// How much of it may change then, from 0 to 1.
+    pub denoise: Option<f64>,
     /// No quips while a model loads.
     pub serious: bool,
     /// The user's own instructions for it, before each had a file.
@@ -174,15 +192,18 @@ pub struct Settings {
     pub moss: bool,
     pub moss_loras: Vec<(PathBuf, f64)>,
     pub moss_upscale: bool,
+    pub moss_style_strength: Option<f64>,
     pub qwen21_loras: Vec<(PathBuf, f64)>,
     pub qwen21_upscale: bool,
     pub qwen21_style_strength: Option<f64>,
     pub zimage_loras: Vec<(PathBuf, f64)>,
     pub zimage_upscale: bool,
+    pub zimage_style_strength: Option<f64>,
     pub zimage_variety: Option<f64>,
     pub klein4_loras: Vec<(PathBuf, f64)>,
     pub klein9_loras: Vec<(PathBuf, f64)>,
     pub klein_upscale: bool,
+    pub klein_style_strength: Option<f64>,
     /// Width and height of the window when it was closed.
     pub window: Option<[f32; 2]>,
     /// Width and height of the last picture.

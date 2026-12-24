@@ -13,12 +13,15 @@ mod models;
 mod painter;
 mod person;
 mod quips;
+mod refmod_panel;
+mod refmods;
 mod sizes;
 mod store;
 mod styles;
 mod tasks;
 mod theme;
 mod viewer;
+mod words;
 mod worker;
 
 /// Also in the window title, the log and the names of files.
@@ -57,7 +60,7 @@ fn check() -> eframe::Result {
         let mut out = std::io::stdout();
         let _ = writeln!(out, "{line}").and_then(|()| out.flush());
     };
-    say(format!("{NAME} {}", env!("CARGO_PKG_VERSION")));
+    say(format!("{NAME} {}", store::VERSION));
     say(format!("folder: {}", store::home().display()));
     let settings = store::Settings::load();
     say(format!("models: {:?}", models::look(&store::models(), &settings.folders, &mut store::known_models(), |_| true)));

@@ -139,7 +139,7 @@ fn pictures_to_edit_match() -> Result<()> {
 
     // The left half stays.
     let places: Vec<f32> = (0..12 * 8).map(|i| if i % 8 < 4 { 1.0 } else { 0.0 }).collect();
-    let kept = Kept { latent: e["seen.0"].clone(), places: Tensor::from_vec(places, (1, 1, 12, 8), &Device::Cpu)? };
+    let kept = Kept { latent: e["seen.0"].clone(), places: Tensor::from_vec(places, (1, 1, 12, 8), &Device::Cpu)?, strength: 1.0 };
     let part = run(Some(&kept))?;
     assert!(largest_difference(&part.narrow(3, 0, 4)?, &e["seen.0"].narrow(3, 0, 4)?)? < 1e-5);
     assert!(largest_difference(&part.narrow(3, 4, 4)?, &e["seen.0"].narrow(3, 4, 4)?)? > 1e-2);

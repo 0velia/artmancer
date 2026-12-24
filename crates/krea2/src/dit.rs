@@ -340,6 +340,22 @@ pub fn weighted(all: usize, part: Range<usize>, weight: f64) -> Vec<u32> {
     (0..all).flat_map(|i| std::iter::repeat_n(i as u32, times(i).max(1))).collect()
 }
 
+/// Which tokens of a text count more than once, and how many times.
+pub type Stress = (Range<usize>, f64);
+
+/// The rows of the keys and values of `all` tokens, the first word of which is `first`.
+pub(crate) fn stressed(all: usize, first: usize, stress: Option<&Stress>, device: &Device) -> Result<Option<Tensor>> {
+    stress.map(|(part, weight)| Tensor::new(weighted(all, part.start + first..part.end + first, *weight), device)).transpose()
+}
+
+/// Keys or values, (1, heads, tokens, head), in these rows.
+pub(crate) fn in_rows(x: Tensor, rows: Option<&Tensor>) -> Result<Tensor> {
+    match rows {
+        Some(rows) => x.contiguous()?.index_select(rows, 2),
+        None => Ok(x),
+    }
+}
+
 impl Dit {
     /// `weights` has the official names and is on the CPU. All of it
     /// stays in main memory; `wake` puts the first `resident` blocks on `device`. `tell`

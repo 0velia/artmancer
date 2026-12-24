@@ -7,7 +7,7 @@ use candle_core::{Device, Result, Tensor};
 use krea2::lora::{self, Family};
 use krea2::qwen21::{Edited, Qwen21};
 use krea2::qwen21_vae::{comfy_name, Decoder, Encoder};
-use krea2::sampling::{qwen21_timesteps, sample_qwen21, Kept, Pace};
+use krea2::sampling::{qwen21_timesteps, sample_qwen21, Asked, Kept, Pace, Share, Without};
 
 fn data(name: &str) -> HashMap<String, Tensor> {
     let path = format!("{}/tests/data/{name}.safetensors", env!("CARGO_MANIFEST_DIR"));
@@ -99,7 +99,7 @@ fn walks_from_noise_to_picture() -> Result<()> {
         }
         let mut told = 0;
         let unwanted = guidance.map(|g| (&other, g));
-        let y = sample_qwen21(&mut m, &e["noise"], text, None, unwanted, &[], None, 3, Pace::Turbo, false, |_, _| {
+        let y = sample_qwen21(&mut m, &e["noise"], Asked { unwanted, ..Asked::new(text) }, None, None, 3, Pace::Turbo, false, |_, _| {
             told += 1;
             true
         })?;
@@ -211,8 +211,8 @@ fn makes_only_a_part_new() -> Result<()> {
     let (_, _, h, w) = noise.dims4()?;
     let latent = (noise * 0.3)?.roll(1, 3)?;
     let mut run = |places: Vec<f32>| {
-        let kept = Kept { latent: latent.clone(), places: Tensor::from_vec(places, (1, 1, h, w), &Device::Cpu)? };
-        Ok::<_, candle_core::Error>(sample_qwen21(&mut m, noise, text, None, None, &[], Some(&kept), 3, Pace::Turbo, false, |_, _| true)?.expect("not stopped"))
+        let kept = Kept { latent: latent.clone(), places: Tensor::from_vec(places, (1, 1, h, w), &Device::Cpu)?, strength: 1.0 };
+        Ok::<_, candle_core::Error>(sample_qwen21(&mut m, noise, Asked::new(text), None, Some(&kept), 3, Pace::Turbo, false, |_, _| true)?.expect("not stopped"))
     };
     // The left half stays.
     let half = w / 2;
@@ -231,7 +231,49 @@ fn makes_only_a_part_new() -> Result<()> {
     }
     assert!(largest_difference(&new, &x)? < 1e-5);
     // With nothing to keep, it is a picture like any other.
-    let (all, usual) = (run(vec![0.0; h * w])?, sample_qwen21(&mut other, noise, text, None, None, &[], None, 3, Pace::Turbo, false, |_, _| true)?);
+    let (all, usual) = (run(vec![0.0; h * w])?, sample_qwen21(&mut other, noise, Asked::new(text), None, None, 3, Pace::Turbo, false, |_, _| true)?);
     assert_eq!(largest_difference(&all, &usual.expect("not stopped"))?, 0.0);
+    Ok(())
+}
+
+/// `VAE=… REFMOD=…`: a RefMod that Nougan's nodes wrote for Qwen Image 2.1 has a picture and
+/// what ComfyUI's VAE made of it. Ours should make the same. On the GPU when there is one.
+#[test]
+#[ignore = "needs real files"]
+fn reads_pictures_as_comfyui_does() {
+    use candle_core::{DType, Device, Tensor};
+    use krea2::{gpu, qwen21_vae, weights::Weights};
+    let device = gpu::open().unwrap_or(Device::Cpu);
+    let theirs = candle_core::safetensors::load(std::env::var("REFMOD").unwrap(), &Device::Cpu).unwrap();
+    let picture = theirs["img_0"].permute((0, 3, 1, 2)).unwrap().to_dtype(DType::F32).unwrap();
+    let picture = ((picture * (2.0 / 255.0)).unwrap() - 1.0).unwrap();
+    let (_, _, h, w) = picture.dims4().unwrap();
+    let picture = Tensor::cat(&[&picture, &Tensor::ones((1, 1, h, w), DType::F32, &Device::Cpu).unwrap()], 1).unwrap();
+    let mut vae = Weights::open(&[std::env::var("VAE").unwrap()]).unwrap();
+    let ours = qwen21_vae::Encoder::load(&mut vae, 1 << 25, &device).unwrap().encode(&picture.contiguous().unwrap(), 1 << 13).unwrap();
+    let ours = qwen21_vae::as_read(&ours).unwrap().flatten_all().unwrap().to_vec1::<f32>().unwrap();
+    let theirs = theirs["lat_0"].flatten_all().unwrap().to_vec1::<f32>().unwrap();
+    assert_eq!(ours.len(), theirs.len());
+    let off = ours.iter().zip(&theirs).map(|(a, b)| (a - b).powi(2) as f64).sum::<f64>();
+    let all = theirs.iter().map(|b| b.powi(2) as f64).sum::<f64>();
+    let off = (off / all).sqrt();
+    println!("{:?}: {:.4} % apart", device.location(), off * 100.0);
+    assert!(off < 0.03);
+}
+
+/// Another text from the second step on, written out by hand here.
+#[test]
+fn goes_without_some_pictures() -> Result<()> {
+    let e = data("tiny-qwen21-expected");
+    let mut m = Qwen21::load(data("tiny-qwen21").into(), 1, &Device::Cpu, |_| ())?;
+    let (noise, text) = (&e["noise"], &e["text"]);
+    let other = (text * 0.5)?;
+    let (_, _, h, w) = noise.dims4()?;
+    let ours = sample_qwen21(&mut m, noise, Asked::new(text), Some((Asked::new(&other), &Without { prompt: String::new(), pictures: 0, share: Share::Until(0.5) })), None, 2, Pace::Turbo, false, |_, _| true)?.expect("not stopped");
+    let t = qwen21_timesteps(2, h * w, Pace::Turbo);
+    m.wake()?;
+    let half = (noise + (m.velocity(noise, &m.read(text, &[])?, t[0])? * (t[1] - t[0]))?)?;
+    let end = (&half + (m.velocity(&half, &m.read(&other, &[])?, t[1])? * (t[2] - t[1]))?)?;
+    assert!(largest_difference(&ours, &end)? < 1e-5);
     Ok(())
 }
