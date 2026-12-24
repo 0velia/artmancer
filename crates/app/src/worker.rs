@@ -605,7 +605,8 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
         let all = Album::open(&r.file).map_err(candle_core::Error::msg)?;
         let room = family.most_pictures().saturating_sub(loaded);
         edited.extend(all.pages.iter().take(room).map(|p| as_it_is(image::DynamicImage::ImageRgb8(p.picture.clone()).into_rgba8())));
-        log(&format!("RefMod {}, {} of {} pictures", r.name, edited.len() - loaded, all.pages.len()));
+        let light = if r.below < 1.0 { "the prompt" } else { "its pictures" };
+        log(&format!("RefMod {}, {} of {} pictures, strength {:.2}, light from {light}", r.name, edited.len() - loaded, all.pages.len(), r.strength));
         album = Some(all);
     }
     for (i, b) in besides.iter().enumerate() {
