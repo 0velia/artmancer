@@ -1,5 +1,6 @@
 //! From noise to latent, in plain Euler steps.
 
+use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use candle_core::{DType, Device, Result, Tensor};
@@ -418,31 +419,40 @@ impl<'a, E> Asked<'a, E> {
     }
 }
 
-/// Another prompt for the last steps, with only the first few pictures: the others give
-/// their likeness early on, and leave the rest to the words.
+/// Another prompt with only the first few pictures, for the steps that go without the others.
 #[derive(Clone, Debug)]
-pub struct Later {
+pub struct Without {
     pub prompt: String,
     pub pictures: usize,
-    /// How much of the way all pictures are seen, from 0 to 1.
-    pub after: f64,
+    /// All pictures are seen only once the noise is down to this. The steps before decide on
+    /// light and composition. 1 is from the start.
+    pub below: f64,
+    /// And only for this much of all steps. 1 is until the end.
+    pub until: f64,
 }
 
-impl Later {
-    /// The first step without them, `None` when that would be after the last one.
-    pub fn from(&self, steps: usize) -> Option<usize> {
-        Some(((self.after * steps as f64).round() as usize).max(1)).filter(|n| *n < steps)
+impl Without {
+    pub fn is_needed(&self) -> bool {
+        self.below < 1.0 || self.until < 1.0
+    }
+
+    /// The steps that see all pictures: at least one, and they start in the first half.
+    pub fn seen(&self, times: &[f64]) -> Range<usize> {
+        let steps = times.len() - 1;
+        let first = times.iter().position(|t| *t <= self.below).unwrap_or(steps).min(steps / 2);
+        first..((self.until * steps as f64).round() as usize).clamp(first + 1, steps)
     }
 }
 
-/// `noise` is (1, 64, height / 16, width / 16). `later` is asked from that step on. With
+/// `noise` is (1, 64, height / 16, width / 16). `without` is asked in the
+/// steps that don't see all pictures. With
 /// `kept`, only a part is made new. The rest is as in `walk`.
 #[allow(clippy::too_many_arguments)]
 pub fn sample_qwen21(
     model: &mut Qwen21,
     noise: &Tensor,
     asked: Asked<Edited>,
-    later: Option<(Asked<Edited>, usize)>,
+    without: Option<(Asked<Edited>, &Without)>,
     kept: Option<&Kept>,
     steps: usize,
     pace: Pace,
@@ -450,6 +460,7 @@ pub fn sample_qwen21(
     on_step: impl FnMut(usize, Option<&Tensor>) -> bool,
 ) -> Result<Option<Tensor>> {
     let (_, _, h, w) = noise.dims4()?;
+    let times = times_from(kept, steps, |n| qwen21_timesteps(n, h * w, pace));
     let usual = model.blocks().resident();
     let mut read = |asked: Asked<Edited>| {
         // All pictures go through the model at once here, and only this once.
@@ -468,7 +479,7 @@ pub fn sample_qwen21(
         Ok::<_, candle_core::Error>((text, asked.unwanted.map(|(t, guidance)| Ok::<_, candle_core::Error>((read(t)?, guidance))).transpose()?))
     };
     let first = read(asked)?;
-    let later = later.map(|(asked, from)| Ok::<_, candle_core::Error>((read(asked)?, from))).transpose()?;
+    let without = without.map(|(asked, w)| Ok::<_, candle_core::Error>((read(asked)?, w.seen(&times)))).transpose()?;
     if model.blocks().resident() < usual {
         note(format!("{} blocks were on the GPU for reading, now {usual}", model.blocks().resident()));
         model.blocks().set_resident(usual);
@@ -476,13 +487,13 @@ pub fn sample_qwen21(
     // How full it was for that says nothing about the steps.
     model.blocks().adapt(true)?;
     let look = |m: &Qwen21, i: usize, x: &Tensor, t| {
-        let (text, unwanted) = later.as_ref().filter(|(_, from)| i >= *from).map_or(&first, |(l, _)| l);
+        let (text, unwanted) = without.as_ref().filter(|(_, seen)| !seen.contains(&i)).map_or(&first, |(w, _)| w);
         let v = m.velocity(x, text, t)?.to_dtype(DType::F32)?;
         let Some((text, guidance)) = unwanted else { return Ok(v) };
         let not = m.velocity(x, text, t)?.to_dtype(DType::F32)?;
         &not + ((v - &not)? * *guidance)?
     };
-    walk(model, noise.clone(), &times_from(kept, steps, |n| qwen21_timesteps(n, h * w, pace)), kept, adapt, look, on_step)
+    walk(model, noise.clone(), &times, kept, adapt, look, on_step)
 }
 
 /// Of FLUX.2 Klein itself. The usual one is made for KLEIN_TURBO_STEPS without guidance.
@@ -505,20 +516,22 @@ pub fn klein_timesteps(steps: usize, tokens: usize) -> Vec<f64> {
 }
 
 /// `noise` is (1, 128, height / 16, width / 16), and the pictures to edit are like it.
-/// `later` is asked from that step on. With `kept`, only a part is made new. The rest is
+/// `without` is asked in the
+/// steps that don't see all pictures. With `kept`, only a part is made new. The rest is
 /// as in `walk`.
 #[allow(clippy::too_many_arguments)]
 pub fn sample_klein(
     model: &mut Klein,
     noise: &Tensor,
     asked: Asked<Tensor>,
-    later: Option<(Asked<Tensor>, usize)>,
+    without: Option<(Asked<Tensor>, &Without)>,
     kept: Option<&Kept>,
     steps: usize,
     adapt: bool,
     on_step: impl FnMut(usize, Option<&Tensor>) -> bool,
 ) -> Result<Option<Tensor>> {
     let (_, _, h, w) = noise.dims4()?;
+    let times = times_from(kept, steps, |n| klein_timesteps(n, h * w));
     let mut read = |asked: Asked<Tensor>| {
         let mut read = |text: &Tensor| with_room(model, noise.device(), |m| m.read(text, asked.edited));
         let mut text = read(asked.text)?;
@@ -526,15 +539,15 @@ pub fn sample_klein(
         Ok::<_, candle_core::Error>((text, asked.unwanted.map(|(t, guidance)| Ok::<_, candle_core::Error>((read(t)?, guidance))).transpose()?))
     };
     let first = read(asked)?;
-    let later = later.map(|(asked, from)| Ok::<_, candle_core::Error>((read(asked)?, from))).transpose()?;
+    let without = without.map(|(asked, w)| Ok::<_, candle_core::Error>((read(asked)?, w.seen(&times)))).transpose()?;
     let look = |m: &Klein, i: usize, x: &Tensor, t| {
-        let (text, unwanted) = later.as_ref().filter(|(_, from)| i >= *from).map_or(&first, |(l, _)| l);
+        let (text, unwanted) = without.as_ref().filter(|(_, seen)| !seen.contains(&i)).map_or(&first, |(w, _)| w);
         let v = m.velocity(x, text, t)?.to_dtype(DType::F32)?;
         let Some((text, guidance)) = unwanted else { return Ok(v) };
         let not = m.velocity(x, text, t)?.to_dtype(DType::F32)?;
         &not + ((v - &not)? * *guidance)?
     };
-    walk(model, noise.clone(), &times_from(kept, steps, |n| klein_timesteps(n, h * w)), kept, adapt, look, on_step)
+    walk(model, noise.clone(), &times, kept, adapt, look, on_step)
 }
 
 /// Of Z-Image itself. Its Turbo needs TURBO_STEPS and no guidance.

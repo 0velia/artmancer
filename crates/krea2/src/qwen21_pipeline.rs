@@ -10,7 +10,7 @@ use crate::laps::note;
 use crate::pipeline::{fitting, is_full, shrink, Files, Picture, Preview, Progress};
 use crate::qwen21::{Edited, Qwen21};
 use crate::qwen21_vae::{self, Decoder, Encoder};
-use crate::sampling::{self, Asked, Later, Pace, Redo, QWEN21_COMPRESSION};
+use crate::sampling::{self, Asked, Pace, Redo, Without, QWEN21_COMPRESSION};
 use crate::text::{Config, Prompts, TextEncoder, PICTURE};
 use crate::vision::{self, Eyes, Sight};
 use crate::weights::Weights;
@@ -108,7 +108,7 @@ pub struct QwenImage21 {
     loras: Vec<(PathBuf, f64)>,
     /// Words that count more than once, and how many times.
     stress: Option<(String, f64)>,
-    later: Option<Later>,
+    without: Option<Without>,
     /// The last prompt and what was unwanted, already read, each with the keys of the
     /// pictures to edit.
     read: Vec<(Vec<u32>, Vec<u64>, Tensor)>,
@@ -119,7 +119,7 @@ pub struct QwenImage21 {
 impl QwenImage21 {
     pub fn load(files: Files, device: &Device, tell: impl FnMut(f32)) -> Result<Self> {
         let model = Qwen21::load(Weights::open(&[&files.image_model])?, 0, device, tell)?;
-        Ok(Self { files, prompts: Prompts::new()?, model, device: device.clone(), loras: Vec::new(), stress: None, later: None, read: Vec::new(), edited: Vec::new() })
+        Ok(Self { files, prompts: Prompts::new()?, model, device: device.clone(), loras: Vec::new(), stress: None, without: None, read: Vec::new(), edited: Vec::new() })
     }
 
     pub fn files(&self) -> &Files {
@@ -152,9 +152,9 @@ impl QwenImage21 {
         self.stress = words.filter(|(_, weight)| *weight > 1.0);
     }
 
-    /// Asks for something else in the last steps of a picture.
-    pub fn set_later(&mut self, later: Option<Later>) {
-        self.later = later;
+    /// Leaves some pictures out in a part of the steps.
+    pub fn set_without(&mut self, without: Option<Without>) {
+        self.without = without;
     }
 
     /// What the text encoder makes of each prompt. It is only loaded for new ones. Each
@@ -273,9 +273,9 @@ impl QwenImage21 {
             Some((words, weight)) => Ok::<_, Error>(self.prompts.place_qwen21(prompt, seen, words)?.map(|part| (part, *weight))),
             None => Ok(None),
         };
-        // The prompt of the last steps, how many pictures it has, and where it starts.
-        let later = self.later.clone().and_then(|l| Some((l.from(steps)?, l))).filter(|(_, l)| l.pictures < edit.len());
-        let stresses = (stress(prompt, &seen)?, later.as_ref().map(|(_, l)| stress(&l.prompt, &seen[..l.pictures])).transpose()?.flatten());
+        // The prompt of the steps that go without some of the pictures.
+        let without = self.without.clone().filter(|l| l.is_needed() && l.pictures < edit.len());
+        let stresses = (stress(prompt, &seen)?, without.as_ref().map(|l| stress(&l.prompt, &seen[..l.pictures])).transpose()?.flatten());
         let mark = self.prompts.id(PICTURE)?;
         // Something stands between any two of them.
         let starts: Vec<usize> = (1..words.len()).filter(|i| words[*i] == mark && words[i - 1] != mark).collect();
@@ -283,7 +283,7 @@ impl QwenImage21 {
         if guidance != 1.0 {
             wanted.push((self.prompts.for_qwen21("", &seen)?.0, seen.len()));
         }
-        if let Some((_, l)) = &later {
+        if let Some(l) = &without {
             let seen = &seen[..l.pictures];
             wanted.push((self.prompts.for_qwen21(&l.prompt, seen)?.0, seen.len()));
             if guidance != 1.0 {
@@ -320,8 +320,8 @@ impl QwenImage21 {
             Asked { text: &texts[0], stress, unwanted: texts.get(1).map(|t| (t, guidance)), edited }
         };
         let asked = ask(stresses.0, &edited[..]);
-        let later = later.map(|(from, l)| (ask(stresses.1, &edited[..l.pictures]), from));
-        let latent = sampling::sample_qwen21(&mut self.model, &start, asked, later, kept.as_ref(), steps, pace, true, |n, guess| {
+        let without = without.as_ref().map(|l| (ask(stresses.1, &edited[..l.pictures]), l));
+        let latent = sampling::sample_qwen21(&mut self.model, &start, asked, without, kept.as_ref(), steps, pace, true, |n, guess| {
             let go_on = tell(Progress::Step(n));
             if let (true, true, Some(d), Some(guess)) = (go_on, n < steps && n % every == 0, &decoder, guess) {
                 let time = Instant::now();

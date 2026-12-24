@@ -566,7 +566,7 @@ impl App {
             variety: self.variety(),
             seed: self.seed.into(),
             edit: if self.edits() { self.references.iter().map(|r| r.file.clone()).collect() } else { Vec::new() },
-            refmod: self.refmod().map(|r| refmods::Use { file: r.file.clone(), name: r.name.clone(), kind: r.kind, strength: self.settings.refmod_strength.unwrap_or(1.0) }),
+            refmod: self.refmod().map(|r| refmods::Use { file: r.file.clone(), name: r.name.clone(), kind: r.kind, strength: self.settings.refmod_strength.unwrap_or(1.0), below: self.settings.refmod_below.unwrap_or(1.0) }),
             over: self.references.first().filter(|_| self.remixes()).map(|r| (r.file.clone(), self.denoise())),
             painted: self.references.first().filter(|_| self.edits() || self.remixes()).and_then(|r| Some(r.painted.as_ref()?.0.clone())),
             upscale: self.upscale(),
@@ -2304,6 +2304,9 @@ impl App {
                     }
                     if used > 0 {
                         self.refmod_strength(ui);
+                        if r.kind != refmods::Kind::Style {
+                            self.refmod_light(ui);
+                        }
                     }
                     if used == 0 && !self.family().edits() {
                         ui.label(theme::muted("This model can't use it").color(theme::WARN));
@@ -2325,6 +2328,8 @@ impl App {
                         }
                     } else if used < r.pictures {
                         ui.label(theme::muted(format!("Only {used} of them fit beside your images")).color(theme::WARN));
+                    } else if self.settings.refmod_strength.unwrap_or(1.0) < 0.695 {
+                        ui.label(theme::muted("Hardly shows below 0.7"));
                     } else if r.kind == refmods::Kind::Character {
                         ui.label(theme::muted("Say who it is in your prompt"));
                     } else {
@@ -2336,12 +2341,23 @@ impl App {
         });
     }
 
+    /// For a RefMod that lights every image like its own pictures.
+    fn refmod_light(&mut self, ui: &mut egui::Ui) {
+        const BELOW: f64 = 0.9;
+        let hint = "On, your prompt decides on light and composition in the first steps, and the RefMod joins in after that. Turn it on when every image looks lit like the RefMod's own pictures. It can cost some likeness.";
+        let mut on = self.settings.refmod_below.is_some();
+        if switch(ui, &mut on, ui.is_enabled(), "Light from the prompt", "Light from the prompt").on_hover_text(hint).changed() {
+            self.settings.refmod_below = on.then_some(BELOW);
+            self.save_settings();
+        }
+    }
+
     fn refmod_strength(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             let mut strength = self.settings.refmod_strength.unwrap_or(1.0);
             ui.spacing_mut().slider_width = 128.0;
             ui.spacing_mut().interact_size.y = 28.0;
-            let hint = "How long the RefMod is looked at while the image is made. 1 is until the end. Lower values leave the last steps to your prompt, for more freedom and less likeness.";
+            let hint = "How long the RefMod is looked at while the image is made. 1 is until the end, and right for most. Lower values leave the last steps to your prompt. Below 0.7, little of the RefMod is left.";
             let slider = rail(ui, egui::Slider::new(&mut strength, 0.1..=1.0).step_by(0.05).fixed_decimals(2)).on_hover_text(hint);
             if slider.changed() {
                 self.settings.refmod_strength = Some(strength);

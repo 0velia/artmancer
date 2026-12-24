@@ -12,7 +12,7 @@ use crate::klein::Klein;
 use crate::laps::note;
 use crate::pipeline::{fitting, is_full, shrink, Files, Picture, Preview, Progress};
 use crate::qwen21_pipeline::{images, over_white, ToEdit};
-use crate::sampling::{self, Asked, Later, Redo};
+use crate::sampling::{self, Asked, Redo, Without};
 use crate::text::{Config, Prompts, TextEncoder};
 use crate::weights::Weights;
 use crate::{conv, lora, noise, vae};
@@ -95,7 +95,7 @@ pub struct KleinPipeline {
     loras: Vec<(PathBuf, f64)>,
     /// Words of the prompt that count more than once, and how many times.
     stress: Option<(String, f64)>,
-    later: Option<Later>,
+    without: Option<Without>,
     /// The last prompt and what was unwanted, already read.
     read: Vec<(Vec<u32>, Tensor)>,
     /// The latents of the last pictures to edit.
@@ -105,7 +105,7 @@ pub struct KleinPipeline {
 impl KleinPipeline {
     pub fn load(files: Files, device: &Device, tell: impl FnMut(f32)) -> Result<Self> {
         let model = Klein::load(Weights::open(&[&files.image_model])?, 0, device, tell)?;
-        Ok(Self { files, prompts: Prompts::new()?, model, device: device.clone(), loras: Vec::new(), stress: None, later: None, read: Vec::new(), edited: Vec::new() })
+        Ok(Self { files, prompts: Prompts::new()?, model, device: device.clone(), loras: Vec::new(), stress: None, without: None, read: Vec::new(), edited: Vec::new() })
     }
 
     pub fn files(&self) -> &Files {
@@ -138,9 +138,9 @@ impl KleinPipeline {
         self.stress = words.filter(|(_, weight)| *weight > 1.0);
     }
 
-    /// Asks for something else in the last steps of a picture.
-    pub fn set_later(&mut self, later: Option<Later>) {
-        self.later = later;
+    /// Leaves some pictures out in a part of the steps.
+    pub fn set_without(&mut self, without: Option<Without>) {
+        self.without = without;
     }
 
     /// What the text encoder makes of each prompt. It is only loaded for new ones.
@@ -207,9 +207,9 @@ impl KleinPipeline {
         if guidance != 1.0 {
             wanted.push(ids(&self.prompts, "")?.0);
         }
-        // The prompt of the last steps, how many pictures it has, and where it starts.
-        let later = self.later.clone().and_then(|l| Some((l.from(steps)?, l))).filter(|(_, l)| l.pictures < edit.len());
-        if let Some((_, l)) = &later {
+        // The prompt of the steps that go without some of the pictures.
+        let without = self.without.clone().filter(|l| l.is_needed() && l.pictures < edit.len());
+        if let Some(l) = &without {
             wanted.push(ids(&self.prompts, &l.prompt)?.0);
         }
         let keys: Vec<u64> = edit.iter().chain(redo.over.map(|o| o.0)).map(ToEdit::key).collect();
@@ -223,7 +223,7 @@ impl KleinPipeline {
             Some((words, weight)) => Ok::<_, Error>(place(&self.prompts, prompt, words)?.map(|part| (part, *weight))),
             None => Ok(None),
         };
-        let stresses = (stress(prompt)?, later.as_ref().map(|(_, l)| stress(&l.prompt)).transpose()?.flatten());
+        let stresses = (stress(prompt)?, without.as_ref().map(|l| stress(&l.prompt)).transpose()?.flatten());
         let kept = redo.kept(over.as_ref().or(edited.first()), 1)?;
         let texts = self.read(wanted)?;
 
@@ -241,8 +241,8 @@ impl KleinPipeline {
         let every = steps.div_ceil(12);
         let unwanted = (guidance != 1.0).then(|| (&texts[1], guidance));
         let asked = Asked { text: &texts[0], stress: stresses.0, unwanted, edited: &edited };
-        let later = later.map(|(from, l)| (Asked { text: &texts[texts.len() - 1], stress: stresses.1, unwanted, edited: &edited[..l.pictures] }, from));
-        let latent = sampling::sample_klein(&mut self.model, &start, asked, later, kept.as_ref(), steps, true, |n, guess| {
+        let without = without.as_ref().map(|l| (Asked { text: &texts[texts.len() - 1], stress: stresses.1, unwanted, edited: &edited[..l.pictures] }, l));
+        let latent = sampling::sample_klein(&mut self.model, &start, asked, without, kept.as_ref(), steps, true, |n, guess| {
             let go_on = tell(Progress::Step(n));
             if let (true, true, Some(d), Some(guess)) = (go_on, n < steps && n % every == 0, &decoder, guess) {
                 let time = Instant::now();

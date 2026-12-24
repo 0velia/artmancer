@@ -16,7 +16,7 @@ use krea2::moss_pipeline::MossImage;
 use krea2::klein_pipeline::KleinPipeline;
 use krea2::qwen21_pipeline::{rename, QwenImage21, ToEdit, EDIT_STEP};
 use krea2::pipeline::{Beside, Files, Krea2, Memory, Picture, Preview, Progress, ReadPrompt};
-use krea2::sampling::{Later, Redo};
+use krea2::sampling::{Redo, Without};
 use krea2::write::{First, Reference, REFERENCE_STEP};
 use krea2::zimage_pipeline::ZImagePipeline;
 use seedvr2::upscale::{self, Upscaler};
@@ -629,10 +629,10 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
     let typed = prompt;
     let mut prompt = words::plain(&typed);
     let look = look.map(|(words, times)| (words::plain(&words), times));
-    let mut later = None;
+    let mut without = None;
     if let Some(r) = refmod.as_ref().filter(|_| album.is_some()) {
-        // The last steps go by the words and the images alone.
-        later = Some(Later { prompt: prompt.clone(), pictures: loaded, after: r.strength });
+        // Some steps go by the words and the images alone.
+        without = Some(Without { prompt: prompt.clone(), pictures: loaded, below: r.below, until: r.strength });
         prompt = refmods::told(&prompt, &r.name, r.kind, loaded + 1, edited.len() - loaded);
     }
     let picture = match model {
@@ -665,7 +665,7 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
             // It knows no signs for them, only words.
             let named = |prompt: &str| if edited.is_empty() { prompt.to_string() } else { rename(prompt, |n| format!("image {n}")) };
             let prompt = named(&prompt);
-            k.set_later(later.map(|l| Later { prompt: named(&l.prompt), ..l }));
+            k.set_without(without.map(|w| Without { prompt: named(&w.prompt), ..w }));
             k.picture(&prompt, &edited, redo, w, h, steps, guidance, seed, report, show)?
         }
         Model::Qwen21(q) => {
@@ -674,7 +674,7 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
             let pace = models::pace([files.image_model.as_path()].into_iter().chain(loras.iter().map(|l| l.0.as_path())));
             let named = |prompt: &str| if edited.is_empty() { prompt.to_string() } else { rename(prompt, |n| format!("<image{n}>")) };
             let prompt = named(&prompt);
-            q.set_later(later.map(|l| Later { prompt: named(&l.prompt), ..l }));
+            q.set_without(without.map(|w| Without { prompt: named(&w.prompt), ..w }));
             let made = q.picture(&prompt, &edited, redo, w, h, steps, pace, guidance, seed, report, show)?;
             if let (Some(r), Some(album), true) = (&refmod, album, made.is_some()) {
                 match keep_reading(q, album, &edited[loaded..], &r.file) {
@@ -711,6 +711,9 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
         settings += &format!(", RefMod {}", r.name);
         if r.strength < 1.0 {
             settings += &format!(" at {:.2}", r.strength);
+        }
+        if r.below < 1.0 {
+            settings += " without its light";
         }
     }
     if partly.is_some() {

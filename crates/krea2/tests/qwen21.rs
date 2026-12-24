@@ -7,7 +7,7 @@ use candle_core::{Device, Result, Tensor};
 use krea2::lora::{self, Family};
 use krea2::qwen21::{Edited, Qwen21};
 use krea2::qwen21_vae::{comfy_name, Decoder, Encoder};
-use krea2::sampling::{qwen21_timesteps, sample_qwen21, Asked, Kept, Pace};
+use krea2::sampling::{qwen21_timesteps, sample_qwen21, Asked, Kept, Pace, Without};
 
 fn data(name: &str) -> HashMap<String, Tensor> {
     let path = format!("{}/tests/data/{name}.safetensors", env!("CARGO_MANIFEST_DIR"));
@@ -263,13 +263,13 @@ fn reads_pictures_as_comfyui_does() {
 
 /// Another text from the second step on, written out by hand here.
 #[test]
-fn asks_for_something_else_later() -> Result<()> {
+fn goes_without_some_pictures() -> Result<()> {
     let e = data("tiny-qwen21-expected");
     let mut m = Qwen21::load(data("tiny-qwen21").into(), 1, &Device::Cpu, |_| ())?;
     let (noise, text) = (&e["noise"], &e["text"]);
     let other = (text * 0.5)?;
     let (_, _, h, w) = noise.dims4()?;
-    let ours = sample_qwen21(&mut m, noise, Asked::new(text), Some((Asked::new(&other), 1)), None, 2, Pace::Turbo, false, |_, _| true)?.expect("not stopped");
+    let ours = sample_qwen21(&mut m, noise, Asked::new(text), Some((Asked::new(&other), &Without { prompt: String::new(), pictures: 0, below: 1.0, until: 0.5 })), None, 2, Pace::Turbo, false, |_, _| true)?.expect("not stopped");
     let t = qwen21_timesteps(2, h * w, Pace::Turbo);
     m.wake()?;
     let half = (noise + (m.velocity(noise, &m.read(text, &[])?, t[0])? * (t[1] - t[0]))?)?;

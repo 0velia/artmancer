@@ -354,6 +354,8 @@ pub struct Use {
     pub kind: Kind,
     /// How much of the way to the image it is seen, from 0 to 1.
     pub strength: f64,
+    /// Seen only once there is less noise than this, 1 is from the start.
+    pub below: f64,
 }
 
 /// The prompt with a line in front that says what the pictures of a RefMod are for. They

@@ -6,7 +6,7 @@ use candle_core::{DType, Device, Result, Tensor};
 use krea2::klein::Klein;
 use krea2::linear::Change;
 use krea2::lora::Layer;
-use krea2::sampling::{klein_timesteps, sample_klein, Asked, Kept, Later};
+use krea2::sampling::{klein_timesteps, sample_klein, Asked, Kept, Without};
 use krea2::text::{Config, TextEncoder};
 
 fn data(name: &str) -> HashMap<String, Tensor> {
@@ -139,19 +139,21 @@ fn words_that_count_more() -> Result<()> {
 
 /// The pictures are there for the first step only.
 #[test]
-fn asks_for_something_else_later() -> Result<()> {
+fn goes_without_some_pictures() -> Result<()> {
     let e = data("tiny-klein-expected");
     let mut m = load(data("tiny-klein"), 2)?;
     let (noise, text, pictures) = (&e["noise"], &e["text"], seen(&e));
     let (_, _, h, w) = noise.dims4()?;
+    let without = |below, until| Without { prompt: String::new(), pictures: 0, below, until };
     let asked = Asked { edited: &pictures, ..Asked::new(text) };
-    let ours = sample_klein(&mut m, noise, asked, Some((Asked::new(text), 1)), None, 2, false, |_, _| true)?.expect("not stopped");
+    let ours = sample_klein(&mut m, noise, asked, Some((Asked::new(text), &without(1.0, 0.5))), None, 2, false, |_, _| true)?.expect("not stopped");
     let t = klein_timesteps(2, h * w);
     m.wake()?;
     let half = (noise + (m.velocity(noise, &m.read(text, &pictures)?, t[0])? * (t[1] - t[0]))?)?;
     let end = (&half + (m.velocity(&half, &m.read(text, &[])?, t[1])? * (t[2] - t[1]))?)?;
     assert!(largest_difference(&ours, &end)? < 1e-5);
-    let later = |after| Later { prompt: String::new(), pictures: 0, after };
-    assert_eq!([0.01, 0.5, 0.95].map(|after| later(after).from(4)), [Some(1), Some(2), None]);
+    let times = [1.0, 0.95, 0.9, 0.7, 0.0];
+    assert_eq!([(1.0, 0.01), (1.0, 0.5), (0.9, 1.0), (0.9, 0.5), (0.1, 1.0)].map(|(below, until)| without(below, until).seen(&times)), [0..1, 0..2, 2..4, 2..3, 2..4]);
+    assert!(!without(1.0, 1.0).is_needed());
     Ok(())
 }
