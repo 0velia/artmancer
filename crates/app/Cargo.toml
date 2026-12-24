@@ -1,0 +1,29 @@
+[package]
+name = "app"
+description = "Type a prompt, press Generate, get a picture"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "artmancer"
+path = "src/main.rs"
+
+[features]
+default = []
+cuda = ["krea2/cuda", "seedvr2/cuda"]
+
+[dependencies]
+candle-core = "0.11"
+character = { path = "../character" }
+download = { path = "../download" }
+eframe = "0.38"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+krea2 = { path = "../krea2" }
+png = "0.18"
+rfd = "0.18"
+seedvr2 = { path = "../seedvr2" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+trash = "5.4"

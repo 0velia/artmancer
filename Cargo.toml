@@ -1,0 +1,16 @@
+[workspace]
+resolver = "2"
+members = ["crates/flash", "crates/krea2", "crates/seedvr2", "crates/download", "crates/character", "crates/app"]
+
+[workspace.package]
+version = "0.25.1"
+license = "Apache-2.0"
+edition = "2021"
+rust-version = "1.87"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

@@ -1,0 +1,206 @@
+//! A prompt in, a picture out, with Z-Image. Its three models take turns on the GPU.
+
+use std::path::PathBuf;
+use std::time::Instant;
+
+use candle_core::{DType, Device, Error, Result, Tensor};
+
+use crate::flux2_vae::Decoder;
+use crate::laps::note;
+use crate::pipeline::{fitting, is_full, shrink, Files, Picture, Preview, Progress};
+use crate::sampling::{self, COMPRESSION};
+use crate::text::{Config, Prompts, TextEncoder};
+use crate::weights::Weights;
+use crate::zimage::ZImage;
+use crate::{conv, lora, noise, vae, variety};
+
+/// Tokens of the prompt: the model knows places up to 1024, and the picture needs one.
+const LONGEST: usize = 992;
+const CHANNELS: usize = 16;
+/// How many values the decoder works on at a time.
+const STRIPS: [usize; 2] = [1 << 25, 1 << 22];
+
+/// What the text encoder is told, and whether the prompt was too long and lost its end.
+fn ids(prompts: &Prompts, prompt: &str) -> Result<(Vec<u32>, bool)> {
+    let end = prompts.ids("<|im_end|>\n<|im_start|>assistant\n")?;
+    let mut ids = prompts.ids(&format!("<|im_start|>user\n{}", prompt))?;
+    let cut = ids.len() + end.len() > LONGEST;
+    ids.truncate(LONGEST - end.len());
+    ids.extend(end);
+    Ok((ids, cut))
+}
+
+pub struct ZImagePipeline {
+    files: Files,
+    prompts: Prompts,
+    model: ZImage,
+    device: Device,
+    loras: Vec<(PathBuf, f64)>,
+    /// How much more than usual the seeds differ, 0 for not at all.
+    variety: f64,
+    /// The last prompt and what was unwanted, already read.
+    read: Vec<(Vec<u32>, Tensor)>,
+}
+
+impl ZImagePipeline {
+    pub fn load(files: Files, device: &Device, tell: impl FnMut(f32)) -> Result<Self> {
+        let model = ZImage::load(Weights::open(&[&files.image_model])?, 0, device, tell)?;
+        Ok(Self { files, prompts: Prompts::new()?, model, device: device.clone(), loras: Vec::new(), variety: 0.0, read: Vec::new() })
+    }
+
+    pub fn files(&self) -> &Files {
+        &self.files
+    }
+
+    /// Blocks that stayed on the GPU for the last picture.
+    pub fn resident(&mut self) -> usize {
+        self.model.blocks().resident()
+    }
+
+    /// The LoRAs to use from now on, each with its strength.
+    pub fn set_loras(&mut self, loras: &[(PathBuf, f64)]) -> Result<()> {
+        if self.loras == loras {
+            return Ok(());
+        }
+        self.model.clear_loras();
+        self.loras.clear();
+        for (path, strength) in loras {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let added = lora::open(path).and_then(|l| self.model.add_lora(&l, *strength));
+            added.map_err(|e| Error::msg(format!("{name}: {e}")))?;
+            self.loras.push((path.clone(), *strength));
+        }
+        Ok(())
+    }
+
+    pub fn set_variety(&mut self, strength: f64) {
+        self.variety = strength;
+    }
+
+    /// What the text encoder makes of each prompt. It is only loaded for new ones.
+    fn read(&mut self, wanted: Vec<Vec<u32>>) -> Result<Vec<Tensor>> {
+        let known = |ids: &Vec<u32>| self.read.iter().find(|(old, _)| old == ids).map(|(_, t)| t.clone());
+        let mut found: Vec<Option<Tensor>> = wanted.iter().map(known).collect();
+        if found.iter().any(Option::is_none) {
+            self.model.sleep()?;
+            let dtype = if self.device.is_cpu() { DType::F32 } else { DType::BF16 };
+            let reader = TextEncoder::load(Config::qwen3_4b(), &mut Weights::open(&self.files.text_encoder)?, dtype, &self.device)?;
+            for (ids, t) in wanted.iter().zip(&mut found).filter(|(_, t)| t.is_none()) {
+                *t = Some(reader.encode(ids)?.squeeze(2)?);
+            }
+        }
+        let found: Vec<Tensor> = found.into_iter().flatten().collect();
+        self.read = wanted.into_iter().zip(found.iter().cloned()).collect();
+        self.device.synchronize()?;
+        Ok(found)
+    }
+
+    /// `guidance` is how hard it steers away from a picture of nothing, which takes
+    /// twice the time: 1 is off, for the LoRAs that need few steps. `None` when `tell`
+    /// returned false. `show` gets a preview after some of the steps.
+    #[allow(clippy::too_many_arguments)]
+    pub fn picture(
+        &mut self,
+        prompt: &str,
+        width: usize,
+        height: usize,
+        steps: usize,
+        guidance: f64,
+        seed: u64,
+        mut tell: impl FnMut(Progress) -> bool,
+        mut show: impl FnMut(Preview),
+    ) -> Result<Option<Picture>> {
+        if !width.is_multiple_of(16) || !height.is_multiple_of(16) {
+            candle_core::bail!("both sides must be a multiple of 16, not {width} x {height}")
+        }
+        if !tell(Progress::Reading) {
+            return Ok(None);
+        }
+        let (words, prompt_was_cut) = ids(&self.prompts, prompt)?;
+        let mut wanted = vec![words];
+        if guidance != 1.0 {
+            wanted.push(ids(&self.prompts, "")?.0);
+        }
+        let texts = self.read(wanted)?;
+
+        let (h, w) = (height / COMPRESSION, width / COMPRESSION);
+        let start = Tensor::from_vec(noise::torch_randn(seed, CHANNELS * h * w), (1, CHANNELS, h, w), &self.device)?;
+        // Stays for the previews, so it comes before the blocks are counted, as do the ends.
+        let mut decoder = Some(self.decoder(STRIPS[0], &self.device)?);
+        conv::quick(&self.device);
+        self.model.wake_ends()?;
+        let size = self.model.blocks().block_size();
+        self.model.blocks().set_resident(fitting(&self.device, size, width * height));
+        let device = &self.device;
+        // Many of them would cost more time than they are worth.
+        let every = steps.div_ceil(12);
+        let shaken = if self.variety > 0.0 { Some(variety::shaken_by(&texts[0], self.variety * variety::ZIMAGE_REACH, seed)?) } else { None };
+        let early = shaken.as_ref().map(|s| (s, variety::steps(steps)));
+        let unwanted = texts.get(1).map(|t| (t, guidance));
+        let latent = sampling::sample_zimage(&mut self.model, &start, &texts[0], early, unwanted, steps, true, |n, guess| {
+            let go_on = tell(Progress::Step(n));
+            if let (true, true, Some(d), Some(guess)) = (go_on, n < steps && n % every == 0, &decoder, guess) {
+                let time = Instant::now();
+                match d.smaller(guess, shrink(h, w)).and_then(|i| Preview::of(&i)) {
+                    Ok(p) => {
+                        note(format!("a preview took {:.2} s", time.elapsed().as_secs_f32()));
+                        show(p);
+                    }
+                    // Only a preview: the picture itself goes on without them.
+                    Err(e) => {
+                        note(format!("no more previews: {e}"));
+                        decoder = None;
+                        let _ = device.synchronize();
+                    }
+                }
+            }
+            go_on
+        })?;
+        self.model.sleep()?;
+        let Some(latent) = latent else { return Ok(None) };
+
+        if !tell(Progress::Decoding) {
+            return Ok(None);
+        }
+        let image = self.decode(&latent, decoder)?;
+        let (_, _, height, width) = image.dims4()?;
+        Ok(Some(Picture { width, height, rgb: vae::to_rgb(&image)?, prompt_was_cut }))
+    }
+
+    fn decoder(&self, strip: usize, device: &Device) -> Result<Decoder> {
+        Decoder::load(&mut Weights::open(&[&self.files.decoder])?, strip, device)
+    }
+
+    /// With less at a time when the GPU is full, and in the end without it: by now the
+    /// picture is nearly there, and must not get lost.
+    fn decode(&self, latent: &Tensor, mut ready: Option<Decoder>) -> Result<Tensor> {
+        for strip in STRIPS {
+            let decoder = ready.take().map_or_else(|| self.decoder(strip, &self.device), Ok);
+            match decoder.and_then(|d| d.decode(latent)) {
+                Err(e) if is_full(&e) => {
+                    self.device.synchronize()?;
+                    note(format!("the GPU is too full to make the picture with {strip} values at a time"));
+                }
+                done => return done,
+            }
+        }
+        note("making the picture without the GPU".into());
+        self.decoder(STRIPS[0], &Device::Cpu)?.decode(&latent.to_device(&Device::Cpu)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_prompts_keep_their_end() -> Result<()> {
+        let prompts = Prompts::new()?;
+        let (short, cut) = ids(&prompts, "a cat")?;
+        assert_eq!((short[0], short.last(), short.len(), cut), (151644, Some(&198), 10, false));
+        let (long, cut) = ids(&prompts, &"a cat ".repeat(4000))?;
+        assert!(cut && long.len() == LONGEST);
+        assert_eq!(long[LONGEST - 5..], short[short.len() - 5..]);
+        Ok(())
+    }
+}

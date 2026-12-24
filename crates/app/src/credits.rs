@@ -1,0 +1,90 @@
+//! Whose work is in the app. The full licences are beside the program, in `licences`.
+
+use eframe::egui::{self, Align, FontId, Layout, RichText, Sense, Vec2};
+
+use crate::app::list_height;
+use crate::downloads::KREA_NOTICE;
+use crate::theme;
+
+/// Name, by whom, what for, licence, page.
+type Credit = (&'static str, &'static str, &'static str, &'static str, &'static str);
+
+const CREDITS: [(&str, &[Credit]); 4] = [
+    (
+        "Models the app can run. It brings none of them along",
+        &[
+            ("Krea 2", "Krea", KREA_NOTICE, "Code: Apache 2.0", "https://github.com/krea-ai/krea-2"),
+            ("MOSS-Image", "OpenMOSS", "Images", "Apache 2.0", "https://github.com/OpenMOSS/MOSS-Image"),
+            ("Qwen Image 2.1", "Qwen", "Images. The model is not for commercial use", "Qwen Research License", "https://huggingface.co/Qwen/Qwen-Image-2.1"),
+            ("Z-Image", "Tongyi-MAI", "Images", "Apache 2.0", "https://github.com/Tongyi-MAI/Z-Image"),
+            ("FLUX.2 Klein", "Black Forest Labs", "Images. The 9B is not for commercial use", "4B: Apache 2.0", "https://github.com/black-forest-labs/flux2"),
+            ("SeedVR2", "ByteDance Seed", "Upscale", "Apache 2.0", "https://github.com/ByteDance-Seed/SeedVR"),
+            ("Qwen3, Qwen3-VL and Qwen3.5", "Qwen", "Reading and writing prompts", "Apache 2.0", "https://github.com/QwenLM"),
+        ],
+    ),
+    (
+        "Ideas and texts from the ComfyUI community",
+        &[
+            ("ComfyUI-Pixaroma", "pixaroma", "Styles, instructions for Enhance prompt, Prompt boost, image sizes", "MIT", "https://github.com/pixaroma/ComfyUI-Pixaroma"),
+            ("ComfyUI-Krea2T-Enhancer", "capitan01R", "The method behind Prompt boost", "MIT", "https://github.com/capitan01R/ComfyUI-Krea2T-Enhancer"),
+            ("ComfyUI-CharacterArchitect", "InspectaGadget", "The lists and rules of Character", "MIT", "https://github.com/InspectaGadget/ComfyUI-CharacterArchitect"),
+            ("SeedVarianceEnhancer", "ChangeTheConstants", "Variety, for Z-Image", "MIT-0", "https://github.com/ChangeTheConstants/SeedVarianceEnhancer"),
+            ("KreaSeedVarianceEnhancer", "HARUKI", "Variety for Krea 2", "MIT-0", "https://github.com/harukimix/KreaSeedVarianceEnhancer"),
+            ("ComfyUI-Krea-Moodboards-Local", "ANe5s", "Moodboards by Krea, read from your own copy", "Not part of the app", "https://github.com/ANe5s/ComfyUI-Krea-Moodboards-Local"),
+        ],
+    ),
+    (
+        "Speed and foundations",
+        &[
+            ("Comfy Kitchen", "Comfy Org", "Fast int8 layers", "Apache 2.0", "https://github.com/Comfy-Org/comfy-kitchen"),
+            ("FlashAttention", "Tri Dao and contributors", "Fast attention", "BSD 3-Clause", "https://github.com/Dao-AILab/flash-attention"),
+            ("CUDA libraries", "NVIDIA", "Running on the graphics card", "NVIDIA's own licence", "https://docs.nvidia.com/cuda/eula/index.html"),
+            ("CUTLASS", "NVIDIA", "Fast matrix products", "BSD 3-Clause", "https://github.com/NVIDIA/cutlass"),
+            ("Candle", "Hugging Face", "Runs the models in Rust", "MIT or Apache 2.0", "https://github.com/huggingface/candle"),
+            ("Diffusers", "Hugging Face", "The code that ours for Qwen Image 2.1, Z-Image and FLUX.2 Klein follows", "Apache 2.0", "https://github.com/huggingface/diffusers"),
+            ("Many Rust packages", "their authors", "Everything below the models and the window", "See the licences folder", "https://crates.io"),
+            ("egui", "Emil Ernerfeldt and contributors", "The window and everything in it", "MIT or Apache 2.0", "https://github.com/emilk/egui"),
+        ],
+    ),
+    (
+        "Look",
+        &[
+            ("Pixelarticons", "Gerrit Halfmann", "Icons", "MIT", "https://github.com/halfmage/pixelarticons"),
+            ("Michroma", "The Michroma Project Authors", "Headlines, also in a heavier version of our own", "SIL Open Font License", "https://github.com/googlefonts/Michroma-font"),
+            ("Barlow", "The Barlow Project Authors", "Text", "SIL Open Font License", "https://github.com/jpt/barlow"),
+            ("Inter", "The Inter Project Authors", "Letters that Barlow lacks", "SIL Open Font License", "https://github.com/rsms/inter"),
+        ],
+    ),
+];
+
+pub fn show(ui: &mut egui::Ui) {
+    ui.label("This app stands on the work of these people. Thank you.");
+    ui.label(theme::muted("Click a name to open its page. The full licences are in the licences folder beside the app."));
+    egui::ScrollArea::vertical().id_salt("credits").auto_shrink([false, true]).max_height(list_height(ui)).show(ui, |ui| {
+        // Room for the scroll bar, which lies over the list.
+        let wide = ui.available_width() - 20.0;
+        ui.spacing_mut().item_spacing.y = 2.0;
+        for (title, credits) in CREDITS {
+            ui.add_space(18.0);
+            ui.label(RichText::new(title).font(FontId::proportional(16.0)).color(theme::YELLOW));
+            for (name, by, what, licence, page) in credits {
+                ui.add_space(10.0);
+                ui.allocate_ui_with_layout(Vec2::new(wide, 18.0), Layout::left_to_right(Align::Center), |ui| {
+                    let r = ui.add(egui::Label::new(*name).sense(Sense::click()).selectable(false));
+                    if r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(*page).clicked() {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(*page));
+                    }
+                    ui.label(theme::muted(format!("by {by}")));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(theme::muted(*licence)));
+                });
+                ui.label(theme::muted(*what));
+            }
+        }
+    });
+    ui.add_space(8.0);
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        if ui.button("Done").clicked() {
+            ui.close();
+        }
+    });
+}

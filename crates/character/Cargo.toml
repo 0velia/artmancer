@@ -1,0 +1,12 @@
+[package]
+name = "character"
+description = "Describes a person from choices and dice, after Character Architect"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT"
+
+[dependencies]
+blake2 = "0.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

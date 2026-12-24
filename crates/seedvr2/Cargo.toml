@@ -1,0 +1,19 @@
+[package]
+name = "seedvr2"
+description = "The SeedVR2 7B upscaler in pure Rust"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+default = []
+cuda = ["krea2/cuda", "candle-core/cuda", "candle-nn/cuda"]
+metal = ["krea2/metal", "candle-core/metal", "candle-nn/metal"]
+
+[dependencies]
+candle-core = "0.11"
+candle-nn = "0.11"
+half = "2"
+image = { version = "0.25", default-features = false }
+krea2 = { path = "../krea2" }

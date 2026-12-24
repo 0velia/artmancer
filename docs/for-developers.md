@@ -1,0 +1,26 @@
+# How Artmancer is built
+
+Type a prompt, press Generate, get a picture. Pure Rust, without Python or ComfyUI, for Windows with an NVIDIA card first.
+
+- `crates/flash`: for NVIDIA cards: flash attention, compiled for the one size the model needs, unpacking compressed weights, and fast 3x3 convolutions (Winograd) and norms for the autoencoders. Each is tried against the plain way before it is used.
+- `crates/character`: describes a person from choices and dice, after Character Architect (MIT). `tools/character.py` writes its lists, and the cases that its text is compared with.
+- `crates/download`: fetches models from Hugging Face; can pause, go on and check them.
+- `crates/app`: the window (egui). Models run on their own thread. Everything is kept beside the program: `models`, `output` (every picture), and `user` with `settings` (also what each model file is, so it is read only once) and `logs`.
+- `crates/krea2`: Krea 2 Turbo, and MOSS-Image (`moss.rs`, `moss_pipeline.rs`, `flux2_vae.rs`, `qwen35.rs`), and Qwen Image 2.1 (`qwen21.rs`, `qwen21_pipeline.rs`, `qwen21_vae.rs`). Every part matches the official code at tiny size: tokens, text encoder, image model, sampler, LoRA maths, seed noise, decoder. Reads ComfyUI's fp8 and int8 files.
+- `crates/seedvr2`: the SeedVR2 7B upscaler for single pictures (Apache-2.0, ByteDance), also equal to the official code at tiny size. The network takes the whole picture where the memory allows it, the autoencoder works in tiles.
+- Models are not included, but Settings can download them (the list is in `crates/app/src/downloads.rs`). The app looks in its own `models` folder and in the folders picked in Settings, one for each kind, which it only reads. It recognises files by what is inside them, and lists them in the menus on the main screen.
+- Not done: GGUF files. Krea's licence notice is in Settings, About; there is no content filter.
+
+Run the checks with `cargo test`. The scripts in `tools` make the test data, and `tools/licences.py` the list of licences of all Rust packages (run it after `Cargo.lock` changes). The Windows version is built by `.github/workflows/windows.yml`; `artmancer.exe --check` says what it finds on a computer.
+
+## Build it yourself
+
+You need Visual Studio 2022's C++ tools, Rust and the CUDA 12 toolkit (12.6 and 12.8 are known to work). In a developer shell (x64), with `CUDA_PATH` set to the toolkit and its `bin` folder first in `Path`:
+
+```
+$env:CUDA_COMPUTE_CAP = "80"
+cargo build --release --locked -p app --features cuda
+powershell -ExecutionPolicy Bypass -File tools\pack.ps1 -Cuda $env:CUDA_PATH
+```
+
+The last line puts the program, NVIDIA's libraries and all licences into `out\Artmancer`, and makes the zip.

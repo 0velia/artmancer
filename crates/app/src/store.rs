@@ -1,0 +1,286 @@
+//! The app's own folders, beside the program, so they are easy to find, move and
+//! delete: `models`, `output` with the pictures, and `user` with settings and logs.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+
+use crate::person::Character;
+use crate::models::{Family, Known, Part};
+use crate::NAME;
+
+const FOLDERS: [&str; 4] = ["models", "output", "user/settings", "user/logs"];
+
+/// Beside the program. Where that cannot be written, in the computer's folder for
+/// app data. Makes the folders and starts a new log.
+pub fn home() -> &'static Path {
+    static HOME: OnceLock<PathBuf> = OnceLock::new();
+    HOME.get_or_init(|| {
+        if let Some(h) = std::env::var_os("APP_HOME").map(PathBuf::from) {
+            prepare(&h);
+            return h;
+        }
+        let beside = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.to_path_buf()));
+        let data = std::env::var_os("APPDATA").or_else(|| std::env::var_os("HOME")).map(|d| PathBuf::from(d).join(NAME));
+        beside.into_iter().chain(data).find(|d| prepare(d)).unwrap_or_default()
+    })
+}
+
+/// Whether the app can keep its things in this folder.
+fn prepare(home: &Path) -> bool {
+    if FOLDERS.iter().any(|f| std::fs::create_dir_all(home.join(f)).is_err()) {
+        return false;
+    }
+    let user = home.join("user");
+    // The first test versions kept everything right beside the program.
+    bring(&home.join("settings.json"), &user.join("settings/settings.json"));
+    bring(&home.join("known-models.json"), &user.join("settings/known-models.json"));
+    bring(&home.join("log.txt"), &user.join("logs/log.txt"));
+    for old in [home.join("pictures"), user.join("pictures")] {
+        for f in std::fs::read_dir(&old).into_iter().flatten().flatten() {
+            bring(&f.path(), &home.join("output").join(f.file_name()));
+        }
+        // Only goes when it is empty.
+        let _ = std::fs::remove_dir(old);
+    }
+
+    let _ = std::fs::rename(user.join("logs/log.txt"), user.join("logs/log-before.txt"));
+    std::fs::File::create(user.join("logs/log.txt")).is_ok()
+}
+
+/// Moves a file, unless there is one already.
+fn bring(from: &Path, to: &Path) {
+    if from.is_file() && !to.exists() {
+        let _ = std::fs::rename(from, to);
+    }
+}
+
+pub fn models() -> PathBuf {
+    home().join("models")
+}
+
+/// Every picture goes here by itself.
+pub fn pictures() -> PathBuf {
+    home().join("output")
+}
+
+fn settings(file: &str) -> PathBuf {
+    home().join("user/settings").join(file)
+}
+
+/// Its number is in the main Cargo.toml, and CHANGELOG.md says what is new in it.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The version with the commit, which GitHub sets while it builds.
+pub fn version() -> String {
+    format!("version {VERSION} ({})", option_env!("GITHUB_SHA").map_or("own build", |c| &c[..7]))
+}
+
+/// How long the prompts are that Enhance prompt writes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Length {
+    Short,
+    #[default]
+    Normal,
+    Long,
+}
+
+impl Length {
+    pub const ALL: [Self; 3] = [Self::Short, Self::Normal, Self::Long];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Short => "Short",
+            Self::Normal => "Normal",
+            Self::Long => "Long",
+        }
+    }
+
+    /// At least and at most.
+    pub fn words(self) -> (usize, usize) {
+        match self {
+            Self::Short => (30, 60),
+            Self::Normal => krea2::write::USUAL_WORDS,
+            Self::Long => (150, 250),
+        }
+    }
+}
+
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// Where each kind of file is, beside the app's own folder. Only read, never
+    /// changed.
+    pub folders: BTreeMap<Part, PathBuf>,
+    /// The only one, in the first test version.
+    #[serde(skip_serializing)]
+    other_models: Option<PathBuf>,
+    /// The files picked last. Without a choice, the first one found is used.
+    pub files: BTreeMap<Part, PathBuf>,
+    /// Files with a star, on top in the lists.
+    pub favourites: BTreeSet<PathBuf>,
+    /// The look for every picture, until the user takes it off.
+    pub style: Option<String>,
+    /// How many times its words count.
+    pub style_strength: Option<f64>,
+    pub favourite_styles: BTreeSet<String>,
+    /// The folder with Krea's moodboards, for more styles.
+    pub moodboards: Option<PathBuf>,
+    /// Who is in the images.
+    pub character: Character,
+    /// These two are not remembered: every start shows both panels.
+    #[serde(skip)]
+    pub hide_sidebar: bool,
+    #[serde(skip)]
+    pub hide_prompt: bool,
+    /// A text model writes a full prompt first.
+    pub enhance: bool,
+    /// Which one, when it is not the text encoder.
+    pub writer: Option<PathBuf>,
+    /// A reference picture wins over the user's words where they differ.
+    pub picture_first: bool,
+    /// Only takes the prompt from it, even where the model could edit it.
+    pub only_describe: bool,
+    /// The user's own instructions for it, before each had a file.
+    #[serde(skip_serializing)]
+    pub task: Option<String>,
+    /// The name of the instructions in use, or the usual ones.
+    pub instructions: Option<String>,
+    /// How much it writes with the built-in ones.
+    pub length: Length,
+    /// Every picture is made larger after it is made.
+    pub upscale: bool,
+    /// How many times as large, or 0 before the first choice.
+    pub times: u32,
+    /// The model leans harder on the prompt, by this much. On until switched off,
+    /// because without it Krea 2 gives everyone the same calm face.
+    pub boost: Option<bool>,
+    pub boost_strength: Option<f64>,
+    /// How much more the seeds differ. On from the start, because turbo models
+    /// make nearly the same image for every seed.
+    pub variety: Option<f64>,
+    /// The LoRAs in use, with their strengths. Only the user takes one off.
+    pub loras: Vec<(PathBuf, f64)>,
+    /// Which kind of model makes the pictures.
+    pub family: Family,
+    /// How versions before 0.18.0 said that it is MOSS-Image.
+    #[serde(skip_serializing)]
+    pub moss: bool,
+    pub moss_loras: Vec<(PathBuf, f64)>,
+    pub moss_upscale: bool,
+    pub qwen21_loras: Vec<(PathBuf, f64)>,
+    pub qwen21_upscale: bool,
+    pub qwen21_style_strength: Option<f64>,
+    pub zimage_loras: Vec<(PathBuf, f64)>,
+    pub zimage_upscale: bool,
+    pub zimage_variety: Option<f64>,
+    pub klein4_loras: Vec<(PathBuf, f64)>,
+    pub klein9_loras: Vec<(PathBuf, f64)>,
+    pub klein_upscale: bool,
+    /// Width and height of the window when it was closed.
+    pub window: Option<[f32; 2]>,
+    /// Width and height of the last picture.
+    pub size: Option<(u32, u32)>,
+}
+
+impl Settings {
+    pub fn load() -> Self {
+        let text = std::fs::read_to_string(settings("settings.json")).unwrap_or_default();
+        let mut s: Self = serde_json::from_str(&text).unwrap_or_default();
+        if let Some(f) = s.other_models.take() {
+            s.folders.entry(Part::ImageModel).or_insert(f);
+        }
+        for loras in [&mut s.loras, &mut s.moss_loras, &mut s.qwen21_loras, &mut s.zimage_loras, &mut s.klein4_loras, &mut s.klein9_loras] {
+            loras.retain(|(f, _)| f.is_file());
+        }
+        if std::mem::take(&mut s.moss) {
+            s.family = Family::Moss;
+        }
+        s
+    }
+
+    pub fn boosts(&self) -> bool {
+        self.boost.unwrap_or(true)
+    }
+
+    pub fn save(&self) -> Result<(), String> {
+        let text = serde_json::to_string_pretty(self).expect("plain data");
+        std::fs::write(settings("settings.json"), text).map_err(|e| format!("The settings could not be saved: {e}"))
+    }
+}
+
+/// What is known of the model files. Losing it only costs time.
+pub fn known_models() -> Known {
+    let text = std::fs::read_to_string(settings("known-models.json")).unwrap_or_default();
+    Known::read(&text)
+}
+
+pub fn save_known_models(known: &Known) {
+    if let Ok(text) = serde_json::to_string(known) {
+        let _ = std::fs::write(settings("known-models.json"), text);
+    }
+}
+
+/// One line in `log.txt`, which starts empty each time the app opens. The one
+/// from the time before is `log-before.txt`.
+pub fn log(line: &str) {
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(home().join("user/logs/log.txt")) {
+        let _ = writeln!(f, "{line}");
+    }
+}
+
+/// Saves a picture with what is needed to make it again, and returns its path.
+pub fn save_picture(rgb: &[u8], w: u32, h: u32, prompt: &str, settings: &str) -> Result<PathBuf, String> {
+    let folder = pictures();
+    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    let seconds = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let words: String = prompt.chars().map(|c| if c.is_alphanumeric() { c } else { ' ' }).collect();
+    let words: Vec<&str> = words.split_whitespace().take(5).collect();
+    let words: String = words.join("-").chars().take(48).collect();
+    let path = folder.join(format!("{seconds}-{words}.png"));
+    write_png(&path, rgb, w, h, prompt, settings).map_err(|e| e.to_string())?;
+    Ok(path)
+}
+
+pub fn write_png(path: &Path, rgb: &[u8], w: u32, h: u32, prompt: &str, settings: &str) -> Result<(), png::EncodingError> {
+    let mut e = png::Encoder::new(std::io::BufWriter::new(std::fs::File::create(path)?), w, h);
+    e.set_color(png::ColorType::Rgb);
+    e.set_depth(png::BitDepth::Eight);
+    e.add_itxt_chunk("prompt".into(), prompt.into())?;
+    e.add_itxt_chunk("settings".into(), settings.into())?;
+    e.write_header()?.write_image_data(rgb)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn moves_old_files_into_their_folders() {
+        let home = std::env::temp_dir().join(format!("user-folder-{}", std::process::id()));
+        let read = |f: &str| std::fs::read_to_string(home.join(f)).unwrap();
+        std::fs::create_dir_all(home.join("pictures")).unwrap();
+        std::fs::create_dir_all(home.join("user/pictures")).unwrap();
+        for f in ["settings.json", "known-models.json", "log.txt", "pictures/1-cat.png", "user/pictures/2-dog.png"] {
+            std::fs::write(home.join(f), f).unwrap();
+        }
+        assert!(prepare(&home));
+        assert_eq!(read("user/settings/settings.json"), "settings.json");
+        assert_eq!(read("user/settings/known-models.json"), "known-models.json");
+        assert_eq!(read("output/1-cat.png"), "pictures/1-cat.png");
+        assert_eq!(read("output/2-dog.png"), "user/pictures/2-dog.png");
+        assert_eq!(read("user/logs/log-before.txt"), "log.txt");
+        assert_eq!(read("user/logs/log.txt"), "");
+        assert!(!home.join("pictures").exists() && !home.join("user/pictures").exists() && !home.join("settings.json").exists());
+
+        // Newer files in the user folder are never replaced.
+        std::fs::write(home.join("settings.json"), "old").unwrap();
+        assert!(prepare(&home));
+        assert_eq!(read("user/settings/settings.json"), "settings.json");
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+}

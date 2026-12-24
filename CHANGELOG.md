@@ -1,0 +1,217 @@
+# Versions
+
+Every version that is sent out for testing gets its own number. It is in the window title, next to the app's name, in the log and in the zip's name.
+
+## 0.25.1 (2026-12-24)
+
+- Opens newer files made for ComfyUI that name a way of calculating attention, such as MOSS-Image and Qwen Image 2.1 Turbo from Downloads. They were refused before
+- Copy and paste icons at the top right of the prompt box. Pasting takes the place of the old prompt, and Ctrl+Z brings it back
+- Painting over a line of text: Close-up goes nearer to it, so the letters get more detail
+- The lines below the models say that Qwen Image 2.1 is the best one for editing, and that Klein is not one for text
+
+## 0.25.0 (2026-12-24)
+
+- The app has its final name, Artmancer. Until now it was called Imagenation Studio. Settings, models and images stay where they are
+- NVIDIA's libraries come with the app, so nobody has to install the CUDA toolkit
+- About shows Krea's licence notice, and Downloads has a link to the rules for using Krea 2
+- The licences folder has the licences of all Rust packages too
+- The log says how long the text encoder took to load
+
+## 0.24.1 (2026-12-24)
+
+- Reads files with nvfp4 and mxfp8 layers. Some that are called "fp8mixed" have them, such as the text encoder of FLUX.2 Klein 9B
+- When a file cannot be read, the message says which one
+
+## 0.24.0 (2026-12-24)
+
+- Two more models, FLUX.2 Klein 4B and 9B. They take only 4 steps, and the 4B is the smallest one here, for weaker graphics cards. LoRAs for them work too. Settings, Downloads has a set of the 4B, whose licence allows any use. The 9B is not for commercial use and needs a login on its page, so download it there: the app finds it, its text encoder (plain Qwen3 8B) and the FLUX.2 VAE by itself
+- Both edit images like Qwen Image 2.1 does: one, several at once, or only a painted part
+- Z-Image makes images of up to 2048 pixels on each side. In larger ones it repeats the scene at the edge, so use Upscale for more
+
+## 0.23.0 (2026-12-24)
+
+- Change only a part of an image with Qwen Image 2.1: load it in the sidebar and press "Paint what changes", or right-click it and choose "Change a part…". Paint over the part with the brush or draw around it with the lasso, press Done, write what it should become, and Generate. Everything without paint keeps every pixel, and the image keeps its size
+- Close-up, on at first: the model looks at the painted part and what is around it, so small things get more detail. Off, it sees the whole image
+- Soft edge: how far the new part fades into the old one
+
+## 0.22.0 (2026-12-24)
+
+- A fourth model, Z-Image: the smallest and quickest one. Turbo takes 8 steps, the normal one about 30 with guidance 4. LoRAs for it work too. Settings, Downloads has a set of Turbo, its text encoder (Qwen3 4B) and VAE. Its licence allows any use
+- Variety for Z-Image too, with its own value: like Krea 2, it makes nearly the same image for every seed without it
+
+## 0.21.0 (2026-12-24)
+
+- Several images in one edit with Qwen Image 2.1, up to 10: add them in the sidebar, drop them on the window, or right-click one in the gallery. Each has a number, and the prompt can name them: "make the woman from <image_1> wear the dress from <image_2>". Clicking an image puts its name in the prompt. The first one gives the new image its shape
+- The info of an edited image has a line with the images it came from
+
+## 0.20.0 (2026-12-24)
+
+- Sliders have a line that is easy to see, yellow up to the handle
+- Style strength for Qwen Image 2.1 too, with its own value. It starts at 1, the model without help
+
+## 0.19.0 (2026-12-24)
+
+- Edit an image with Qwen Image 2.1: load one in the sidebar (or drop it on the window), write what should change, and press Generate. The new image keeps its shape, at about 1 megapixel; pick a larger size for more detail, which takes longer. Your words go to the model as you write them, so Enhance prompt steps aside. Turn "Edit this image" off to only write a prompt from the image, as before
+- Qwen Image 2.1 turns its result into an image in fewer, larger pieces, which should take less than half the time at large sizes
+- A note below the LoRAs when the model and a LoRA, or two LoRAs, are both made for few steps
+- Photos that a camera or phone stored sideways are turned upright when they are loaded
+- Enhance prompt describes people in a reference image with their skin tone and the features of their face too, not only age and hair
+
+## 0.18.0 (2026-12-24)
+
+- A third model, Qwen Image 2.1: at its best with posters and writing in images. Turbo takes 8 steps, the normal one 25 to 40. Settings, Downloads has a set of Turbo, its text encoder (Qwen3-VL 8B) and VAE. Its licence does not allow commercial use. LoRAs for it work too, also those for few steps
+- Under Advanced, a line below the model says what it is good at
+- Fixed: Enhance prompt with Qwen3.5 9B and a reference image ran out of graphics memory on a card with 12 GB. It now reads the image and the instructions in small pieces
+- As before, Prompt boost, Variety and Style strength are only for Krea 2
+
+## 0.17.0 (2026-12-24)
+
+- MOSS-Image is faster, and Krea 2 a little: the small calculations between the large ones now take one pass on the graphics card, without writing large tables in between. That also leaves room for more of the model on the card. The app compares both ways once and notes the times in the log ("the small calculations: ..."). Where they do not agree, it uses the old way
+- Fixed: some int8 models did not load, with the message "is compressed, but the file does not say how"
+
+## 0.16.0 (2026-12-24)
+
+- Enhance prompt: several system prompts to pick from, next to the writer. "Only the pose" and "Only the background" take just that from the reference image, and your words add the rest. Settings, Enhance prompt has your own ones: copy one, name it, change it. Each is a text file in user/prompts. The one you had before is there as "My instructions"
+- While an image is being made, everything in the sidebar and the prompt stay open, so you can prepare the next one. They were locked before. They still are while Enhance prompt writes
+- Krea 2 and MOSS-Image each remember their own Upscale switch. It starts off for MOSS-Image
+- Settings, About: everyone whose work is in the app, with links and licences
+- With your own instructions and a reference image, the app adds only whether the image or your words win. Before, it also told the model to take just the look from the image, which got in the way of instructions like "describe the pose"
+
+## 0.15.0 (2026-12-24)
+
+- Enhance prompt: a length next to the writer, short (30 to 60 words), normal (60 to 110, as before) or long (150 to 250). It belongs to the app's own instructions. Your own ones in Settings say themselves how long the prompt should be
+- Icons for info, copying the prompt and deleting, below every image and on the images of the gallery when you point at them. Info shows the model, LoRAs, style, seed, size and everything else the image was made with. The right-click menu also has Use prompt, which puts it in the prompt box without starting
+- Preview compares an upscaled image with the one it was made from: drag the line between before and after. It works for the last ten images since the app was started
+- Fixed: the app could close by itself when an image was opened from the gallery, in earlier versions
+- Models that Windows still has in memory from the last time load faster: four threads read them. From a slow disk, one thread reads as before
+- The log says how long the writer of Enhance prompt took to load
+
+## 0.14.0 (2026-12-23)
+
+- A second model: MOSS-Image, for natural photos (Apache-2.0). Settings, Downloads has it: 15.5 GB, or 5.8 GB if you have Qwen3.5 9B already, which reads its prompts. Choose it under Advanced, Model, where both kinds stand in one list. It takes 50 steps with guidance 3, and only a few steps without guidance when a turbo LoRA for it is added: the app sees this from the file's name. LoRAs, styles, Character, Enhance prompt and Upscale work with it. Prompt boost, Variety and Style strength are only for Krea 2
+- Character: "All random" makes someone new with every line at random, and "All none" leaves every line out and turns the character off. The arrow next to New character brings the old choices back
+- About 6 seconds less for a large image: the app no longer measures itself during every image, which slowed down one step and then filled the graphics card too much
+- Switches are grey while they are off. The yellow edge made them look on
+- The small style picture and the character's name on the left also close their panel again
+- The tabs of Styles and Character react when the mouse button goes down. Before, a click could get lost while the pictures of the styles were loading. Clicks also count while the graphics card is busy and the window is slow
+
+## 0.13.0 (2026-12-23)
+
+- Enhance prompt can write with Qwen3.5, a newer and larger model than the text encoder. Settings, Downloads has the 9B (9.7 GB, Apache-2.0), which fits a 12 GB card; files made for ComfyUI work too, from 2B up. Choose it under "Written by". It sees the reference image, too
+- Style strength, a slider below the chosen style: its words count this many times, 2 from the start, and 1 is as before. With Enhance prompt, the style's own words now go around what was written, because the writer tends to water them down
+- Prompt boost starts at 1.0 for new users
+- The window opens taller, 1360 by 1000 instead of 1280 by 800, or as tall as the screen allows. If you change its size, it opens in that size the next time
+- Settings scroll in a small window
+
+## 0.12.0 (2026-12-23)
+
+- Character: a second tab on the right edge describes a person with lists and dice, from the face to the clothes, the pose, the place and the camera. Every line can be left out, random or picked, and the lock keeps what the dice came up with. The person stays the same from image to image until you ask for a new one, or for a new one every time. The prompt adds what the lists don't say, and styles and Enhance prompt work with it. The words and rules are those of ComfyUI-CharacterArchitect by InspectaGadget (MIT): the same seed and choices give the same text, word for word. All characters are adults
+
+## 0.11.0 (never sent, part of 0.12.0)
+
+- Faster steps with int8 model files, in Krea 2 and in the upscaler: their layers are multiplied in int8 as they are, and no longer written out in 16 bit first. It is tried against the old way when the model is loaded, and used only if it is right and faster. Images differ a little from those of older versions with the same seed. The kernel comes from Comfy Kitchen (Apache-2.0), which ComfyUI uses too
+- int8 files load faster, because nothing has to be converted
+- The log measures the fourth step in detail, not the first, which also tries things out
+
+## 0.10.0 (2026-12-23)
+
+- Styles: more than 1,100 looks to pick by their example image, with groups, search and favourites, in a panel that a tab on the right edge pulls out. The prompt only has to say what to show, and Enhance prompt writes in that style too. They are the Prompt Presets of ComfyUI-Pixaroma (MIT) that work with Krea 2
+- Krea's moodboards in the same panel, more than 3,500, for whoever has them on their disk: Settings, Styles shows how to get them. The app does not contain them
+
+## 0.9.0 (2026-12-23)
+
+- Variety, under Advanced below Seed: the same prompt gives images that differ more from seed to seed. It starts at 0.5; 0 turns it off, and is needed to make an image from an older version again. Adapted from Seed Variance Enhancer by HARUKI and ChangeTheConstants (both MIT No Attribution)
+
+## 0.8.1 (2026-12-23)
+
+- Prompt boost is next to Enhance prompt, and on from the start: faces show the feeling that the prompt asks for
+
+## 0.8.0 (2026-12-23)
+
+- Upscaling should be much faster: new code for the convolutions and norms of its VAE, which also speeds up the end of every image. It is tried against the plain way at the first image and used only if it is right and faster
+- The first upscale waits less, because SeedVR2 is read while the image is being made
+
+## 0.7.0 (2026-12-23)
+
+- Prompt boost, under Advanced: the model follows the prompt more closely, with a strength. Adapted from Krea2 Enhancer in ComfyUI-Pixaroma, which keeps the Krea2T Enhancer by capitan01R alive (both MIT)
+- LoRAs stay in use until you take them off, also after a restart. A new search for models no longer drops them
+- Upscale no longer names the SeedVR2 file: there is nothing to choose there
+
+## 0.6.3 (2026-12-23)
+
+- Settings has a page Downloads, which fetches Krea 2 Turbo and SeedVR2 7B from Hugging Face into the app's models folder. It can pause, goes on after a restart, checks every file, and leaves out what is already there
+- Missing models on the main screen lead to that page
+- A right click on an image, also in the gallery, can delete it: it goes to the Recycle Bin
+- The graphics card is empty again after every image: Krea 2 and the upscaler used to leave about 1.5 GB behind, so the next Generate with Enhance prompt ran out of memory
+- Enhancing a prompt needs less graphics memory, above all with a reference image
+- Upscaled images have no wrong colours at the very edge any more
+- Upscaling large images takes less time: fewer pixels are worked on twice
+- The upscaler's file is named under Upscale, also when there is only one
+
+## 0.6.2 (2026-12-23)
+
+- The upscaler takes SeedVR2 files made for ComfyUI, which bring two texts along; 0.6.1 refused them
+- When an image could not be upscaled, the reason stands under it in larger, yellow letters, also when the upscaler's files are missing
+- The scrolling stripes are on the lower part of Generate too; they rest while another window is in front
+- No more Windows frame: minimise, maximise, full screen (F11) and close are in our own top bar, which also moves the window
+- Switches that are off have a yellow outline, so they are easier to find
+
+## 0.6.1 (2026-12-23)
+
+- Model, text encoder and VAE are together under Advanced, which shows the model in use while it is closed
+- The app has a logo: a frame that fills up with stripes, next to the name (now grey and yellow), on the window and on the program itself
+
+## 0.6.0 (2026-12-23)
+
+- A new look: black with yellow, the image blurred and dark in the background, large letters in a font of our own (made from Michroma), small text in Barlow and pixel icons (Pixelarticons)
+- The size is the title, and opens the menu with shapes and sizes
+- While an image is made, the step stands large in its corner, in squared digits of our own, with the time that is left below; the Stop button fills with stripes, which scroll slowly
+- Every seed has its own sign, under the image next to its number; a click copies the seed
+- Small squares on the right go through the latest images
+- The gallery uses the whole window
+- Text encoder and VAE are under Advanced, unless one is missing
+
+## 0.5.0 (2026-12-23)
+
+Never sent out: its Windows build failed. All of this is in 0.6.0.
+
+
+- Upscale with SeedVR2 7B, 2 to 8 times, as part of Generate; a finished picture has it in its right-click menu
+- A reference picture for Enhance prompt, in the sidebar, with a slider that says whether the picture or the prompt comes first
+- Generate stands in the prompt box, next to the other buttons
+- Preview opens a finished picture in a large window, with zoom
+- The sidebar and the prompt box slide out over the edge when they are hidden, each with its own button (Ctrl+B, Ctrl+J); Generate stays
+- Smaller text and buttons, so the lists show longer file names; a name that is still too long loses its middle
+- Loading says what is loading and how far it is
+- The log no longer lists the names of all model files
+- Int8, fp8 and bf16 models load straight into the app's own format, on all processor cores
+
+## 0.4.0 (2026-12-23)
+
+- A preview after every step, so a bad picture can be stopped early
+- A star keeps favourite files on top of the lists
+- The version number in the app, the log and the zip
+
+## 0.3.0 (2026-12-23)
+
+Sent without a number: run 25, commit 8b9af98.
+
+- Enhance prompt, with a choice of model and your own instructions in Settings
+- Shape and size picker
+- Seed buttons: random, fixed, new, last, copy
+- Every picture is saved in the `output` folder
+- A full graphics card between two steps no longer ends the picture
+
+## 0.2.0 (2026-12-23)
+
+Sent without a number: commit d5b3307.
+
+- Flash attention, and a faster product for compressed weights where the card gains from it
+- The decoder always works in tiles; VAEs that double the size work
+- A step that runs out of memory is tried again with less on the card
+- Search in the lists, and model folders are looked through only once
+- Logs and settings in the `user` folder
+
+## 0.1.0 (2026-12-23)
+
+Sent without a number: commit deee68b. The first version that made real pictures.

@@ -1,0 +1,1 @@
+The kernel headers are from [flash-attention](https://github.com/Dao-AILab/flash-attention) (BSD-3-Clause, see `LICENSE`), as changed in [candle-flash-attn](https://github.com/huggingface/candle) 0.11.1 (MIT or Apache-2.0). `kernels/flash.cu`, `build.rs` and `src` are ours and follow the latter.

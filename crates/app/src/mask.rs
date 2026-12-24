@@ -1,0 +1,316 @@
+//! The part of a picture that is made new: painting it, and putting the new part in.
+
+use eframe::egui::{Pos2, Rect};
+use image::{GrayImage, Luma, Rgb, RgbImage};
+
+use crate::sizes::{self, Size};
+
+/// The longest side of a mask: fine enough for the largest pictures.
+const FINEST: u32 = 2048;
+/// Around the painted part, as a share of its longer side: what the model sees of the rest.
+/// A long and thin part, such as a line of text, counts as twice as long as it is high,
+/// so that its letters are not lost in all that is above and below, but gets `BESIDE`.
+const AROUND: f32 = 0.5;
+const BESIDE: f32 = 0.1;
+/// It sees at least this share of the picture's shorter side, and this many pixels.
+const LEAST: (f32, u32) = (0.35, 512);
+/// Pixels that a small part is made with, for each one it has.
+const ENLARGED: u32 = 4;
+/// Both sides of a square that the model makes at once.
+const SQUARE: u32 = krea2::sampling::QWEN21_COMPRESSION as u32;
+
+/// What is painted, and how it is used.
+#[derive(Clone, PartialEq)]
+pub struct Painted {
+    pub mask: Mask,
+    /// How far the edge fades out, in thousandths of the picture's longer side.
+    pub soft: f32,
+    /// Only the painted part and what is around it is shown to the model, which gives
+    /// small things more detail.
+    pub close: bool,
+}
+
+/// Bright where the picture is painted over, on a grid of its own.
+#[derive(Clone, PartialEq)]
+pub struct Mask(pub GrayImage);
+
+impl Mask {
+    pub fn new(picture: Size) -> Self {
+        let scale = (FINEST as f32 / picture.w.max(picture.h) as f32).min(1.0);
+        let side = |v: u32| ((v as f32 * scale).round() as u32).max(1);
+        Mask(GrayImage::new(side(picture.w), side(picture.h)))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.iter().all(|v| *v == 0)
+    }
+
+    pub fn clear(&mut self) {
+        self.0.fill(0);
+    }
+
+    pub fn invert(&mut self) {
+        self.0.iter_mut().for_each(|v| *v = 255 - *v);
+    }
+
+    /// The pixels in this area, as the first one and the one after the last.
+    fn pixels(&self, area: Rect) -> [u32; 4] {
+        let (w, h) = self.0.dimensions();
+        let to = |v: f32, most: u32| v.clamp(0.0, most as f32) as u32;
+        [to(area.left().floor(), w), to(area.top().floor(), h), to(area.right().ceil(), w), to(area.bottom().ceil(), h)]
+    }
+
+    /// A line with round ends. Returns the pixels that may have changed.
+    pub fn line(&mut self, from: Pos2, to: Pos2, radius: f32, erase: bool) -> [u32; 4] {
+        let area = self.pixels(Rect::from_two_pos(from, to).expand(radius + 1.0));
+        let (way, [left, top, right, bottom]) = (to - from, area);
+        for y in top..bottom {
+            for x in left..right {
+                let p = Pos2::new(x as f32 + 0.5, y as f32 + 0.5);
+                let along = if way.length_sq() > 0.0 { ((p - from).dot(way) / way.length_sq()).clamp(0.0, 1.0) } else { 0.0 };
+                let inside = (radius + 0.5 - p.distance(from + way * along)).clamp(0.0, 1.0);
+                let (new, Luma([v])) = ((inside * 255.0).round() as u8, self.0.get_pixel_mut(x, y));
+                *v = if erase { (*v).min(255 - new) } else { (*v).max(new) };
+            }
+        }
+        area
+    }
+
+    /// What a line around it encloses.
+    pub fn fill(&mut self, around: &[Pos2], erase: bool) -> [u32; 4] {
+        let area = self.pixels(Rect::from_points(around));
+        let [left, top, right, bottom] = area;
+        for y in top..bottom {
+            let at = y as f32 + 0.5;
+            let mut crossed: Vec<f32> = Vec::new();
+            for (i, a) in around.iter().enumerate() {
+                let b = around[(i + 1) % around.len()];
+                if (a.y <= at) != (b.y <= at) {
+                    crossed.push(a.x + (at - a.y) / (b.y - a.y) * (b.x - a.x));
+                }
+            }
+            crossed.sort_by(f32::total_cmp);
+            for inside in crossed.chunks_exact(2) {
+                for x in (inside[0].round() as u32).max(left)..(inside[1].round() as u32).min(right) {
+                    self.0.put_pixel(x, y, Luma([if erase { 0 } else { 255 }]));
+                }
+            }
+        }
+        area
+    }
+
+    /// Fades out from the edge on, and stays full inside.
+    fn softened(&self, soft: f32) -> GrayImage {
+        let (w, h) = self.0.dimensions();
+        let far = soft / 1000.0 * w.max(h) as f32;
+        if far < 0.5 {
+            return self.0.clone();
+        }
+        let mut new = image::imageops::fast_blur(&self.0, far);
+        for (v, old) in new.iter_mut().zip(self.0.iter()) {
+            // It is at half on the edge itself.
+            let out = v.saturating_mul(2);
+            *v = (*old).max(if out < 6 { 0 } else { out });
+        }
+        new
+    }
+}
+
+/// A part of a picture to make new, and how it gets there.
+pub struct Patch {
+    /// How much of the new picture shows, on the grid of the mask.
+    shown: GrayImage,
+    picture: Size,
+    /// Left, top, width and height of what the model sees, in pixels of the picture.
+    pub crop: [u32; 4],
+    /// The size it is made in.
+    pub size: Size,
+}
+
+impl Patch {
+    /// `None` when nothing is painted. It is made with about this many `pixels`.
+    pub fn new(painted: &Painted, picture: Size, pixels: u32) -> Option<Self> {
+        let shown = painted.mask.softened(painted.soft);
+        let (w, h) = shown.dimensions();
+        let (mut left, mut top, mut right, mut bottom) = (w, h, 0, 0);
+        for (x, y, _) in shown.enumerate_pixels().filter(|(_, _, v)| v.0[0] > 0) {
+            (left, top, right, bottom) = (left.min(x), top.min(y), right.max(x + 1), bottom.max(y + 1));
+        }
+        if right <= left {
+            return None;
+        }
+        let (across, down) = (picture.w as f32 / w as f32, picture.h as f32 / h as f32);
+        let part = Rect::from_min_max(Pos2::new(left as f32 * across, top as f32 * down), Pos2::new(right as f32 * across, bottom as f32 * down));
+        let (long, short) = (part.size().max_elem(), part.size().min_elem());
+        let margin = (long.min(2.0 * short) * AROUND).max(long * BESIDE);
+        let least = (picture.w.min(picture.h) as f32 * LEAST.0).max(LEAST.1 as f32);
+        // From where to where, inside the picture.
+        let span = |from: f32, to: f32, all: u32| {
+            let long = ((to - from + 2.0 * margin).max(least).ceil() as u32).min(all);
+            let start = ((from + to - long as f32) / 2.0).round().max(0.0) as u32;
+            (start.min(all - long), long)
+        };
+        let ((x, cw), (y, ch)) = (span(part.left(), part.right(), picture.w), span(part.top(), part.bottom(), picture.h));
+        // Nearly all of it: then the rest may as well be seen, too.
+        let whole = !painted.close || cw as f32 * ch as f32 > 0.75 * picture.w as f32 * picture.h as f32;
+        let crop = if whole { [0, 0, picture.w, picture.h] } else { [x, y, cw, ch] };
+        let most = (crop[2] * crop[3]).saturating_mul(ENLARGED).max(LEAST.1 * LEAST.1);
+        let (w, h) = sizes::with_shape(crop[2], crop[3], pixels.min(most));
+        Some(Patch { shown, picture, crop, size: Size { w, h } })
+    }
+
+    /// Whether each square of the new picture is made new, row by row.
+    pub fn renew(&self) -> Vec<bool> {
+        let (columns, rows) = (self.size.w / SQUARE, self.size.h / SQUARE);
+        let mut new = vec![false; (columns * rows) as usize];
+        let (w, h) = self.shown.dimensions();
+        let [left, top, cw, ch] = self.crop.map(|v| v as f32);
+        // Where a line of the mask is, as a square of the new picture.
+        let square = |v: f32, all: u32, whole: u32, start: f32, long: f32, count: u32| {
+            ((v * whole as f32 / all as f32 - start) / long * count as f32).clamp(0.0, count as f32 - 1.0) as u32
+        };
+        for (x, y, _) in self.shown.enumerate_pixels().filter(|(_, _, v)| v.0[0] > 0) {
+            // One more on each side, as it is read between its pixels.
+            let (x, y) = (x as f32, y as f32);
+            let across = |v| square(v, w, self.picture.w, left, cw, columns);
+            let down = |v| square(v, h, self.picture.h, top, ch, rows);
+            for row in down(y - 1.0)..=down(y + 2.0) {
+                for column in across(x - 1.0)..=across(x + 2.0) {
+                    new[(row * columns + column) as usize] = true;
+                }
+            }
+        }
+        new
+    }
+
+    /// What the model gets to see.
+    pub fn seen(&self, picture: &RgbImage) -> RgbImage {
+        let [x, y, w, h] = self.crop;
+        let part = image::imageops::crop_imm(picture, x, y, w, h).to_image();
+        image::imageops::resize(&part, self.size.w, self.size.h, image::imageops::FilterType::Lanczos3)
+    }
+
+    /// How much of the new picture shows here, from 0 to 1. Both go from 0 to 1, too.
+    fn share(&self, x: f32, y: f32) -> f32 {
+        let (w, h) = self.shown.dimensions();
+        let (x, y) = ((x * w as f32 - 0.5).clamp(0.0, w as f32 - 1.0), (y * h as f32 - 0.5).clamp(0.0, h as f32 - 1.0));
+        let (left, top) = (x as u32, y as u32);
+        let (right, bottom) = ((left + 1).min(w - 1), (top + 1).min(h - 1));
+        let at = |x, y| self.shown.get_pixel(x, y).0[0] as f32;
+        let row = |y| at(left, y) + (at(right, y) - at(left, y)) * (x - left as f32);
+        (row(top) + (row(bottom) - row(top)) * (y - top as f32)) / 255.0
+    }
+
+    /// Puts the new part into the picture, or into a smaller copy of it. The pixels
+    /// outside stay exactly as they are.
+    pub fn put(&self, new: &RgbImage, into: &mut RgbImage) {
+        let (w, h) = into.dimensions();
+        let (across, down) = (w as f32 / self.picture.w as f32, h as f32 / self.picture.h as f32);
+        let [x, y, cw, ch] = self.crop.map(|v| v as f32);
+        let (left, top) = ((x * across).round() as u32, (y * down).round() as u32);
+        let (right, bottom) = ((((x + cw) * across).round() as u32).min(w), (((y + ch) * down).round() as u32).min(h));
+        if right <= left || bottom <= top {
+            return;
+        }
+        let new = image::imageops::resize(new, right - left, bottom - top, image::imageops::FilterType::Lanczos3);
+        for (i, j, Rgb(new)) in new.enumerate_pixels() {
+            let (x, y) = (left + i, top + j);
+            let share = self.share((x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32);
+            if share > 0.0 {
+                let Rgb(old) = into.get_pixel_mut(x, y);
+                for (old, new) in old.iter_mut().zip(new) {
+                    *old = (*old as f32 + (*new as f32 - *old as f32) * share).round() as u8;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PICTURE: Size = Size { w: 1200, h: 800 };
+
+    fn dot(size: Size, at: Pos2, radius: f32) -> Mask {
+        let mut mask = Mask::new(size);
+        mask.line(at, at, radius, false);
+        mask
+    }
+
+    #[test]
+    fn paints_and_erases() {
+        let mut m = Mask::new(PICTURE);
+        assert!(m.is_empty());
+        m.line(Pos2::new(100.0, 100.0), Pos2::new(300.0, 100.0), 20.0, false);
+        let at = |m: &Mask, x, y| m.0.get_pixel(x, y).0[0];
+        assert_eq!([at(&m, 85, 100), at(&m, 200, 118), at(&m, 200, 125), at(&m, 330, 100)], [255, 255, 0, 0]);
+        m.line(Pos2::new(200.0, 100.0), Pos2::new(200.0, 100.0), 10.0, true);
+        assert_eq!([at(&m, 200, 100), at(&m, 240, 100)], [0, 255]);
+        m.clear();
+        // Around a corner, and partly outside.
+        m.fill(&[Pos2::new(-50.0, 10.0), Pos2::new(60.0, 10.0), Pos2::new(60.0, 90.0), Pos2::new(30.0, 90.0), Pos2::new(30.0, 40.0), Pos2::new(-50.0, 40.0)], false);
+        assert_eq!([at(&m, 0, 20), at(&m, 50, 80), at(&m, 10, 60), at(&m, 70, 20)], [255, 255, 0, 0]);
+        m.invert();
+        assert_eq!([at(&m, 0, 20), at(&m, 10, 60)], [0, 255]);
+        // Large pictures have a smaller one of the same shape.
+        assert_eq!(Mask::new(Size { w: 6656, h: 9984 }).0.dimensions(), (1365, 2048));
+    }
+
+    #[test]
+    fn looks_at_what_is_around() {
+        let painted = |at, radius, close| Painted { mask: dot(PICTURE, at, radius), soft: 0.0, close };
+        assert!(Patch::new(&Painted { mask: Mask::new(PICTURE), soft: 5.0, close: true }, PICTURE, 1 << 20).is_none());
+        let p = Patch::new(&painted(Pos2::new(1150.0, 400.0), 30.0, true), PICTURE, 1 << 20).expect("painted");
+        // Not past the edge, and square, so with a megapixel.
+        assert_eq!((p.crop, p.size), ([688, 144, 512, 512], Size { w: 1024, h: 1024 }));
+        let p = Patch::new(&painted(Pos2::new(600.0, 400.0), 30.0, false), PICTURE, 1 << 20).expect("painted");
+        assert_eq!(p.crop, [0, 0, 1200, 800]);
+        let p = Patch::new(&painted(Pos2::new(600.0, 400.0), 350.0, true), PICTURE, 1 << 20).expect("painted");
+        assert_eq!(p.crop, [0, 0, 1200, 800]);
+    }
+
+    #[test]
+    fn looks_closely_at_a_line_of_text() {
+        let picture = Size { w: 4800, h: 3600 };
+        let mut mask = Mask::new(picture);
+        let grid = FINEST as f32 / 4800.0;
+        mask.line(Pos2::new(1500.0, 1300.0) * grid, Pos2::new(3250.0, 1300.0) * grid, 200.0 * grid, false);
+        let p = Patch::new(&Painted { mask, soft: 0.0, close: true }, picture, 1184 * 896).expect("painted");
+        let [_, _, w, h] = p.crop;
+        // 2150 x 400 painted, and it was shown in 4300 x 2550 before.
+        assert!(w.abs_diff(2950) < 30 && h.abs_diff(1260) < 30, "{w} x {h}");
+        assert!(p.size.w * p.size.h > 900_000 && p.size.w as f32 / w as f32 > 0.5, "{} x {}", p.size.w, p.size.h);
+    }
+
+    #[test]
+    fn leaves_the_rest_alone() {
+        let old = RgbImage::from_fn(1200, 800, |x, y| Rgb([(x % 251) as u8, (y % 241) as u8, 7]));
+        for (soft, close) in [(0.0, true), (8.0, true), (8.0, false)] {
+            let painted = Painted { mask: dot(PICTURE, Pos2::new(500.0, 300.0), 60.0), soft, close };
+            let p = Patch::new(&painted, PICTURE, 1 << 20).expect("painted");
+            let white = RgbImage::from_pixel(p.size.w, p.size.h, Rgb([255; 3]));
+            let mut new = old.clone();
+            p.put(&white, &mut new);
+            assert_eq!(new.get_pixel(500, 300).0, [255; 3]);
+            let (renew, columns) = (p.renew(), p.size.w / SQUARE);
+            let mut changed = 0;
+            for (x, y, v) in new.enumerate_pixels().filter(|(x, y, v)| old.get_pixel(*x, *y) != *v) {
+                changed += 1;
+                // Only where something new was made, and not far from what was painted.
+                let [left, top, w, h] = p.crop;
+                let square = (y - top) * (p.size.h / SQUARE) / h * columns + (x - left) * columns / w;
+                assert!(renew[square as usize], "{x} {y} {v:?}");
+                assert!(Pos2::new(x as f32, y as f32).distance(Pos2::new(500.0, 300.0)) < 62.0 + 3.0 * soft / 1000.0 * 1200.0);
+            }
+            assert!(changed > 11000);
+            // Not all of it is made new.
+            assert!(renew.iter().any(|r| !r));
+            // The same in a small copy, for the previews.
+            let mut small = image::imageops::thumbnail(&old, 300, 200);
+            let before = small.clone();
+            p.put(&white, &mut small);
+            assert_eq!((small.get_pixel(125, 75).0, small.get_pixel(20, 20)), ([255; 3], before.get_pixel(20, 20)));
+        }
+    }
+}

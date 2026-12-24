@@ -1,0 +1,3120 @@
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use eframe::egui::{self, Align, Align2, Color32, FontId, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, UiBuilder, Vec2};
+
+use krea2::pipeline::{Files, Progress};
+use krea2::qwen21_pipeline::rename;
+use krea2::write::First;
+
+use crate::downloads::Downloads;
+use crate::credits;
+use crate::frame;
+use crate::gallery::{self, Gallery};
+use crate::icons::{self, Icon};
+use crate::models::{self, Family, Found, Part};
+use crate::person::Panel;
+use crate::sizes::{self, Size};
+use crate::store::{self, Length, Settings};
+use crate::styles::{self, Library, Picker, Shelf, Style};
+use crate::tasks::{self, Tasks, BUILT_IN};
+use crate::painter::{self, Painter};
+use crate::mask::Painted;
+use crate::viewer::Viewer;
+use crate::info::Info;
+use crate::theme;
+use crate::worker::{Job, News, Order, Upscale, Worker};
+
+/// What Krea 2 Turbo was made for.
+/// The strength that Pixaroma's node starts with.
+const USUAL_BOOST: f64 = 1.0;
+/// How many times the words of a style count.
+const USUAL_STYLE: f64 = 2.0;
+const USUAL_VARIETY: f64 = 0.5;
+
+const IDEAS: [(&str, &str); 3] = [
+    ("A harvest mouse on a branch", "A tiny harvest mouse clinging to a thin branch among green leaves, soft natural light, macro photograph"),
+    ("A coast road at sunset", "Digital painting of a dark convertible on a winding coastal cliff road, golden hour, white birds in the foreground"),
+    ("A quiet reading corner", "A cosy reading corner by a rainy window, warm lamp light, stacked books, watercolour"),
+];
+
+enum Stage {
+    Idle,
+    /// A model is being read from the disk: its name, and how much is there.
+    Loading(&'static str, f32),
+    Working(Progress),
+    /// The picture is there, and is made larger. How far that is, from 0 to 1.
+    Upscaling(f32),
+    /// A better prompt is being written.
+    Writing,
+}
+
+/// More than this is slow, or too much for many graphics cards: how many times, and
+/// how many megapixels.
+const LARGE_TIMES: u32 = 4;
+const LARGE_PICTURE: f32 = 40.0;
+
+/// The size of the Generate button, a label that stands upright.
+const GO: Vec2 = Vec2::new(92.0, 236.0);
+/// From its lower end to the end of the window.
+const BELOW_GO: f32 = 24.0;
+/// The empty space on the left and right of the window.
+const EDGE: f32 = 56.0;
+const TOP: f32 = 64.0;
+const PROMPT_HEIGHT: f32 = 224.0;
+/// The tabs that pull out the styles and the character.
+const TAB: f32 = 28.0;
+const TABS: [(Drawer, &str, f32, egui::Key, &str); 2] = [
+    (Drawer::Styles, "STYLES", 116.0, egui::Key::L, "Looks to pick by an example (Ctrl+L)"),
+    (Drawer::Character, "CHARACTER", 156.0, egui::Key::K, "Describe a person with lists and dice (Ctrl+K)"),
+];
+const DELETE: &str = "Delete: moves it to the Recycle Bin";
+const INFO: &str = "Info: the model, LoRAs, seed and everything else it was made with";
+/// The names in front of the choices.
+const NAMES: f32 = 112.0;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Page {
+    Folders,
+    Downloads,
+    Task,
+    Styles,
+    About,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Drawer {
+    Styles,
+    Character,
+}
+
+/// A picture to work from.
+struct Reference {
+    file: PathBuf,
+    /// A small copy.
+    texture: egui::TextureHandle,
+    size: Size,
+    /// The part that is made new, if not all of it, and how that looks.
+    painted: Option<(Painted, egui::TextureHandle)>,
+}
+
+/// Pixels that an edited picture starts with, as in Qwen's own script.
+const EDITED: u32 = 1 << 20;
+
+/// Z-Image was trained with smaller pictures, and repeats itself beyond this.
+const ZIMAGE_LONGEST: u32 = 2048;
+
+/// The field of the prompt.
+const PROMPT: &str = "prompt";
+
+/// Pictures that Qwen Image 2.1 takes at once.
+const MOST_REFERENCES: usize = 10;
+
+pub struct App {
+    /// The picture that is being made, as far as it is.
+    preview: Option<egui::TextureHandle>,
+    prompt: String,
+    size: Size,
+    custom: Option<(u32, u32)>,
+    gallery: Gallery,
+    /// A finished picture, large, in front of everything else.
+    viewer: Option<Viewer>,
+    painter: Option<Painter>,
+    info: Option<Info>,
+    /// The texts for whoever writes the prompts.
+    tasks: Tasks,
+    /// The new name of one, while it is typed.
+    naming: Option<String>,
+    /// The styles in their panel, while any of it is on the screen.
+    styles: Option<Picker>,
+    library: Library,
+    /// What is pulled out on the right, and what was there last.
+    drawer: Option<Drawer>,
+    last_drawer: Drawer,
+    character: Panel,
+    moodboards_problem: Option<String>,
+    /// The example of the chosen style, small.
+    style_picture: Option<(&'static str, egui::TextureHandle)>,
+    stage: Stage,
+    notice: Option<String>,
+    show_sizes: bool,
+    show_upscale: bool,
+    steps: usize,
+    guidance: f64,
+    /// Both, as they are best for the chosen files. When this changes, they follow.
+    usual: (usize, f64),
+    seed: u32,
+    keep_seed: bool,
+    /// Of the last picture.
+    last_seed: Option<u32>,
+    /// Size and steps of the image that is being made. The choices may already be for the next one.
+    making: Option<(Size, usize)>,
+    /// The prompt as it was before it was enhanced.
+    idea: Option<String>,
+    /// Pictures to edit, in the order of their numbers. The prompt is only written from the first.
+    references: Vec<Reference>,
+    /// The size before it followed the picture to edit, and the one since.
+    followed: Option<(Size, Size)>,
+    /// The same for a size that the model can't make.
+    shrunk: Option<(Size, Size)>,
+    /// Bring the reference picture into view once.
+    show_reference: bool,
+    /// When the first step was done, and how many seconds are left after the last one.
+    pace: Option<(Instant, f32)>,
+    /// What the text model made of it. Not done again unless it is changed.
+    enhanced: Option<String>,
+    /// Make the picture as soon as the prompt is written.
+    then_generate: bool,
+    worker: Worker,
+    pub settings: Settings,
+    pub found: Found,
+    /// During the search, how many files it has been through.
+    pub looking: Option<usize>,
+    remembered: BTreeMap<Part, PathBuf>,
+    /// What is typed above the open list, and the button it belongs to.
+    search: Option<(egui::Id, String)>,
+    show_settings: bool,
+    page: Page,
+    pub downloads: Downloads,
+    /// Generate was pressed before the models were found.
+    waiting: bool,
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        theme::install(&cc.egui_ctx);
+        let mut settings = Settings::load();
+        let mut tasks = Tasks::load(tasks::folder(store::home()));
+        if let Some(name) = settings.task.take().and_then(|t| tasks::from_before(&mut tasks, &t)) {
+            settings.instructions = Some(name);
+            // If that fails, it is tried again with the next change.
+            let _ = tasks.save().and_then(|_| settings.save());
+        }
+        let (library, read) = Library::new(settings.moodboards.as_deref());
+        let mut app = App {
+            prompt: String::new(),
+            size: settings.size.map_or(sizes::of_shape(sizes::SHAPES[0])[0], |(w, h)| sizes::custom(w, h)),
+            custom: None,
+            gallery: Gallery::new(&cc.egui_ctx, store::pictures()),
+            viewer: None,
+            painter: None,
+            info: None,
+            tasks,
+            naming: None,
+            styles: None,
+            library,
+            drawer: None,
+            last_drawer: Drawer::Styles,
+            character: Panel::default(),
+            moodboards_problem: None,
+            style_picture: None,
+            stage: Stage::Idle,
+            notice: read.err(),
+            show_sizes: false,
+            show_upscale: false,
+            steps: 0,
+            guidance: 0.0,
+            usual: (0, 0.0),
+            seed: new_seed(),
+            keep_seed: false,
+            last_seed: None,
+            making: None,
+            idea: None,
+            enhanced: None,
+            references: Vec::new(),
+            followed: None,
+            shrunk: None,
+            show_reference: false,
+            pace: None,
+            then_generate: false,
+            worker: Worker::start(cc.egui_ctx.clone()),
+            settings,
+            found: Found::default(),
+            looking: None,
+            remembered: BTreeMap::new(),
+            preview: None,
+            search: None,
+            show_settings: false,
+            page: Page::Folders,
+            downloads: Downloads::default(),
+            waiting: false,
+        };
+        app.look();
+        #[cfg(debug_assertions)]
+        app.demo(&cc.egui_ctx);
+        app
+    }
+
+    /// `APP_DEMO=reference|edit|edit-several|view|done|loading|working|preview|upscaling|upscale|writing|sizes|models|task|about|more-styles|downloads|download|gallery|styles|style|character|character-on|page|hidden|no-side|no-prompt|notice`: fills the screen with the
+    /// pictures in `APP_HOME`, for looking at the design.
+    #[cfg(debug_assertions)]
+    fn demo(&mut self, ctx: &egui::Context) {
+        let Ok(mode) = std::env::var("APP_DEMO") else { return };
+        if let Some(f) = self.gallery.pictures.first().and_then(|p| p.file.as_ref()) {
+            self.prompt = crate::gallery::prompt_in(f).unwrap_or_default();
+            self.size = sizes::of_shape(sizes::SHAPES[2])[4];
+            self.gallery.show(0);
+        }
+        if let (true, Some((w, h))) = (mode == "page", std::env::var("APP_DEMO_SIZE").ok().and_then(|s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))))) {
+            self.size = Size { w, h };
+        }
+        if mode == "working" {
+            self.stage = Stage::Working(Progress::Step(3));
+        }
+        if let (true, Some(p)) = (mode == "view", self.gallery.pictures.first_mut()) {
+            // Shrunk, it stands in for the one before upscaling.
+            let small = p.file.as_ref().and_then(|f| image::open(f).ok()).map(|i| i.thumbnail(500, 500).to_rgb8());
+            p.before = small.map(|i| std::sync::Arc::new(gallery::for_screen(i)));
+        }
+        if mode == "done" {
+            self.settings.boost = Some(true);
+        }
+        if mode == "upscale" {
+            (self.settings.upscale, self.settings.times) = (true, 6);
+            self.show_upscale = true;
+        }
+        if mode == "preview" || mode == "upscaling" {
+            // A blurry copy stands in for it: the demo has no models.
+            if let Some(i) = self.gallery.pictures.first().and_then(|p| image::open(p.file.as_ref()?).ok()) {
+                let small = i.thumbnail(72, 72).to_rgb8();
+                let color = egui::ColorImage::from_rgb([small.width() as usize, small.height() as usize], &small);
+                self.preview = Some(ctx.load_texture("preview", color, egui::TextureOptions::LINEAR));
+            }
+            self.pace = Some((Instant::now(), 12.0));
+            self.stage = if mode == "preview" { Stage::Working(Progress::Step(std::env::var("APP_STEP").ok().and_then(|s| s.parse().ok()).unwrap_or(3))) } else { Stage::Upscaling(0.42) };
+        }
+        if mode == "reference" {
+            self.settings.enhance = true;
+            if let Some(f) = self.gallery.pictures.first().and_then(|p| p.file.clone()) {
+                self.refer_to(ctx, f);
+            }
+            self.prompt = "blonde hair".into();
+        }
+        if mode == "edit" || mode == "edit-sizes" {
+            if let Some(f) = self.gallery.pictures.first().and_then(|p| p.file.clone()) {
+                self.refer_to(ctx, f);
+            }
+            self.prompt = "make the sky a warm sunset".into();
+        }
+        if mode == "paint" || mode == "painted" {
+            if let Some(f) = self.gallery.pictures.first().and_then(|p| p.file.clone()) {
+                self.refer_to(ctx, f);
+            }
+            self.prompt = "a red scarf".into();
+            self.paint(ctx);
+            if let Some(p) = &mut self.painter {
+                p.demo();
+            }
+            if let (true, Some(p), Some(r)) = (mode == "painted", self.painter.take_if(|_| mode == "painted"), self.references.first_mut()) {
+                r.painted = p.done().1.map(|p| (p.clone(), painter::overlay(ctx, &p.mask)));
+            }
+        }
+        if mode == "edit-several" {
+            // Not `add_references`: the models are not found yet.
+            for file in self.gallery.pictures.iter().filter_map(|p| p.file.clone()).take(4).collect::<Vec<_>>() {
+                self.add_reference(ctx, file);
+            }
+            self.prompt = "The cat from".into();
+            self.name_in_prompt(ctx, 1);
+            self.name_in_prompt(ctx, 2);
+        }
+        if mode == "loading" {
+            self.stage = Stage::Loading("the model", 0.45);
+        }
+        if mode == "writing" {
+            self.stage = Stage::Writing;
+        }
+        if mode == "done" {
+            self.idea = Some("a car on a coast road".into());
+            self.settings.enhance = true;
+        }
+        self.settings.hide_sidebar = mode == "hidden" || mode == "no-side";
+        self.settings.hide_prompt = mode == "hidden" || mode == "no-prompt";
+        if mode == "notice" {
+            self.notice = Some("Not upscaled, this is the image in its normal size. Your graphics card ran out of memory. Try fewer times.".into());
+        }
+        self.gallery.open = mode == "gallery";
+        if let Ok(f) = std::env::var("APP_DEMO_MOODBOARDS") {
+            self.library = Library::new(Some(f.as_ref())).0;
+        }
+        if mode == "styles" || mode == "style" {
+            self.settings.style = Some("watercolor".into());
+            self.prompt = "a cat on a roof".into();
+            self.settings.favourite_styles.insert("classical-oil-painting".into());
+            self.drawer = (mode == "styles").then_some(Drawer::Styles);
+            let mut picker = Picker::new(if self.library.moodboards > 0 { Shelf::Moodboards } else { Shelf::All });
+            picker.search = std::env::var("APP_DEMO_SEARCH").unwrap_or_default();
+            self.styles = Some(picker);
+        }
+        if mode == "character" || mode == "character-on" {
+            self.settings.character = Default::default();
+            self.settings.character.on = true;
+            self.settings.character.order.seed = 7;
+            self.settings.character.order.picks.insert("hair_color".into(), character::Pick::Fixed("copper".into()));
+            self.prompt = "she holds a cup of coffee".into();
+            self.drawer = (mode == "character").then_some(Drawer::Character);
+            self.character = Panel::demo(std::env::var("APP_STEP").ok().and_then(|s| s.parse().ok()).unwrap_or(2));
+        }
+        self.show_sizes = mode == "sizes" || mode == "edit-sizes";
+        self.show_settings = ["models", "task", "downloads", "more-styles", "about"].contains(&mode.as_str());
+        match mode.as_str() {
+            "task" => self.page = Page::Task,
+            "more-styles" => self.page = Page::Styles,
+            "downloads" => self.page = Page::Downloads,
+            "about" => self.page = Page::About,
+            _ => {}
+        }
+        if let Ok(lora) = std::env::var("APP_DEMO_LORA") {
+            self.settings.loras = vec![(lora.into(), 0.8)];
+        }
+    }
+
+    pub fn look(&mut self) {
+        (self.found, self.looking) = (Found::default(), Some(0));
+        // The files picked last can be used before the search comes to them.
+        self.remembered = self.settings.files.clone();
+        self.remembered.retain(|_, f| f.is_file());
+        self.worker.look(self.settings.folders.clone());
+    }
+
+    /// The file to use for a part: the one picked last, if it is still there.
+    fn chosen(&self, part: Part) -> Option<&PathBuf> {
+        if let (Some(_), Some(f)) = (self.looking, self.remembered.get(&part)) {
+            return Some(f);
+        }
+        let all = self.found.all(part);
+        all.iter().find(|f| Some(*f) == self.settings.files.get(&part)).or(all.first())
+    }
+
+    /// The kind of image model in use. Another one steps in where it is missing.
+    fn family(&self) -> Family {
+        let there = |f: Family| self.chosen(f.parts()[0]).is_some();
+        let wanted = self.settings.family;
+        if there(wanted) { wanted } else { Family::ALL.into_iter().find(|f| there(*f)).unwrap_or(wanted) }
+    }
+
+    fn loras(&mut self) -> &mut Vec<(PathBuf, f64)> {
+        match self.family() {
+            Family::Krea2 => &mut self.settings.loras,
+            Family::Moss => &mut self.settings.moss_loras,
+            Family::Qwen21 => &mut self.settings.qwen21_loras,
+            Family::ZImage => &mut self.settings.zimage_loras,
+            Family::Klein4 => &mut self.settings.klein4_loras,
+            Family::Klein9 => &mut self.settings.klein9_loras,
+        }
+    }
+
+    /// Another model or LoRA may need other steps.
+    fn follow_files(&mut self) {
+        let family = self.family();
+        let model = self.chosen(family.parts()[0]).cloned();
+        let loras: Vec<PathBuf> = self.loras().iter().map(|l| l.0.clone()).collect();
+        let usual = family.usual(model.iter().chain(&loras).map(PathBuf::as_path));
+        if usual != self.usual {
+            self.usual = usual;
+            (self.steps, self.guidance) = usual;
+        }
+    }
+
+    /// Only Krea 2 has it.
+    fn boosts(&self) -> bool {
+        self.settings.boosts() && self.family() == Family::Krea2
+    }
+
+    pub fn save_settings(&mut self) {
+        self.notice = self.tasks.save().and_then(|_| self.settings.save()).err();
+    }
+
+    /// The button was pressed, so it may be someone new. Not for a prompt that is used as
+    /// it is, from an older picture.
+    fn go(&mut self) {
+        let as_it_is = self.enhanced.as_ref() == Some(&self.prompt) && self.idea.is_none();
+        if self.settings.character.on && self.settings.character.every && !as_it_is {
+            self.character.roll(&mut self.settings.character);
+            self.forget_enhanced();
+            self.save_settings();
+        }
+        self.generate();
+    }
+
+    fn generate(&mut self) {
+        self.notice = None;
+        if let Some(n) = self.unknown_picture() {
+            self.notice = Some(match self.references.len() {
+                0 => format!("Your prompt names {}, but no image is loaded. Load one in the sidebar.", name_of(n)),
+                _ if !self.edits() => format!("Your prompt names {}, but \"Edit this image\" is off.", name_of(n)),
+                count => format!("Your prompt names {}, but there {} {count} image{} in the sidebar.", name_of(n), if count == 1 { "is only" } else { "are only" }, if count == 1 { "" } else { "s" }),
+            });
+            return;
+        }
+        self.follow_files();
+        let family = self.family();
+        let [Some(model), Some(text), Some(vae)] = family.parts().map(|p| self.chosen(p)) else {
+            // Perhaps the search still comes to it.
+            self.waiting = self.looking.is_some();
+            if !self.waiting {
+                self.open_downloads();
+            }
+            if self.waiting {
+                self.notice = Some("Still looking for your models. Your image starts as soon as they are found.".into());
+            }
+            return;
+        };
+        let files = Files { image_model: model.clone(), text_encoder: vec![text.clone()], decoder: vae.clone() };
+        if self.upscales() && self.upscale().is_none() {
+            // Its files may still turn up, too.
+            self.waiting = self.looking.is_some();
+            if self.waiting {
+                self.notice = Some("Still looking for the upscaler. Your image starts as soon as it is found.".into());
+                return;
+            }
+            self.notice = Some("Not upscaled, because SeedVR2 7B or its VAE was not found. Settings can download them.".into());
+        }
+        if self.enhances() && self.enhanced.as_ref() != Some(&self.prompt) {
+            return self.enhance(true);
+        }
+        if !self.keep_seed {
+            self.seed = new_seed();
+        }
+        self.last_seed = Some(self.seed);
+        // The size of an edited picture is only for that one.
+        let size = self.followed.or(self.shrunk).filter(|f| f.1 == self.size).map_or(self.size, |f| f.0);
+        let size = Some((size.w, size.h));
+        if self.settings.size != size {
+            self.settings.size = size;
+            self.save_settings();
+        }
+        self.stage = Stage::Loading("the model", 0.0);
+        self.making = Some((self.size, self.steps));
+        self.gallery.open = false;
+        let loras = self.loras().clone();
+        self.worker.start_job(Job::Picture(Box::new(Order {
+            family,
+            files,
+            loras,
+            prompt: self.styled(),
+            style: self.style().map(|s| s.name.as_str()),
+            look: self.style().map(|s| (s.look().to_string(), self.style_strength())),
+            character: self.settings.character.on.then_some(self.settings.character.order.seed),
+            size: self.size,
+            steps: self.steps,
+            guidance: self.guidance,
+            boost: if self.boosts() { self.settings.boost_strength.unwrap_or(USUAL_BOOST) } else { 0.0 },
+            variety: self.variety(),
+            seed: self.seed.into(),
+            edit: if self.edits() { self.references.iter().map(|r| r.file.clone()).collect() } else { Vec::new() },
+            painted: self.references.first().filter(|_| self.edits()).and_then(|r| Some(r.painted.as_ref()?.0.clone())),
+            upscale: self.upscale(),
+        })));
+    }
+
+    /// The other models make different images by themselves.
+    fn varies(&self) -> bool {
+        matches!(self.family(), Family::Krea2 | Family::ZImage)
+    }
+
+    fn variety(&self) -> f64 {
+        let own = if self.family() == Family::ZImage { self.settings.zimage_variety } else { self.settings.variety };
+        if self.varies() { own.unwrap_or(USUAL_VARIETY) } else { 0.0 }
+    }
+
+    /// Each kind of model remembers its own.
+    fn upscales(&self) -> bool {
+        match self.family() {
+            Family::Krea2 => self.settings.upscale,
+            Family::Moss => self.settings.moss_upscale,
+            Family::Qwen21 => self.settings.qwen21_upscale,
+            Family::ZImage => self.settings.zimage_upscale,
+            Family::Klein4 | Family::Klein9 => self.settings.klein_upscale,
+        }
+    }
+
+    fn upscales_mut(&mut self) -> &mut bool {
+        match self.family() {
+            Family::Krea2 => &mut self.settings.upscale,
+            Family::Moss => &mut self.settings.moss_upscale,
+            Family::Qwen21 => &mut self.settings.qwen21_upscale,
+            Family::ZImage => &mut self.settings.zimage_upscale,
+            Family::Klein4 | Family::Klein9 => &mut self.settings.klein_upscale,
+        }
+    }
+
+    /// What the upscaler has to do, unless it is off or its files are missing.
+    fn upscale(&self) -> Option<Upscale> {
+        if self.upscales() { self.upscale_by(self.times()) } else { None }
+    }
+
+    fn times(&self) -> u32 {
+        self.settings.times.clamp(2, 8)
+    }
+
+    fn upscale_by(&self, times: u32) -> Option<Upscale> {
+        let (model, vae) = (self.chosen(Part::Upscaler)?.clone(), self.chosen(Part::UpscalerVae)?.clone());
+        Some(Upscale { files: seedvr2::upscale::Files { model, vae }, times })
+    }
+
+    /// Makes a full prompt out of a few words, and perhaps the picture after it.
+    fn enhance(&mut self, then_generate: bool) {
+        self.notice = None;
+        let Some(text_encoder) = self.writer().cloned() else {
+            self.show_settings = true;
+            return;
+        };
+        self.stage = Stage::Writing;
+        self.then_generate = then_generate;
+        self.idea = Some(self.prompt.clone());
+        let first = if self.settings.picture_first { First::Picture } else { First::Prompt };
+        self.worker.start_job(Job::Enhance {
+            text_encoder,
+            task: self.task().map(String::from),
+            words: self.settings.length.words(),
+            idea: self.styled(),
+            reference: self.references.first().map(|r| (r.file.clone(), first)),
+            seed: new_seed().into(),
+        });
+    }
+
+    /// Edits this picture, or writes the next prompt from it as well. The ones before it go.
+    fn refer_to(&mut self, ctx: &egui::Context, file: PathBuf) {
+        let before = std::mem::take(&mut self.references);
+        self.unfollow();
+        if !self.add_reference(ctx, file) {
+            self.references = before;
+        }
+    }
+
+    /// Pictures join those that are edited. Only one is of use for a prompt.
+    fn add_references(&mut self, ctx: &egui::Context, files: Vec<PathBuf>) {
+        for file in files {
+            if self.references.is_empty() || !self.edits() {
+                self.refer_to(ctx, file);
+                if !self.edits() {
+                    return;
+                }
+            } else if self.references.len() == MOST_REFERENCES {
+                self.notice = Some(format!("{MOST_REFERENCES} images are the most that can be used at once."));
+                return;
+            } else if !self.add_reference(ctx, file) {
+                return;
+            }
+        }
+    }
+
+    fn add_reference(&mut self, ctx: &egui::Context, file: PathBuf) -> bool {
+        match crate::gallery::open(&file) {
+            Ok(img) => {
+                let size = Size { w: img.width(), h: img.height() };
+                let texture = ctx.load_texture("reference", crate::gallery::for_screen(img.thumbnail(256, 256).into_rgb8()), egui::TextureOptions::LINEAR);
+                self.references.push(Reference { file, texture, size, painted: None });
+                self.enhanced = None;
+                self.notice = None;
+                self.show_reference = true;
+                self.settings.hide_sidebar = false;
+                if !self.settings.enhance && !self.edits() {
+                    self.settings.enhance = true;
+                    self.save_settings();
+                }
+                true
+            }
+            Err(e) => {
+                self.notice = Some(format!("This image can't be read: {e}"));
+                false
+            }
+        }
+    }
+
+    /// The names of the others in the prompt follow their new numbers.
+    fn drop_reference(&mut self, i: usize) {
+        self.references.remove(i);
+        self.prompt = rename(&self.prompt, |n| match n.cmp(&(i + 1)) {
+            std::cmp::Ordering::Less => name_of(n),
+            std::cmp::Ordering::Equal => String::new(),
+            std::cmp::Ordering::Greater => name_of(n - 1),
+        });
+        if i == 0 {
+            self.unfollow();
+        }
+    }
+
+    /// Puts the name of a picture where the cursor is, or was last.
+    fn name_in_prompt(&mut self, ctx: &egui::Context, number: usize) {
+        let id = egui::Id::unique(PROMPT);
+        let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+        let count = self.prompt.chars().count();
+        let at = state.cursor.char_range().map_or(count, |r| r.primary.index.0.min(count));
+        let (before, after): (String, String) = (self.prompt.chars().take(at).collect(), self.prompt.chars().skip(at).collect());
+        let mut name = name_of(number);
+        if before.ends_with(|c: char| !c.is_whitespace()) {
+            name.insert(0, ' ');
+        }
+        if after.starts_with(|c: char| c.is_alphanumeric()) {
+            name.push(' ');
+        }
+        let end = at + name.chars().count();
+        self.prompt = before + &name + &after;
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(end))));
+        state.store(ctx, id);
+        ctx.memory_mut(|m| m.request_focus(id));
+    }
+
+    /// The first picture in the prompt that is not there.
+    fn unknown_picture(&self) -> Option<usize> {
+        let count = if self.edits() { self.references.len() } else { 0 };
+        let mut unknown = None;
+        rename(&self.prompt, |n| {
+            if n == 0 || n > count {
+                unknown.get_or_insert(n);
+            }
+            String::new()
+        });
+        unknown.filter(|_| self.can_edit())
+    }
+
+    /// Whether the picture itself is changed. Otherwise only the prompt is written from it.
+    fn edits(&self) -> bool {
+        !self.references.is_empty() && self.can_edit() && !self.settings.only_describe
+    }
+
+    fn can_edit(&self) -> bool {
+        self.family().edits()
+    }
+
+    /// Whether Enhance prompt has a say. It would turn "make the hair red" into the
+    /// description of a new picture.
+    fn enhances(&self) -> bool {
+        self.settings.enhance && !self.edits()
+    }
+
+    /// An edited picture keeps its shape, unless the user picks another one after that.
+    fn follow_picture(&mut self) {
+        match self.references.first() {
+            Some(r) if self.edits() => {
+                if self.followed.is_none() {
+                    let (w, h) = sizes::with_shape(r.size.w, r.size.h, EDITED);
+                    let new = sizes::custom(w, h);
+                    self.followed = Some((self.size, new));
+                    self.size = new;
+                    self.custom = None;
+                }
+            }
+            _ => self.unfollow(),
+        }
+    }
+
+    /// The longest side that the model can make well.
+    fn longest(&self) -> u32 {
+        if self.family() == Family::ZImage { ZIMAGE_LONGEST } else { sizes::MAX_SIDE }
+    }
+
+    /// Another model may need a smaller size. It comes back with the one before.
+    fn fit_model(&mut self) {
+        let new = sizes::within(self.size, self.longest());
+        if new != self.size {
+            (self.shrunk, self.size, self.custom) = (Some((self.size, new)), new, None);
+        } else if let Some((before, _)) = self.shrunk.filter(|s| s.0.w.max(s.0.h) <= self.longest()) {
+            if self.shrunk.take().is_some_and(|s| s.1 == self.size) {
+                (self.size, self.custom) = (before, None);
+            }
+        }
+    }
+
+    fn unfollow(&mut self) {
+        if let Some((before, _)) = self.followed.take().filter(|f| f.1 == self.size) {
+            self.size = before;
+            self.custom = None;
+        }
+    }
+
+    fn style(&self) -> Option<&'static Style> {
+        self.library.called(self.settings.style.as_ref()?)
+    }
+
+    /// The user's words about the character, in the chosen style. A prompt that was written
+    /// for them, or taken from an older picture, already has both.
+    fn styled(&self) -> String {
+        if self.enhanced.as_ref() != Some(&self.prompt) {
+            return self.dressed(&self.prompt);
+        }
+        // Whoever wrote it may have watered the style down: its own words go around that.
+        let written = self.prompt.trim();
+        match self.style().filter(|s| self.style_strength() > 1.0 && !written.contains(s.look())) {
+            Some(style) => style.prompt(written),
+            None => written.to_string(),
+        }
+    }
+
+    /// Only Krea 2 lets some words count more.
+    fn style_strength(&self) -> f64 {
+        match self.family() {
+            Family::Krea2 => self.settings.style_strength.unwrap_or(USUAL_STYLE),
+            // Not tried enough to be more from the start.
+            Family::Qwen21 => self.settings.qwen21_style_strength.unwrap_or(1.0),
+            Family::Moss | Family::ZImage | Family::Klein4 | Family::Klein9 => 1.0,
+        }
+    }
+
+    fn dressed(&self, words: &str) -> String {
+        let (style, who) = (self.style(), &self.settings.character);
+        let words = match (who.on, style) {
+            (false, _) => words.trim().to_string(),
+            (true, None) => who.order.prompt(words),
+            (true, Some(_)) => who.order.subject(words),
+        };
+        style.map_or(words.clone(), |s| s.prompt(&words))
+    }
+
+    fn set_style(&mut self, id: Option<String>) {
+        if self.settings.style == id {
+            return;
+        }
+        self.forget_enhanced();
+        self.settings.style = id;
+        self.save_settings();
+    }
+
+    /// The old style and character are part of what was written: back to the user's own words.
+    fn forget_enhanced(&mut self) {
+        if self.enhanced.as_ref() == Some(&self.prompt) {
+            self.undo_enhance();
+        }
+        self.enhanced = None;
+    }
+
+    /// Whether there is anything to make a picture from.
+    fn has_words(&self) -> bool {
+        !self.prompt.trim().is_empty() || self.settings.character.on || (self.enhances() && !self.references.is_empty())
+    }
+
+    /// The model that enhances prompts: the user's choice, or the text encoder.
+    fn writer(&self) -> Option<&PathBuf> {
+        self.writers().find(|f| Some(*f) == self.settings.writer.as_ref()).or(self.chosen(Part::TextEncoder)).or(self.chosen(Part::MossText))
+    }
+
+    fn writers(&self) -> impl Iterator<Item = &PathBuf> {
+        self.found.all(Part::TextEncoder).iter().chain(self.found.all(Part::MossText)).chain(self.found.all(Part::Writer))
+    }
+
+    /// Back to the user's own words.
+    fn undo_enhance(&mut self) {
+        if let Some(idea) = self.idea.take() {
+            self.prompt = idea;
+        }
+    }
+
+    /// While a prompt is written, nothing it depends on may change. While an image is
+    /// made, everything may: it has its own copy, and the choices are for the next one.
+    fn writing(&self) -> bool {
+        matches!(self.stage, Stage::Writing)
+    }
+
+    fn making(&self) -> (Size, usize) {
+        self.making.unwrap_or((self.size, self.steps))
+    }
+
+    /// What the worker has to say since the last frame.
+    fn listen(&mut self, ctx: &egui::Context) {
+        self.gallery.listen();
+        while let Ok(news) = self.worker.news.try_recv() {
+            match news {
+                News::Found { found, files, done } => {
+                    if let Some(f) = found {
+                        self.found = f;
+                    }
+                    self.looking = (!done).then_some(files);
+                    let ready = self.family().parts().iter().all(|p| self.chosen(*p).is_some()) && (!self.upscales() || self.upscale().is_some());
+                    if self.waiting && (ready || done) {
+                        self.waiting = false;
+                        self.generate();
+                    }
+                }
+                News::Preview(p) => {
+                    let color = egui::ColorImage::from_rgb([p.width, p.height], &p.rgb);
+                    self.preview = Some(ctx.load_texture("preview", color, egui::TextureOptions::LINEAR));
+                }
+                News::Loading(what, part) => self.stage = Stage::Loading(what, part),
+                News::Progress(p) => {
+                    let steps = self.making().1;
+                    self.pace = match (p, self.pace) {
+                        (Progress::Step(1), _) => Some((Instant::now(), 0.0)),
+                        (Progress::Step(n), Some((first, _))) if n > 1 => {
+                            let one = first.elapsed().as_secs_f32() / (n - 1) as f32;
+                            Some((first, one * (steps - n.min(steps)) as f32))
+                        }
+                        _ => None,
+                    };
+                    self.stage = Stage::Working(p);
+                }
+                News::Upscaling(done) => self.stage = Stage::Upscaling(done),
+                News::Done { image, before, size, prompt, remark, file } => {
+                    self.gallery.back = Some(gallery::backdrop(ctx, &image));
+                    let texture = ctx.load_texture("picture", image, egui::TextureOptions::LINEAR);
+                    let file = match file {
+                        Ok(f) => Some(f),
+                        Err(e) => {
+                            self.notice = Some(format!("This image could not be saved: {e}"));
+                            None
+                        }
+                    };
+                    if remark.is_some() {
+                        self.notice = remark;
+                    }
+                    self.gallery.add(file, prompt, size, self.last_seed.map(u64::from), texture, before);
+                    self.preview = None;
+                    self.stage = Stage::Idle;
+                }
+                News::Prompt(text, false) => self.prompt = text,
+                News::Prompt(text, true) => {
+                    self.stage = Stage::Idle;
+                    self.prompt = text;
+                    if self.prompt.is_empty() {
+                        self.undo_enhance();
+                    }
+                    self.enhanced = Some(self.prompt.clone());
+                    if self.then_generate {
+                        self.generate();
+                    }
+                }
+                News::Stopped | News::Failed(_) => {
+                    if matches!(self.stage, Stage::Writing) {
+                        self.undo_enhance();
+                    }
+                    self.preview = None;
+                    self.stage = Stage::Idle;
+                    if let News::Failed(e) = news {
+                        self.notice = Some(e);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The files of one kind, from the folders in the settings.
+    fn file_menu(&mut self, ui: &mut egui::Ui, part: Part, title: &str) {
+        line(ui, title, |ui| {
+            // The image models of all kinds in one list.
+            let image = Family::ALL.map(|f| f.parts()[0]);
+            let all = if image.contains(&part) { image.iter().flat_map(|p| self.found.all(*p)).cloned().collect() } else { self.found.all(part).to_vec() };
+            let current = self.chosen(part).cloned();
+            let text = match (self.looking, &current) {
+                (Some(_), None) => ("Looking…".into(), theme::MUTED),
+                (_, Some(f)) => (models::name(f), theme::TEXT),
+                _ => ("Not found yet".into(), theme::WARN),
+            };
+            let button = dropdown(ui, &text.0, text.1);
+            let Some(current) = current else {
+                if button.on_hover_text("Download it, or choose its folder").clicked() {
+                    self.open_downloads();
+                }
+                return;
+            };
+            let button = button.on_hover_text(models::name(&current));
+            if let Some(f) = self.pick(&button, &all, Some(&current)) {
+                let part = if image.contains(&part) {
+                    let of = Family::ALL.into_iter().find(|k| self.found.all(k.parts()[0]).contains(&f));
+                    self.settings.family = of.unwrap_or(self.settings.family);
+                    self.family().parts()[0]
+                } else {
+                    part
+                };
+                self.settings.files.insert(part, f.clone());
+                self.remembered.insert(part, f);
+                self.save_settings();
+            }
+        });
+    }
+
+    /// The list that opens under a button, with a search box on top. Returns the
+    /// file that was clicked, or the first one after Enter. Files with a star come first.
+    fn pick(&mut self, button: &egui::Response, files: &[PathBuf], current: Option<&PathBuf>) -> Option<PathBuf> {
+        let (mut picked, mut starred) = (None, None);
+        let popup = egui::Popup::menu(button)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .align(egui::RectAlign::BOTTOM_START)
+            .gap(6.0);
+        let open = popup.show(|ui| {
+            ui.set_width(440.0);
+            let new = self.search.as_ref().is_none_or(|(id, _)| *id != button.id);
+            if new {
+                self.search = Some((button.id, String::new()));
+            }
+            let text = &mut self.search.as_mut().expect("set above").1;
+            let edit = egui::TextEdit::singleline(text).hint_text("Search").desired_width(f32::INFINITY).margin(Margin::symmetric(10, 8)).background_color(theme::RAISED);
+            let edit = ui.add(edit);
+            if new {
+                edit.request_focus();
+            }
+            let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let favourites = &self.settings.favourites;
+            let (mut matching, others): (Vec<_>, Vec<_>) = files.iter().filter(|f| models::matches(f, text)).partition(|f| favourites.contains(*f));
+            let stars = matching.len();
+            matching.extend(others);
+            ui.add_space(4.0);
+            if self.looking.is_some() {
+                ui.label(theme::muted("Still looking for more…"));
+            } else if matching.is_empty() {
+                ui.label(theme::muted(if files.is_empty() { "Nothing more to add" } else { "No file with that name" }));
+            }
+            egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                ui.spacing_mut().button_padding.x = 10.0;
+                ui.spacing_mut().item_spacing.y = 2.0;
+                for (i, f) in matching.iter().enumerate() {
+                    if i == stars && i > 0 {
+                        ui.separator();
+                    }
+                    ui.horizontal(|ui| {
+                        if star(ui, i < stars).clicked() {
+                            starred = Some((*f).clone());
+                        }
+                        let row = ui.selectable_label(Some(*f) == current, models::name(f));
+                        if row.on_hover_text(f.display().to_string()).clicked() {
+                            picked = Some((*f).clone());
+                        }
+                    });
+                }
+            });
+            if enter {
+                picked = matching.first().map(|f| (*f).clone());
+            }
+            if picked.is_some() {
+                ui.close();
+            }
+        });
+        if open.is_none() && self.search.as_ref().is_some_and(|(id, _)| *id == button.id) {
+            self.search = None;
+        }
+        if let Some(f) = starred {
+            if !self.settings.favourites.remove(&f) {
+                self.settings.favourites.insert(f);
+            }
+            self.save_settings();
+        }
+        picked
+    }
+
+    /// What the model is told when it enhances a prompt.
+    fn task_settings(&mut self, ui: &mut egui::Ui) {
+        ui.label("The instructions (system prompt) for the model that writes your prompt.");
+        ui.label(theme::muted("Your words are added after this text. Your own instructions say themselves how long the prompt should be."));
+        let now = self.instructions().map(|(name, _)| name.to_string());
+        let own = self.tasks.own.iter().position(|o| self.settings.instructions.as_ref() == Some(&o.name));
+        let mut text = match (own, self.task()) {
+            (Some(i), _) => self.tasks.own[i].text.clone(),
+            (None, Some(t)) => t.into(),
+            _ => krea2::write::TASK.into(),
+        };
+        let shown = own.map(|i| self.tasks.own[i].name.clone()).or(now);
+        ui.horizontal(|ui| {
+            const USUAL: &str = "The original";
+            let button = ui.scope(|ui| {
+                ui.set_max_width(280.0);
+                dropdown(ui, shown.as_deref().unwrap_or(USUAL), theme::TEXT)
+            });
+            let names: Vec<String> = BUILT_IN.iter().map(|b| b.0.to_string()).chain(self.tasks.own.iter().map(|o| o.name.clone())).collect();
+            egui::Popup::menu(&button.inner).align(egui::RectAlign::BOTTOM_START).gap(6.0).show(|ui| {
+                ui.set_width(320.0);
+                ui.spacing_mut().item_spacing.y = 2.0;
+                for name in std::iter::once(None).chain(names.into_iter().map(Some)) {
+                    if choice_row(ui, name.as_deref().unwrap_or(USUAL), "", name == shown).clicked() {
+                        self.settings.instructions = name;
+                        self.naming = None;
+                        self.save_settings();
+                        ui.close();
+                    }
+                }
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if let Some(i) = own {
+                    if icon_button(ui, "Delete: moves the file to the Recycle Bin", &icons::TRASH).clicked() {
+                        let left = self.tasks.throw_away(i);
+                        if left.is_ok() {
+                            (self.settings.instructions, self.naming) = (None, None);
+                            self.save_settings();
+                        }
+                        self.notice = left.err().or(self.notice.take());
+                        return;
+                    }
+                }
+                let hint = "A new one of your own that starts with this text";
+                if action(ui, &icons::COPY, "Copy and change", true).on_hover_text(hint).clicked() {
+                    let name = self.tasks.add(shown.as_deref().unwrap_or("My instructions"), &text);
+                    (self.settings.instructions, self.naming) = (Some(name), None);
+                    self.save_settings();
+                }
+            });
+        });
+        // Deleted or added just now: the rest is right in the next frame.
+        let own = own.filter(|i| self.tasks.own.get(*i).is_some_and(|o| self.settings.instructions.as_ref() == Some(&o.name)));
+        if let Some(i) = own {
+            ui.horizontal(|ui| {
+                ui.label(theme::muted("Name"));
+                let mut name = self.naming.take().unwrap_or_else(|| self.tasks.own[i].name.clone());
+                let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(280.0).margin(Margin::symmetric(10, 6)).background_color(theme::CANVAS));
+                if r.lost_focus() {
+                    self.settings.instructions = Some(self.tasks.rename(i, &name));
+                    self.save_settings();
+                } else if r.has_focus() {
+                    self.naming = Some(name);
+                }
+            });
+        }
+        egui::ScrollArea::vertical().id_salt("task").max_height(340.0).show(ui, |ui| {
+            let edit = egui::TextEdit::multiline(&mut text).desired_width(f32::INFINITY).margin(Margin::same(10)).background_color(theme::CANVAS);
+            let r = ui.add(edit.interactive(own.is_some()));
+            if let (Some(i), true) = (own, r.changed()) {
+                self.tasks.write(i, text);
+            }
+            if r.lost_focus() {
+                self.save_settings();
+            }
+        });
+        ui.horizontal(|ui| {
+            if own.is_none() {
+                ui.label(theme::muted("This one comes with the app. Copy it to change it."));
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.button("Done").clicked() {
+                    ui.close();
+                }
+            });
+        });
+    }
+
+    /// Where more styles come from.
+    fn style_settings(&mut self, ui: &mut egui::Ui) {
+        ui.label("The Styles tab can also show Krea's moodboards, more than 3,500 looks with example images.");
+        ui.label(theme::muted("They belong to Krea and its users, so the app does not bring them along. It only reads them from your disk."));
+        ui.add_space(6.0);
+        ui.label("1.  Open the page of ComfyUI Krea Moodboards Local. Click Code, then Download ZIP, and unpack it.");
+        if action(ui, &icons::DOWN, "Open the page", true).on_hover_text(styles::MOODBOARDS_PAGE).clicked() {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(styles::MOODBOARDS_PAGE));
+        }
+        ui.add_space(6.0);
+        ui.label("2.  Choose the unpacked folder. If you have it as a ComfyUI node, choose that one.");
+        let mut new = None;
+        ui.horizontal(|ui| {
+            if ui.button("Choose folder…").clicked() {
+                new = rfd::FileDialog::new().set_title("Folder with Krea moodboards").pick_folder().map(Some);
+            }
+            if let Some(f) = &self.settings.moodboards {
+                if icon_button(ui, "Stop using this folder. Its files stay as they are.", &icons::CLOSE).clicked() {
+                    new = Some(None);
+                }
+                ui.add(egui::Label::new(f.display().to_string()).truncate());
+            }
+        });
+        if let Some(folder) = new {
+            let (library, read) = Library::new(folder.as_deref());
+            // A wrong folder changes nothing.
+            self.moodboards_problem = read.err();
+            if self.moodboards_problem.is_none() {
+                (self.library, self.settings.moodboards) = (library, folder);
+                self.styles = None;
+                self.save_settings();
+            }
+        }
+        match &self.moodboards_problem {
+            Some(e) => drop(ui.colored_label(theme::WARN, e)),
+            None if self.library.moodboards > 0 => drop(ui.label(theme::muted(format!("{} moodboards found", self.library.moodboards)))),
+            None => {}
+        }
+        ui.add_space(12.0);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ui.button("Done").clicked() {
+                ui.close();
+            }
+        });
+    }
+
+    /// For whoever lacks a model. The page about folders is beside it.
+    fn open_downloads(&mut self) {
+        (self.show_settings, self.page) = (true, Page::Downloads);
+    }
+
+    pub fn open_models_folder(&mut self) {
+        self.notice = open_folder(&store::models()).err();
+    }
+
+    /// Where the files for the menus come from.
+    fn settings_window(&mut self, ctx: &egui::Context) {
+        if !self.show_settings {
+            return;
+        }
+        let working = !matches!(self.stage, Stage::Idle);
+        let look = egui::Frame::new().fill(theme::PANEL).stroke(Stroke::new(1.0, theme::LINE)).inner_margin(Margin::same(24));
+        // Lower than the middle, to leave the window's buttons free.
+        let id = egui::Id::unique("settings");
+        let area = egui::Modal::default_area(id).anchor(Align2::CENTER_CENTER, Vec2::new(0.0, 14.0));
+        let shown = egui::Modal::new(id).area(area).frame(look).show(ctx, |ui| {
+            ui.set_width(640.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("SETTINGS").font(theme::black(20.0)));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(theme::muted(store::version())));
+            });
+            ui.horizontal(|ui| {
+                for (page, name) in [(Page::Folders, "Folders"), (Page::Downloads, "Downloads"), (Page::Task, "Enhance prompt"), (Page::Styles, "Styles"), (Page::About, "About")] {
+                    if ui.add(egui::Button::new(name).selected(self.page == page)).clicked() {
+                        self.page = page;
+                    }
+                }
+            });
+            ui.add_space(6.0);
+            match self.page {
+                Page::Folders => {}
+                Page::Downloads => return self.download_settings(ui),
+                Page::Task => return self.task_settings(ui),
+                Page::Styles => return self.style_settings(ui),
+                Page::About => return credits::show(ui),
+            }
+            ui.label("Choose where your models are. One folder is enough when it is ComfyUI's models folder.");
+            ui.label(theme::muted("The app only reads these folders, and never changes them."));
+            let mut changed = false;
+            egui::ScrollArea::vertical().id_salt("folders").max_height(list_height(ui)).show(ui, |ui| {
+                // One folder is enough for the upscaler and its VAE.
+                for (part, title, wanted) in models::KINDS.into_iter().filter(|k| k.0 != Part::UpscalerVae) {
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label(format!("{title} folder"));
+                        match self.found.all(part).len() {
+                            0 if self.looking.is_some() => ui.label(theme::muted("Looking…")),
+                            0 if !self.family().parts().contains(&part) => ui.label(theme::muted("None found, not needed")),
+                            0 => ui.label(theme::muted(format!("Not found yet: {wanted}")).color(theme::WARN)),
+                            n => ui.label(theme::muted(format!("{n} found"))),
+                        };
+                    });
+                    ui.horizontal(|ui| {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.add_enabled(!working, egui::Button::new("Choose folder…")).clicked() {
+                                let mut dialog = rfd::FileDialog::new().set_title(format!("Folder for: {title}"));
+                                if let Some(f) = self.settings.folders.get(&part).or(self.settings.folders.values().next()) {
+                                    dialog = dialog.set_directory(f);
+                                }
+                                if let Some(f) = dialog.pick_folder() {
+                                    self.settings.folders.insert(part, f);
+                                    changed = true;
+                                }
+                            }
+                            let picked = self.settings.folders.contains_key(&part);
+                            if picked && ui.add_enabled_ui(!working, |ui| icon_button(ui, "Stop using this folder. Its files stay as they are.", &icons::CLOSE)).inner.clicked() {
+                                self.settings.folders.remove(&part);
+                                changed = true;
+                            }
+                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                let text = match self.settings.folders.get(&part) {
+                                    Some(f) => RichText::new(f.display().to_string()),
+                                    None if self.settings.folders.is_empty() => theme::muted("The app's models folder"),
+                                    None => theme::muted("Looked for in the other folders"),
+                                };
+                                ui.add(egui::Label::new(text).truncate());
+                            });
+                        });
+                    });
+                }
+            });
+            if changed {
+                self.save_settings();
+            }
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 20.0;
+                if action(ui, &icons::FOLDER, "Open the app's models folder", true).clicked() {
+                    self.open_models_folder();
+                }
+                if action(ui, &icons::RELOAD, "Look again", true).clicked() || changed {
+                    self.look();
+                }
+                if let Some(n) = self.looking {
+                    ui.label(theme::muted(format!("Looking… {n} files so far")));
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button("Done").clicked() {
+                        ui.close();
+                    }
+                });
+            });
+        });
+        if shown.should_close() {
+            self.show_settings = false;
+            self.save_settings();
+        }
+    }
+
+    fn top_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            let (mark, _) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
+            theme::logo(ui.painter(), mark.min, 24.0);
+            let name = theme::name(ui.painter(), 17.0);
+            let (rect, r) = ui.allocate_exact_size(Vec2::new(name.size().x, 30.0), Sense::hover());
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, crate::NAME));
+            ui.painter().galley(rect.left_center() - Vec2::new(0.0, name.size().y / 2.0), name, theme::TEXT);
+            ui.add_space(4.0);
+            ui.label(theme::muted(store::VERSION).size(12.5));
+            ui.add_space(20.0);
+            let hidden = self.settings.hide_sidebar;
+            let (hint, icon) = if hidden { ("Show the choices (Ctrl+B)", &icons::RIGHT) } else { ("Hide the choices (Ctrl+B)", &icons::LEFT) };
+            let keys = ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::B));
+            if icon_button(ui, hint, icon).clicked() || keys {
+                self.settings.hide_sidebar = !hidden;
+                self.gallery.open = false;
+            }
+            let hidden = self.settings.hide_prompt;
+            let (hint, icon) = if hidden { ("Show the prompt (Ctrl+J)", &icons::UP) } else { ("Hide the prompt (Ctrl+J)", &icons::DOWN) };
+            let keys = ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::J));
+            if icon_button(ui, hint, icon).clicked() || keys {
+                self.settings.hide_prompt = !hidden;
+                self.gallery.open = false;
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if icon_button(ui, "Settings", &icons::SETTINGS).clicked() {
+                    self.show_settings = true;
+                }
+                ui.add_space(8.0);
+                let open = self.gallery.open;
+                let hint = if open { "Close the gallery (Esc)" } else { "Gallery (Ctrl+G)" };
+                let keys = ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::G));
+                let leave = open && !self.show_settings && ui.input(|i| i.key_pressed(egui::Key::Escape));
+                let button = icon_button(ui, hint, &icons::GALLERY);
+                if open {
+                    ui.painter().rect_filled(button.rect, 0.0, theme::YELLOW);
+                    theme::icon(ui.painter(), &icons::GALLERY, button.rect.center(), theme::ICON, theme::INK);
+                }
+                if button.clicked() || keys || leave {
+                    self.gallery.open = !open;
+                    self.gallery.refresh();
+                }
+            });
+        });
+    }
+
+    /// Generate, or Stop while a picture is being made.
+    fn go_button(&mut self, ui: &mut egui::Ui, area: Rect) {
+        let working = !matches!(self.stage, Stage::Idle);
+        let ready = working || self.has_words();
+        let label = if working { "STOP" } else { "GENERATE" };
+        let r = ui.interact(area, egui::Id::unique("generate"), if ready { Sense::click() } else { Sense::hover() });
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ready, label));
+        let (fill, ink) = if ready { (theme::YELLOW, theme::INK) } else { (theme::RAISED, theme::MUTED) };
+        let fill = if ready && (r.hovered() || r.has_focus()) { Color32::from_rgb(0xff, 0xd7, 0x4f) } else { fill };
+        let p = ui.painter();
+        p.rect_filled(area, 0.0, fill);
+        // The longer word is smaller and higher, so that both have stripes below them.
+        let (size, up) = if working { (25.0, 0.0) } else { (22.0, 14.0) };
+        let text = theme::heavy(p, label, size, ink);
+        // It reads from the bottom to the top.
+        let place = Rect::from_center_size(area.center() - Vec2::new(0.0, up), Vec2::new(text.size().y, text.size().x));
+        if ready {
+            // Behind Stop they show how far the work is; Generate has them at its foot.
+            let full = if working { self.done() } else { 0.375 };
+            theme::stripes(p, area.with_min_y(area.bottom() - area.height() * full), theme::INK);
+            p.rect_filled(place.expand2(Vec2::new(4.0, 12.0)).intersect(area), 0.0, fill);
+        }
+        p.add(egui::epaint::TextShape::new(place.left_bottom(), text, ink).with_angle(-std::f32::consts::FRAC_PI_2));
+        if r.has_focus() {
+            p.rect_stroke(area, 0.0, Stroke::new(2.0, theme::TEXT), StrokeKind::Outside);
+        }
+        let hint = if working { "Stop" } else { "Generate (Ctrl+Enter)" };
+        let keys = ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
+        if r.on_hover_text(hint).clicked() || (ready && !working && keys) {
+            if working {
+                self.worker.stop();
+            } else {
+                self.go();
+            }
+        }
+    }
+
+    /// How far the work is, from 0 to 1.
+    fn done(&self) -> f32 {
+        match self.stage {
+            Stage::Idle | Stage::Writing => 0.0,
+            Stage::Loading(_, part) | Stage::Upscaling(part) => part,
+            Stage::Working(Progress::Reading) => 0.0,
+            Stage::Working(Progress::Step(n)) => n as f32 / self.making().1 as f32,
+            Stage::Working(Progress::Decoding) => 1.0,
+        }
+    }
+
+    /// What happens now in a few small words, and how far it is in a few large letters.
+    fn count(&self) -> (String, String) {
+        let percent = |part: f32| format!("{:.0}%", part * 100.0);
+        match self.stage {
+            Stage::Idle => Default::default(),
+            Stage::Writing => ("Writing your prompt".into(), String::new()),
+            Stage::Loading(what, part) => (format!("Loading {what}"), percent(part)),
+            Stage::Upscaling(part) => ("Upscaling".into(), percent(part)),
+            Stage::Working(Progress::Reading) => ("Reading your prompt".into(), String::new()),
+            Stage::Working(Progress::Step(n)) => ("step".into(), format!("{:02}", (n + 1).min(self.making().1))),
+            Stage::Working(Progress::Decoding) => ("Finishing".into(), self.making().1.to_string()),
+        }
+    }
+
+    /// The count, in the lower right corner of the image that is being made. Steps need no
+    /// words; whatever else is counted has its name below the number.
+    fn paint_count(&self, p: &egui::Painter, image: Rect) {
+        let (small, large) = self.count();
+        let step = matches!(self.stage, Stage::Working(Progress::Step(_)));
+        let high = if step { (image.width() * 0.26).clamp(76.0, 130.0) } else { (image.width() * 0.14).clamp(40.0, 64.0) };
+        let number = p.layout_no_wrap(large.clone(), theme::numbers(high), theme::YELLOW);
+        // Puts the letters themselves in the corner, without the empty space around them.
+        // Nothing is behind them, so a soft shadow parts them from a bright image.
+        let put = |text: std::sync::Arc<egui::Galley>, corner: Pos2, ink: Color32| {
+            let at = corner - text.mesh_bounds.max.to_vec2();
+            for (far, dark) in [(1.0, 40), (2.5, 22), (4.5, 12)] {
+                for i in 0..12 {
+                    let aside = Vec2::angled(i as f32 / 12.0 * std::f32::consts::TAU) * far;
+                    p.galley_with_override_text_color(at + aside, text.clone(), Color32::from_black_alpha(dark));
+                }
+            }
+            p.galley(at, text, ink);
+        };
+        let mut corner = image.max - Vec2::splat(if step { 5.0 } else { 8.0 });
+        if !step {
+            let words = p.layout_no_wrap(small, FontId::proportional(15.0), theme::TEXT);
+            let above = words.mesh_bounds.height() + 9.0;
+            put(words, corner, theme::TEXT);
+            corner.y -= above;
+        }
+        if !large.is_empty() {
+            put(number, corner, theme::YELLOW);
+        }
+    }
+
+    /// The choices, all of which may be left alone.
+    fn side(&mut self, ui: &mut egui::Ui, narrow: f32) {
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            self.title(ui);
+            ui.add_space(24.0);
+            ui.set_max_width(narrow);
+            if let Some((words, failed)) = self.download_words() {
+                line(ui, "Download", |ui| {
+                    if dropdown(ui, &words, if failed { theme::WARN } else { theme::TEXT }).clicked() {
+                        self.open_downloads();
+                    }
+                });
+            }
+            ui.add_enabled_ui(!self.writing(), |ui| {
+                let parts = self.family().parts();
+                let files = [(parts[0], "Model"), (parts[1], "Text encoder"), (parts[2], "VAE")];
+                // What is missing must not hide under Advanced.
+                let missing = |app: &Self, part| app.looking.is_none() && app.chosen(part).is_none();
+                for (part, title) in files {
+                    if missing(self, part) {
+                        self.file_menu(ui, part, title);
+                    }
+                }
+                self.style_line(ui);
+                self.character_line(ui);
+                self.lora_line(ui);
+                self.upscale_menu(ui);
+                self.reference_line(ui);
+                if self.advanced(ui) {
+                    for (part, title) in files {
+                        if !missing(self, part) {
+                            self.file_menu(ui, part, title);
+                            if part == parts[0] {
+                                line(ui, "", |ui| {
+                                    ui.label(theme::muted(self.family().good_at()));
+                                });
+                            }
+                        }
+                    }
+                    self.steps_and_seed(ui);
+                }
+            });
+        });
+    }
+
+    /// The size in large letters, which opens its menu.
+    fn title(&mut self, ui: &mut egui::Ui) {
+        let shape = sizes::shape_of(self.size).filter(|_| self.custom.is_none());
+        let shape = shape.map_or("Custom", |i| sizes::SHAPES[i].0).to_uppercase();
+        let size = format!("{}×{}", self.size.w, self.size.h);
+        const LARGE: f32 = 50.0;
+        const LIST: f32 = 48.0;
+        let p = ui.painter().clone();
+        // The widest possible one sets the letters, so all sizes look the same.
+        let widest = theme::heavy(&p, "LANDSCAPE", LARGE, theme::YELLOW).size().x.max(theme::heavy(&p, "2368×1776", LARGE, theme::YELLOW).size().x + LIST);
+        let large = LARGE * (ui.available_width() / widest).min(1.0);
+        let row = large * 1.08;
+        let open = !self.writing();
+        let lines = [shape, size].map(|t| theme::heavy(&p, &t, large, theme::YELLOW));
+        let width = lines[0].size().x.max(lines[1].size().x + if open { LIST } else { 0.0 });
+        let (rect, r) = ui.allocate_exact_size(Vec2::new(width, row * 2.0), if open { Sense::click() } else { Sense::hover() });
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, open, format!("Size, {} × {}", self.size.w, self.size.h)));
+        let end = rect.left() + lines[1].size().x;
+        for (i, line) in lines.into_iter().enumerate() {
+            let middle = rect.top() + row * (i as f32 + 0.5);
+            p.galley(Pos2::new(rect.left(), middle - line.size().y / 2.0), line, theme::YELLOW);
+        }
+        if open {
+            let ink = if r.hovered() || r.has_focus() { theme::TEXT } else { theme::YELLOW };
+            theme::icon(&p, &icons::MENU, Pos2::new(end + LIST / 2.0 + 4.0, rect.bottom() - row / 2.0), LIST, ink);
+            self.size_menu(&r.on_hover_text("Choose another shape or size"));
+        }
+    }
+
+    /// Only there when the user has LoRAs for this kind of model.
+    fn lora_line(&mut self, ui: &mut egui::Ui) {
+        let all = self.found.all(self.family().lora()).to_vec();
+        if all.is_empty() && self.loras().is_empty() {
+            return;
+        }
+        line(ui, "LoRA", |ui| {
+            let (mut gone, mut changed) = (None, false);
+            for (i, (path, strength)) in self.loras().iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if icon_button(ui, "Remove", &icons::CLOSE).clicked() {
+                            gone = Some(i);
+                        }
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            ui.add(egui::Label::new(models::name(path)).truncate());
+                        });
+                    });
+                });
+                ui.spacing_mut().slider_width = 150.0;
+                let slider = rail(ui, egui::Slider::new(strength, 0.0..=2.0).step_by(0.05).fixed_decimals(2));
+                changed |= settled(&slider.on_hover_text("How strongly it changes the image. 1 is the usual strength."));
+            }
+            if let Some(i) = gone {
+                store::log("a LoRA was taken off with its button");
+                self.loras().remove(i);
+                changed = true;
+            }
+            let button = dropdown(ui, "Add", theme::TEXT);
+            let used = self.loras().clone();
+            let unused: Vec<_> = all.into_iter().filter(|l| used.iter().all(|(u, _)| u != l)).collect();
+            if let Some(l) = self.pick(&button, &unused, None) {
+                self.loras().push((l, 1.0));
+                changed = true;
+            }
+            if changed {
+                self.save_settings();
+            }
+            let quick = |f: &PathBuf| models::quick(f).is_some();
+            // Krea 2 is always the one for few steps, whatever its name.
+            let model = self.family() != Family::Krea2 && self.chosen(self.family().parts()[0]).is_some_and(quick);
+            if self.loras().iter().filter(|(f, strength)| quick(f) && *strength > 0.0).count() + model as usize > 1 {
+                ui.label(theme::muted("Made for few steps twice, which can look rough. One is enough."))
+                    .on_hover_text("The names of the model and the LoRAs say so. A turbo LoRA is for a model that is not turbo yet.");
+            }
+        });
+    }
+
+    /// How many times as large the picture becomes, and for which kind of picture.
+    fn upscale_menu(&mut self, ui: &mut egui::Ui) {
+        line(ui, "Upscale", |ui| self.upscale_choices(ui));
+    }
+
+    /// How many times. False when files are missing.
+    fn upscale_times(&mut self, ui: &mut egui::Ui) -> bool {
+        let missing = [Part::Upscaler, Part::UpscalerVae].into_iter().find(|p| self.chosen(*p).is_none());
+        if let (Some(part), None) = (missing, self.looking) {
+            let text = if part == Part::Upscaler { "Needs SeedVR2 7B" } else { "Needs SeedVR2's VAE" };
+            let button = dropdown(ui, text, theme::WARN);
+            if button.on_hover_text("Download it, or choose its folder").clicked() {
+                self.open_downloads();
+            }
+            return false;
+        }
+        let times = self.times();
+        let row = |n: u32| {
+            let s = self.size.times(n);
+            (format!("{n}×"), format!("{} × {}", s.w, s.h))
+        };
+        let button = dropdown(ui, &format!("{}, {}", row(times).0, row(times).1), theme::TEXT);
+        if std::mem::take(&mut self.show_upscale) {
+            egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&button));
+        }
+        let mut new = times;
+        egui::Popup::menu(&button).align(egui::RectAlign::BOTTOM_START).gap(6.0).show(|ui| {
+            ui.set_width(260.0);
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for n in 2..=8 {
+                let (name, size) = row(n);
+                if choice_row(ui, &name, &size, n == times).clicked() {
+                    new = n;
+                    ui.close();
+                }
+            }
+        });
+        if new != times {
+            self.settings.times = new;
+            self.save_settings();
+        }
+        true
+    }
+
+    fn upscale_choices(&mut self, ui: &mut egui::Ui) {
+        let row = ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let mut on = self.upscales();
+            let name = if on { "" } else { "Off" };
+            if switch(ui, &mut on, ui.is_enabled(), "Upscale", name).on_hover_text("Makes every image larger and sharper, with SeedVR2.").changed() {
+                *self.upscales_mut() = on;
+                self.save_settings();
+            }
+            on && self.upscale_times(ui)
+        });
+        if !row.inner {
+            return;
+        }
+        let times = self.times();
+        // The kinds, when there are files for both.
+        let all = self.found.all(Part::Upscaler).to_vec();
+        let sharp = self.chosen(Part::Upscaler).is_some_and(|f| models::is_sharp(f));
+        let mut pick = None;
+        if all.iter().any(|f| models::is_sharp(f)) && !all.iter().all(|f| models::is_sharp(f)) {
+            let kinds = [(false, "Photo", "SeedVR2 7B. Good for most images."), (true, "Illustration", "SeedVR2 7B sharp. For drawings and clear lines.")];
+            if let Some(kind) = choices(ui, sharp, &kinds) {
+                pick = all.iter().find(|f| models::is_sharp(f) == kind).cloned();
+            }
+        }
+        if let Some(f) = pick {
+            self.settings.files.insert(Part::Upscaler, f.clone());
+            self.remembered.insert(Part::Upscaler, f);
+            self.save_settings();
+        }
+        if times > LARGE_TIMES || self.size.times(times).megapixels() > LARGE_PICTURE {
+            let warning = "This is very large. It takes long, and may be too much for your graphics card. If it fails, you keep the normal image.";
+            ui.label(RichText::new(warning).size(13.5).color(theme::WARN));
+        }
+    }
+
+    /// Closed until opened: nobody needs these to make a picture.
+    fn advanced(&mut self, ui: &mut egui::Ui) -> bool {
+        let id = egui::Id::unique("advanced");
+        let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(cfg!(debug_assertions) && std::env::var("APP_DEMO").is_ok_and(|m| m == "done"));
+        line(ui, "Advanced", |ui| {
+            let steps = format!("{} steps, {} seed", self.steps, if self.keep_seed { "fixed" } else { "random" });
+            // Closed, it says which model is in use.
+            let words = match self.chosen(self.family().parts()[0]) {
+                Some(f) if !open => models::name(f),
+                _ => steps,
+            };
+            if dropdown_with(ui, &words, theme::TEXT, if open { &icons::MENU_OPEN } else { &icons::MENU }).clicked() {
+                open = !open;
+            }
+        });
+        ui.data_mut(|d| d.insert_temp(id, open));
+        open
+    }
+
+    /// Beside the switch for enhancing.
+    fn boost_switch(&mut self, ui: &mut egui::Ui, shown: &str) {
+        let hint = "The image follows your prompt more closely, down to faces and small details. Adapted from Krea2 Enhancer in ComfyUI-Pixaroma.";
+        let mut on = self.settings.boosts();
+        if switch(ui, &mut on, ui.is_enabled(), "Prompt boost", shown).on_hover_text(hint).changed() {
+            self.settings.boost = Some(on);
+            self.save_settings();
+        }
+    }
+
+    fn boost_strength(&mut self, ui: &mut egui::Ui) {
+        let mut strength = self.settings.boost_strength.unwrap_or(USUAL_BOOST);
+        ui.spacing_mut().slider_width = 80.0;
+        let slider = rail(ui, egui::Slider::new(&mut strength, 0.05..=2.0).step_by(0.05).fixed_decimals(2));
+        let slider = slider.on_hover_text("Strength of the boost. 1 is usual. Higher values can look overdone, and change text and logos.");
+        if slider.changed() {
+            self.settings.boost_strength = Some(strength);
+        }
+        if settled(&slider) {
+            self.save_settings();
+        }
+    }
+
+    fn steps_and_seed(&mut self, ui: &mut egui::Ui) {
+        line(ui, "Steps", |ui| {
+            let hint = match self.family() {
+                Family::Krea2 => "Krea 2 Turbo is made for 8. More steps take longer.",
+                Family::Moss => "MOSS-Image is made for 50. With a turbo LoRA, 4 to 8 are enough.",
+                Family::Qwen21 => "Qwen Image 2.1 Turbo is made for 8. The normal one needs 25 to 40, or few with a LoRA made for that.",
+                Family::ZImage => "Z-Image Turbo is made for 8. The normal one needs 30 to 50.",
+                Family::Klein4 | Family::Klein9 => "FLUX.2 Klein is made for 4. Its base model needs 50.",
+            };
+            let steps = egui::DragValue::new(&mut self.steps).range(1..=100).speed(0.1);
+            ui.add_sized([64.0, 28.0], steps).on_hover_text(hint);
+        });
+        if self.family() != Family::Krea2 {
+            let family = self.family();
+            line(ui, "Guidance", |ui| {
+                let guidance = egui::DragValue::new(&mut self.guidance).range(1.0..=10.0).speed(0.02).fixed_decimals(1);
+                let hint = match family {
+                    Family::Qwen21 => "Qwen Image 2.1 is made for 1, which is off. Higher values steer harder towards your prompt and take twice the time.",
+                    Family::ZImage => "Z-Image Turbo is made for 1, which is off. For the normal one 4 is usual, which takes twice the time.",
+                    Family::Klein4 | Family::Klein9 => "FLUX.2 Klein is made for 1, which is off. For its base model 4 is usual, which takes twice the time.",
+                    _ => "How hard it steers towards your prompt. 3 is usual. 1 turns it off, which takes half the time and is right for turbo LoRAs.",
+                };
+                ui.add_sized([64.0, 28.0], guidance).on_hover_text(hint);
+            });
+        }
+        line(ui, "Seed", |ui| {
+            ui.spacing_mut().item_spacing.y = 6.0;
+            let kinds = [(false, "Random", "A new image every time"), (true, "Fixed", "The same prompt, size and seed make the same image again")];
+            if let Some(keep) = choices(ui, self.keep_seed, &kinds) {
+                self.keep_seed = keep;
+            }
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                if ui.add_sized([128.0, 28.0], egui::DragValue::new(&mut self.seed).speed(1.0)).changed() {
+                    self.keep_seed = true;
+                }
+                if icon_button(ui, "Another seed, and keep it", &icons::SHUFFLE).clicked() {
+                    (self.seed, self.keep_seed) = (new_seed(), true);
+                }
+                let last = ui.add_enabled_ui(self.last_seed.is_some(), |ui| icon_button(ui, "The seed of the last image, and keep it", &icons::UNDO));
+                if last.inner.clicked() {
+                    (self.seed, self.keep_seed) = (self.last_seed.unwrap_or(self.seed), true);
+                }
+                copy_button(ui, "Copy the seed", &self.seed.to_string());
+            });
+        });
+        if !self.varies() {
+            return;
+        }
+        line(ui, "Variety", |ui| {
+            let mut variety = self.variety();
+            ui.spacing_mut().slider_width = 128.0;
+            ui.spacing_mut().interact_size.y = 28.0;
+            let slider = rail(ui, egui::Slider::new(&mut variety, 0.0..=3.0).step_by(0.1).fixed_decimals(1));
+            let hint = "How much images differ from seed to seed. 0.5 is a little, 1 is balanced. High values follow the prompt less, and 0 turns it off. Adapted from Seed Variance Enhancer by HARUKI and ChangeTheConstants.";
+            let slider = slider.on_hover_text(hint);
+            if slider.changed() {
+                match self.family() {
+                    Family::ZImage => self.settings.zimage_variety = Some(variety),
+                    _ => self.settings.variety = Some(variety),
+                }
+            }
+            if settled(&slider) {
+                self.save_settings();
+            }
+        });
+    }
+
+    fn prompt_bar(&mut self, ui: &mut egui::Ui) {
+        // Whether there is a second row of buttons.
+        let second = self.settings.enhance || self.boosts();
+        let writing = self.writing();
+        let hint = match (self.edits(), self.references.len()) {
+            (true, _) if self.references[0].painted.is_some() => "Write what the painted part should become",
+            (true, 1) => "Write what should change",
+            (true, _) => "The woman from <image_1> in the dress from <image_2>",
+            _ => "Describe the image you want",
+        };
+        let edit = egui::TextEdit::multiline(&mut self.prompt)
+            .id(egui::Id::unique(PROMPT))
+            .hint_text(RichText::new(hint).color(theme::MUTED))
+            .font(FontId::proportional(16.0))
+            .desired_width(f32::INFINITY)
+            .margin(Margin::symmetric(2, 2))
+            .frame(egui::Frame::NONE);
+        // The rest of the block is for the buttons.
+        // Lines are a whole number of pixels high.
+        let dots = ui.pixels_per_point();
+        let row = (ui.fonts_mut(|f| f.row_height(&FontId::proportional(16.0))) * dots).round() / dots;
+        let text = ((ui.available_height() - if second { 66.0 } else { 38.0 }) / row).floor() * row + 2.0;
+        let whole = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), text));
+        let area = whole.with_max_x(whole.right() - 34.0);
+        ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
+            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| ui.add_enabled(!writing, edit.min_size(area.size() - Vec2::new(12.0, 2.0))));
+        });
+        // The icons are smaller than their buttons: they end where the block ends, on the first
+        // line. A child of its own, so that the block does not grow with them.
+        let corner = Rect::from_min_size(whole.right_top() + Vec2::new(-27.0, row / 2.0 - 14.0), Vec2::new(30.0, 60.0));
+        let mut side = ui.new_child(UiBuilder::new().max_rect(corner));
+        side.spacing_mut().item_spacing.y = 0.0;
+        side.add_enabled_ui(!self.prompt.is_empty(), |ui| copy_button(ui, "Copy the prompt", &self.prompt));
+        let hint = if self.prompt.is_empty() { "Paste" } else { "Paste in place of this prompt. Ctrl+Z brings it back" };
+        if side.add_enabled_ui(!writing, |ui| icon_button(ui, hint, &icons::PASTE)).inner.clicked() {
+            select_all(ui.ctx(), &self.prompt);
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+        }
+        ui.spacing_mut().item_spacing.y = 0.0;
+        // The buttons stand at the end, whatever is left between.
+        ui.add_space((ui.available_height() - if second { 60.0 } else { 30.0 }).max(0.0));
+        self.enhance_row(ui);
+    }
+
+    /// The pictures to edit, or the one that the prompt is written from and which of the two wins.
+    fn reference_line(&mut self, ui: &mut egui::Ui) {
+        const SIDE: f32 = 84.0;
+        let top = ui.cursor().top();
+        line(ui, "Reference", |ui| {
+            let Some(texture) = self.references.first().map(|r| r.texture.clone()) else {
+                return self.load_image(ui);
+            };
+            ui.horizontal(|ui| {
+                self.load_image(ui);
+                if icon_button(ui, if self.references.len() > 1 { "Leave all images out" } else { "Leave the image out" }, &icons::CLOSE).clicked() {
+                    self.references.clear();
+                    self.enhanced = None;
+                }
+            });
+            let mut edit = !self.settings.only_describe;
+            if self.can_edit() {
+                let hint = "On: changes the image as your prompt says, and keeps the rest. With several, name them: the woman from <image_1> in the dress from <image_2>. Off: only writes a prompt from the first one.";
+                if switch(ui, &mut edit, true, "Edit this image", if self.references.len() > 1 { "Edit these images" } else { "Edit this image" }).on_hover_text(hint).changed() {
+                    self.settings.only_describe = !edit;
+                    self.enhanced = None;
+                    self.save_settings();
+                }
+            }
+            let edits = self.edits();
+            if !edits && !self.settings.enhance {
+                ui.label(theme::muted("Not used, because Enhance prompt is off"));
+                return;
+            }
+            ui.add_space(4.0);
+            if edits {
+                self.numbered(ui, SIDE);
+                self.paint_line(ui);
+                ui.add_space(6.0);
+                return;
+            }
+            ui.horizontal(|ui| {
+                let (area, r) = ui.allocate_exact_size(Vec2::splat(SIDE), Sense::hover());
+                square(ui, &texture, area);
+                r.on_hover_ui(|ui| drop(ui.add(egui::Image::from_texture(&texture).max_size(Vec2::splat(256.0)))));
+                ui.add_space(6.0);
+                let mut picture = self.settings.picture_first;
+                if picture_or_words(ui, &mut picture).changed() {
+                    self.settings.picture_first = picture;
+                    self.enhanced = None;
+                    self.save_settings();
+                }
+            });
+            ui.add_space(6.0);
+        });
+        // A new picture may land below what is in view.
+        if std::mem::take(&mut self.show_reference) {
+            ui.scroll_to_rect(Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.cursor().top()), None);
+        }
+    }
+
+    /// Whether all of the first picture may change, or only what is painted over.
+    fn paint_line(&mut self, ui: &mut egui::Ui) {
+        let several = self.references.len() > 1;
+        let Some(first) = self.references.first_mut() else { return };
+        let mut paint = false;
+        ui.horizontal(|ui| {
+            let (name, hint) = match &first.painted {
+                None if several => ("Paint what changes in image 1", "Only the part you paint over is made new. The rest keeps every pixel."),
+                None => ("Paint what changes", "Only the part you paint over is made new. The rest keeps every pixel."),
+                Some(_) => ("Only the painted part", "Click to paint more or less. The image keeps its size."),
+            };
+            paint = action(ui, &icons::BRUSH, name, true).on_hover_text(hint).clicked();
+            if first.painted.is_some() && icon_button(ui, "Let the whole image change", &icons::CLOSE).clicked() {
+                first.painted = None;
+            }
+        });
+        if paint {
+            self.paint(&ui.ctx().clone());
+        }
+    }
+
+    /// Opens the window to paint on the first picture.
+    fn paint(&mut self, ctx: &egui::Context) {
+        if let Some(r) = self.references.first() {
+            self.painter = Some(Painter::new(ctx, r.file.clone(), r.size, r.texture.clone(), r.painted.as_ref().map(|p| p.0.clone())));
+        }
+    }
+
+    /// The window to paint in, until it is closed.
+    fn tend_painter(&mut self, ctx: &egui::Context) {
+        let Some(mut painter) = self.painter.take() else { return };
+        if painter.show(ctx) {
+            self.painter = Some(painter);
+            return;
+        }
+        let (file, painted) = painter.done();
+        if let Some(r) = self.references.first_mut().filter(|r| r.file == file) {
+            r.painted = painted.map(|p| {
+                let look = painter::overlay(ctx, &p.mask);
+                (p, look)
+            });
+        }
+    }
+
+    /// The pictures to edit, each with its number. A click puts its name in the prompt.
+    fn numbered(&mut self, ui: &mut egui::Ui, side: f32) {
+        let (mut named, mut gone) = (None, None);
+        let several = self.references.len() > 1;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::splat(6.0);
+            for (i, r) in self.references.iter().enumerate() {
+                let (area, picture) = ui.allocate_exact_size(Vec2::splat(side), Sense::click());
+                square(ui, &r.texture, area);
+                if let Some((_, painted)) = &r.painted {
+                    square(ui, painted, area);
+                }
+                if several {
+                    let corner = Rect::from_min_size(area.min, Vec2::splat(22.0));
+                    ui.painter().rect_filled(corner, 0.0, theme::YELLOW);
+                    ui.painter().text(corner.center(), Align2::CENTER_CENTER, i + 1, FontId::proportional(15.0), Color32::BLACK);
+                    let corner = Rect::from_min_size(area.right_top() - Vec2::new(22.0, 0.0), Vec2::splat(22.0));
+                    let close = ui.interact(corner, ui.scope_id().with(("leave out", i)), Sense::click());
+                    close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Leave image {} out", i + 1)));
+                    ui.painter().rect_filled(corner, 0.0, Color32::from_black_alpha(200));
+                    theme::icon(ui.painter(), &icons::CLOSE, corner.center(), 18.0, if pointed(&close) { theme::TEXT } else { theme::YELLOW });
+                    if close.on_hover_text("Leave this image out").clicked() {
+                        gone = Some(i);
+                    }
+                }
+                let name = name_of(i + 1);
+                let picture = picture.on_hover_ui(|ui| {
+                    ui.add(egui::Image::from_texture(&r.texture).max_size(Vec2::splat(256.0)));
+                    if i == 0 && several {
+                        ui.label("The new image gets the shape of this one.");
+                    }
+                    ui.label(format!("Click to put {name} in your prompt."));
+                });
+                picture.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Image {}", i + 1)));
+                if picture.clicked() {
+                    named = Some(i + 1);
+                }
+            }
+        });
+        if let Some(n) = named {
+            self.name_in_prompt(&ui.ctx().clone(), n);
+        }
+        if let Some(i) = gone {
+            self.drop_reference(i);
+        }
+    }
+
+    /// The style in use. It is picked in its own panel, on the right.
+    fn style_line(&mut self, ui: &mut egui::Ui) {
+        const SIDE: f32 = 84.0;
+        let Some(style) = self.style() else { return };
+        if self.style_picture.as_ref().is_none_or(|(id, _)| *id != style.id) {
+            self.style_picture = Some((&style.id, style.texture(ui.ctx())));
+        }
+        line(ui, "Style", |ui| {
+            ui.horizontal(|ui| {
+                ui.set_min_height(30.0);
+                let name = Vec2::new(ui.available_width() - 36.0, 30.0);
+                ui.allocate_ui_with_layout(name, Layout::left_to_right(Align::Center), |ui| {
+                    ui.add(egui::Label::new(&style.name).truncate()).on_hover_text(style.prompt("…"));
+                });
+                if icon_button(ui, "No style", &icons::CLOSE).clicked() {
+                    self.set_style(None);
+                }
+            });
+            ui.horizontal(|ui| {
+                let (area, r) = ui.allocate_exact_size(Vec2::splat(SIDE), Sense::click());
+                let texture = self.style_picture.as_ref().expect("set above").1.clone();
+                egui::Image::from_texture(&texture).paint_at(ui, area);
+                if r.on_hover_ui(|ui| drop(ui.add(egui::Image::from_texture(&texture).max_size(Vec2::splat(256.0))))).clicked() {
+                    self.drawer = (self.drawer != Some(Drawer::Styles)).then_some(Drawer::Styles);
+                }
+                if !matches!(self.family(), Family::Krea2 | Family::Qwen21) {
+                    return;
+                }
+                ui.add_space(6.0);
+                let mut strength = self.style_strength();
+                ui.spacing_mut().slider_width = 128.0;
+                ui.spacing_mut().interact_size.y = 28.0;
+                let slider = rail(ui, egui::Slider::new(&mut strength, 1.0..=5.0).step_by(0.5).fixed_decimals(1));
+                let scale = if self.family() == Family::Krea2 { "2 is gentle, 3 is clear, 4 is strong, and 1 is the model without help." } else { "1 is the model without help, which is often enough here." };
+                let slider = slider.on_hover_text(format!("How much the style counts beside your prompt. {scale} Higher values can change what the image shows."));
+                if slider.changed() {
+                    match self.family() {
+                        Family::Qwen21 => self.settings.qwen21_style_strength = Some(strength),
+                        _ => self.settings.style_strength = Some(strength),
+                    }
+                }
+                if settled(&slider) {
+                    self.save_settings();
+                }
+            });
+            ui.add_space(6.0);
+        });
+    }
+
+    /// Who is in the image. Everything about them is in its own panel.
+    fn character_line(&mut self, ui: &mut egui::Ui) {
+        if !self.settings.character.on {
+            return;
+        }
+        line(ui, "Character", |ui| {
+            ui.horizontal(|ui| {
+                ui.set_min_height(30.0);
+                let name = Vec2::new(ui.available_width() - 36.0, 30.0);
+                ui.allocate_ui_with_layout(name, Layout::left_to_right(Align::Center), |ui| {
+                    let who = if self.settings.character.every { "New for every image".into() } else { self.settings.character.name() };
+                    if dropdown_with(ui, &who, theme::TEXT, &icons::RIGHT).on_hover_text("Change them in the panel on the right").clicked() {
+                        self.drawer = (self.drawer != Some(Drawer::Character)).then_some(Drawer::Character);
+                    }
+                });
+                if icon_button(ui, "No character", &icons::CLOSE).clicked() {
+                    self.forget_enhanced();
+                    self.settings.character.on = false;
+                    self.save_settings();
+                }
+            });
+        });
+    }
+
+    fn character_panel(&mut self, ui: &mut egui::Ui) {
+        let text = self.dressed(&self.prompt);
+        let mut who = self.settings.character.clone();
+        let open = !self.writing();
+        ui.add_enabled_ui(open, |ui| self.character.show(ui, &mut who, &text));
+        if who != self.settings.character {
+            // A choice is for the images, so it also turns the character on.
+            who.on |= who.order != self.settings.character.order;
+            self.forget_enhanced();
+            self.settings.character = who;
+            self.save_settings();
+        }
+    }
+
+    /// The tabs on the right edge. Each pulls its panel out.
+    fn tabs(&mut self, ui: &mut egui::Ui, corner: Pos2) {
+        let mut top = corner.y;
+        for (drawer, name, height, key, what) in TABS {
+            let area = Rect::from_min_size(Pos2::new(corner.x, top), Vec2::new(TAB, height));
+            top += height + 6.0;
+            let open = self.drawer == Some(drawer);
+            let r = ui.interact(area, egui::Id::unique(name), Sense::click());
+            r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, name));
+            let bright = open || r.hovered() || r.has_focus();
+            let (fill, ink) = if bright { (theme::YELLOW, theme::INK) } else { (theme::RAISED, theme::YELLOW) };
+            let p = ui.painter();
+            p.rect_filled(area, 0.0, fill);
+            let text = theme::heavy(p, name, 14.0, ink);
+            let place = Rect::from_center_size(area.center(), Vec2::new(text.size().y, text.size().x));
+            p.add(egui::epaint::TextShape::new(place.left_bottom(), text, ink).with_angle(-std::f32::consts::FRAC_PI_2));
+            let keys = ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, key));
+            // At the press, not the release: the tab moves away, and while pictures load, the
+            // window may be too slow to see a click.
+            let (press, release) = ui.input(|i| (i.pointer.primary_pressed(), i.pointer.any_released()));
+            let chosen = (r.is_pointer_button_down_on() && press) || (r.clicked() && (press || !release)) || keys;
+            r.on_hover_text(if open { "Close it" } else { what });
+            if chosen {
+                self.drawer = (!open).then_some(drawer);
+            }
+        }
+    }
+
+    /// All styles with their examples. It stays open, to try one after the other.
+    fn styles_panel(&mut self, ui: &mut egui::Ui) {
+        const GAP: f32 = 8.0;
+        const NAME: f32 = 26.0;
+        let open = !self.writing();
+        let favourites = &self.settings.favourite_styles;
+        let library = &self.library;
+        let picker = self.styles.get_or_insert_with(|| Picker::new(if favourites.is_empty() { Shelf::All } else { Shelf::Favourites }));
+        let (mut picked, mut starred, mut more) = (None, None, false);
+        let edit = egui::TextEdit::singleline(&mut picker.search).hint_text("Search all styles").desired_width(f32::INFINITY).margin(Margin::symmetric(10, 8)).background_color(theme::RAISED);
+        ui.add(edit);
+        let searching = !picker.search.trim().is_empty();
+        let matching = picker.matching(library, favourites);
+        ui.horizontal(|ui| {
+            let button = dropdown(ui, if searching { "Found" } else { library.name(picker.shelf) }, theme::TEXT);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(theme::muted(matching.len().to_string())));
+            egui::Popup::menu(&button).align(egui::RectAlign::BOTTOM_START).gap(6.0).show(|ui| {
+                ui.set_width(260.0);
+                egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    if library.moodboards == 0 && choice_row(ui, "Add Krea moodboards…", "", false).clicked() {
+                        more = true;
+                        ui.close();
+                    }
+                    for shelf in library.shelves() {
+                        if choice_row(ui, library.name(shelf), "", !searching && picker.shelf == shelf).clicked() {
+                            (picker.shelf, picker.search) = (shelf, String::new());
+                            ui.close();
+                        }
+                    }
+                });
+            });
+        });
+        ui.add_space(4.0);
+        if matching.is_empty() {
+            let text = if searching { "No style like that" } else { "None yet. The star on a style keeps it here." };
+            ui.label(theme::muted(text));
+        }
+        ui.spacing_mut().item_spacing = Vec2::splat(GAP);
+        let width = ui.available_width() - 14.0;
+        let columns = ((width + GAP) / (116.0 + GAP)).floor().max(1.0);
+        let side = ((width + GAP) / columns - GAP).floor();
+        let columns = columns as usize;
+        // Another shelf or search starts at the top.
+        let scroll = egui::ScrollArea::vertical().id_salt((library.name(picker.shelf), &picker.search)).auto_shrink(false);
+        scroll.show_rows(ui, side + NAME, matching.len().div_ceil(columns), |ui, rows| {
+            let seen = &matching[rows.start * columns..(rows.end * columns).min(matching.len())];
+            picker.tidy(seen);
+            for row in seen.chunks(columns) {
+                ui.horizontal(|ui| {
+                    for &style in row {
+                        let on = self.settings.style.as_ref() == Some(&style.id);
+                        let starry = favourites.contains(&style.id);
+                        let (rect, r) = ui.allocate_exact_size(Vec2::new(side, side + NAME), if open { Sense::click() } else { Sense::hover() });
+                        r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, open, on, &style.name));
+                        let picture = Rect::from_min_size(rect.min, Vec2::splat(side));
+                        match picker.picture(ui.ctx(), style) {
+                            Some(t) => egui::Image::from_texture(t).paint_at(ui, picture),
+                            None => drop(ui.painter().rect_filled(picture, 0.0, theme::RAISED)),
+                        }
+                        let over = ui.rect_contains_pointer(rect);
+                        if on || (over && open) || r.has_focus() {
+                            ui.painter().rect_stroke(picture, 0.0, Stroke::new(3.0, theme::YELLOW), StrokeKind::Inside);
+                        }
+                        let ink = if on { theme::YELLOW } else { theme::TEXT };
+                        let mut name = egui::text::LayoutJob::simple_singleline(style.name.clone(), FontId::proportional(13.0), ink);
+                        name.wrap = egui::text::TextWrapping::truncate_at_width(side);
+                        let name = ui.painter().layout_job(name);
+                        ui.painter().galley(picture.left_bottom() + Vec2::new(0.0, 5.0), name, ink);
+                        if r.on_hover_text(&style.name).clicked() {
+                            // A second click takes it off again.
+                            picked = Some((!on).then(|| style.id.clone()));
+                        }
+                        if starry || over {
+                            let corner = Rect::from_min_size(picture.right_top() - Vec2::new(28.0, 0.0), Vec2::splat(28.0));
+                            ui.painter().rect_filled(corner, 0.0, theme::PANEL);
+                            if ui.scope_builder(UiBuilder::new().max_rect(corner), |ui| star(ui, starry)).inner.clicked() {
+                                starred = Some(style.id.clone());
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        if let Some(id) = starred {
+            if !self.settings.favourite_styles.remove(&id) {
+                self.settings.favourite_styles.insert(id);
+            }
+            self.save_settings();
+        }
+        if let Some(style) = picked {
+            self.set_style(style);
+        }
+        if more {
+            (self.show_settings, self.page) = (true, Page::Styles);
+        }
+    }
+
+    fn load_image(&mut self, ui: &mut egui::Ui) {
+        let hint = if self.can_edit() {
+            "Images to change or combine, or one to write a prompt from. You can also drop them on the window."
+        } else {
+            "Writes the prompt from an image, with or without your words. You can also drop one on the window."
+        };
+        let adds = self.edits();
+        let room = !adds || self.references.len() < MOST_REFERENCES;
+        if action(ui, &icons::LOAD, if adds { "Add image" } else { "Load image" }, room).on_hover_text(hint).clicked() {
+            let kinds = ["png", "jpg", "jpeg"];
+            let dialog = rfd::FileDialog::new().set_title("Reference image").add_filter("Image", &kinds);
+            let files = if self.can_edit() { dialog.pick_files() } else { dialog.pick_file().map(|f| vec![f]) };
+            self.add_references(&ui.ctx().clone(), files.unwrap_or_default());
+        }
+    }
+
+    fn enhance_row(&mut self, ui: &mut egui::Ui) {
+        let writing = self.writing();
+        let idle = matches!(self.stage, Stage::Idle);
+        let mut on = self.settings.enhance;
+        if self.edits() {
+            ui.horizontal(|ui| {
+                ui.set_min_height(30.0);
+                ui.label(theme::muted("Editing: your words go to the model as you write them"));
+            });
+            return;
+        }
+        ui.horizontal(|ui| {
+            let names = if ui.available_width() > 400.0 { ("Enhance prompt", "Prompt boost") } else { ("Enhance", "Boost") };
+            let hint = "Turns a few words into a full description before the image is made.";
+            if switch(ui, &mut on, !writing, "Enhance prompt", names.0).on_hover_text(hint).changed() {
+                self.settings.enhance = on;
+                self.save_settings();
+            }
+            ui.add_space(8.0);
+            if self.family() == Family::Krea2 {
+                ui.add_enabled_ui(!writing, |ui| self.boost_switch(ui, names.1));
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if writing {
+                    ui.label(theme::muted("Writing…"));
+                    return;
+                }
+                let ready = idle && self.has_words();
+                // The word only where there is room for it.
+                let wide = ui.available_width() > 160.0;
+                let write = |ui: &mut egui::Ui| {
+                    if wide {
+                        return action(ui, &icons::WRITE, "Write now", ready).on_hover_text("Writes only the prompt, so you can change it first");
+                    }
+                    ui.add_enabled_ui(ready, |ui| icon_button(ui, "Write now: only the prompt, so you can change it first", &icons::WRITE)).inner
+                };
+                if on && write(ui).clicked() {
+                    self.enhance(false);
+                }
+                if self.idea.is_some() && ui.add_enabled_ui(!writing, |ui| icon_button(ui, "Back to your own words", &icons::UNDO)).inner.clicked() {
+                    self.undo_enhance();
+                }
+            });
+        });
+        if !on && !self.boosts() {
+            return;
+        }
+        ui.horizontal(|ui| {
+            // The names of the instructions are longer than those of the lengths.
+            let named = ui.available_width() > if on && self.task().is_some() { 520.0 } else { 400.0 };
+            let strength = if !self.boosts() { 0.0 } else if named { 192.0 } else { 146.0 };
+            let rest = Vec2::new(ui.available_width() - strength, 30.0);
+            ui.allocate_ui_with_layout(rest, Layout::left_to_right(Align::Center), |ui| {
+                ui.set_min_size(rest);
+                if on {
+                    self.writer_menu(ui, writing);
+                }
+            });
+            if self.boosts() {
+                if named {
+                    ui.label(theme::muted("Boost"));
+                }
+                ui.add_enabled_ui(!writing, |ui| self.boost_strength(ui));
+            }
+        });
+    }
+
+    fn writer_menu(&mut self, ui: &mut egui::Ui, writing: bool) {
+        ui.horizontal(|ui| {
+            let Some(current) = self.writer().cloned() else {
+                ui.label(theme::muted("Needs a text encoder, see Settings").color(theme::WARN));
+                return;
+            };
+            // The name needs the room more.
+            if ui.available_width() > 420.0 {
+                ui.label(theme::muted("Written by"));
+            }
+            let all: Vec<PathBuf> = self.writers().cloned().collect();
+            let how = self.instructions().map_or(self.settings.length.name(), |(name, _)| name).to_string();
+            // Room for both names when they are long.
+            let room = ui.available_width();
+            let named = if self.task().is_some() { (room * 0.42).max(92.0) } else { 92.0 };
+            let room = Vec2::new(room - named, 30.0);
+            // How it is packed is in the list. Here it would push out which one it is.
+            let name = models::name(&current);
+            let name = ["_int8_convrot", "_int8", "_fp8_scaled", "_bf16"].iter().find_map(|end| name.strip_suffix(end)).unwrap_or(&name);
+            let button = ui.allocate_ui(room, |ui| ui.add_enabled_ui(!writing, |ui| dropdown(ui, name, theme::TEXT)).inner).inner;
+            let button = button.on_hover_text("The model that writes. It leaves the graphics card before the image starts.");
+            if let Some(f) = self.pick(&button, &all, Some(&current)) {
+                self.settings.writer = Some(f);
+                self.save_settings();
+            }
+            self.instructions_menu(ui, writing, &how);
+        });
+    }
+
+    /// The chosen ones with their text, if they are not the usual ones.
+    fn instructions(&self) -> Option<(&str, &str)> {
+        let name = self.settings.instructions.as_deref()?;
+        Some((name, self.tasks.text(name)?))
+    }
+
+    fn task(&self) -> Option<&str> {
+        self.instructions().map(|(_, text)| text)
+    }
+
+    /// How the prompt is written: a length of the usual instructions, or other ones.
+    fn instructions_menu(&mut self, ui: &mut egui::Ui, writing: bool, how: &str) {
+        let button = ui.add_enabled_ui(!writing, |ui| dropdown(ui, how, theme::TEXT)).inner.on_hover_text("How the prompt is written");
+        let usual = self.instructions().is_none();
+        let now = self.settings.length;
+        let others: Vec<(String, &str)> = BUILT_IN.iter().map(|b| (b.0.to_string(), b.1)).chain(self.tasks.own.iter().map(|o| (o.name.clone(), ""))).collect();
+        egui::Popup::menu(&button).align(egui::RectAlign::BOTTOM_START).gap(6.0).show(|ui| {
+            ui.set_width(340.0);
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for l in Length::ALL {
+                let (least, most) = l.words();
+                if choice_row(ui, l.name(), &format!("{least} to {most} words"), usual && l == now).clicked() {
+                    (self.settings.length, self.settings.instructions) = (l, None);
+                    self.save_settings();
+                    ui.close();
+                }
+            }
+            ui.separator();
+            for (name, note) in &others {
+                if choice_row(ui, name, note, !usual && self.settings.instructions.as_ref() == Some(name)).clicked() {
+                    self.settings.instructions = Some(name.clone());
+                    self.save_settings();
+                    ui.close();
+                }
+            }
+            ui.separator();
+            if choice_row(ui, "Write your own…", "", false).clicked() {
+                (self.show_settings, self.page) = (true, Page::Task);
+                ui.close();
+            }
+        });
+    }
+
+    fn size_menu(&mut self, button: &egui::Response) {
+        if std::mem::take(&mut self.show_sizes) {
+            egui::Popup::open_id(&button.ctx, egui::Popup::default_response_id(button));
+        }
+        egui::Popup::menu(button)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .align(egui::RectAlign::BOTTOM_START)
+            .gap(8.0)
+            .show(|ui| {
+                ui.set_width(380.0);
+                let shape = sizes::shape_of(self.size).filter(|_| self.custom.is_none());
+                ui.label(theme::muted("Shape"));
+                for (row, shapes) in sizes::SHAPES.chunks(3).enumerate() {
+                    ui.columns(3, |cols| {
+                        for (i, (ui, &s)) in cols.iter_mut().zip(shapes).enumerate() {
+                            let i = row * 3 + i;
+                            if shape_chip(ui, s, shape == Some(i)).clicked() && shape != Some(i) {
+                                // As large as before.
+                                let far = |s: &Size| (s.megapixels() / self.size.megapixels()).ln().abs();
+                                let sizes = sizes::of_shape(s).map(|s| sizes::within(s, self.longest()));
+                                self.size = *sizes.iter().min_by(|a, b| far(a).total_cmp(&far(b))).expect("five");
+                                self.custom = None;
+                            }
+                        }
+                    });
+                }
+                if let (None, true, Some(r)) = (shape, self.edits(), self.references.first()) {
+                    ui.add_space(6.0);
+                    // The shape of the picture that is edited.
+                    for pixels in [1.0, 1.5, 2.0, 3.0, 4.0].map(|m| (m * EDITED as f32) as u32) {
+                        let (w, h) = sizes::with_shape(r.size.w, r.size.h, pixels);
+                        let s = sizes::custom(w, h);
+                        if size_row(ui, s, s == self.size).clicked() {
+                            self.size = s;
+                            self.custom = None;
+                            ui.close();
+                        }
+                    }
+                }
+                if let Some(i) = shape {
+                    ui.add_space(6.0);
+                    ui.label(theme::muted("Size, small is fastest"));
+                    let longest = self.longest();
+                    for s in sizes::of_shape(sizes::SHAPES[i]).into_iter().filter(|s| s.w.max(s.h) <= longest) {
+                        if size_row(ui, s, s == self.size).clicked() {
+                            self.size = s;
+                            ui.close();
+                        }
+                    }
+                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.label("Custom");
+                    let (mut w, mut h) = self.custom.unwrap_or((self.size.w, self.size.h));
+                    // Menus draw their buttons without a background; these two are fields.
+                    ui.visuals_mut().widgets.inactive.weak_bg_fill = theme::RAISED;
+                    ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0, Color32::from_rgb(0x6a, 0x6a, 0x68));
+                    let field = |v| egui::DragValue::new(v).range(sizes::MIN_SIDE..=self.longest()).speed(4.0);
+                    let a = ui.add_sized([72.0, 30.0], field(&mut w)).on_hover_text("Width");
+                    ui.label("×");
+                    let b = ui.add_sized([72.0, 30.0], field(&mut h)).on_hover_text("Height");
+                    if a.changed() || b.changed() {
+                        self.custom = Some((w, h));
+                    }
+                    if let Some((w, h)) = self.custom {
+                        self.size = sizes::within(sizes::custom(w, h), self.longest());
+                        if self.size != (Size { w, h }) {
+                            ui.label(theme::muted(format!("Makes {} × {}", self.size.w, self.size.h)));
+                        }
+                    }
+                });
+            });
+    }
+
+    /// Every picture, newest first. A click shows it large.
+    fn gallery(&mut self, ui: &mut egui::Ui) {
+        const GAP: f32 = 8.0;
+        let working = !matches!(self.stage, Stage::Idle);
+        let count = self.gallery.pictures.len();
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("GALLERY").font(theme::black(20.0)));
+            ui.label(theme::muted(match count {
+                0 => "No images yet".into(),
+                1 => "1 image".into(),
+                n => format!("{n} images"),
+            }));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if action(ui, &icons::FOLDER, "Open folder", true).on_hover_text("Where every image you made is saved").clicked() {
+                    self.notice = open_folder(&store::pictures()).err();
+                }
+            });
+        });
+        ui.add_space(8.0);
+        ui.spacing_mut().item_spacing = Vec2::splat(GAP);
+        // Room for the scroll bar and for the line around a picture.
+        let width = ui.available_width() - 16.0;
+        let columns = ((width + GAP) / (190.0 + GAP)).floor().max(1.0);
+        let side = ((width + GAP) / columns - GAP).floor();
+        let columns = columns as usize;
+        let (mut away, mut reuse, mut about) = (None, None, None);
+        egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, side, count.div_ceil(columns), |ui, rows| {
+            for row in rows {
+                ui.horizontal(|ui| {
+                    ui.add_space(3.0);
+                    for i in row * columns..((row + 1) * columns).min(count) {
+                        self.gallery.want_small(i);
+                        let p = &self.gallery.pictures[i];
+                        let (rect, r) = ui.allocate_exact_size(Vec2::splat(side), if working { Sense::hover() } else { Sense::click() });
+                        match p.small.as_ref().or(p.full.as_ref()) {
+                            Some(t) => egui::Image::from_texture(t).paint_at(ui, rect),
+                            None => {
+                                ui.painter().rect_filled(rect, 0.0, theme::PANEL);
+                                if p.broken {
+                                    ui.painter().text(rect.center(), Align2::CENTER_CENTER, "Can't be read", FontId::proportional(13.5), theme::MUTED);
+                                }
+                            }
+                        }
+                        if r.hovered() || r.has_focus() {
+                            ui.painter().rect_stroke(rect, 0.0, Stroke::new(3.0, theme::YELLOW), StrokeKind::Inside);
+                        }
+                        // On top of the picture, only while the pointer is there.
+                        if !working && ui.rect_contains_pointer(rect) {
+                            let words = !p.prompt.is_empty();
+                            let wide = if words { 98.0 } else { 66.0 };
+                            let corner = Rect::from_min_max(rect.max - Vec2::new(wide + 6.0, 40.0), rect.max - Vec2::splat(6.0));
+                            ui.painter().rect_filled(corner, 0.0, theme::CANVAS);
+                            let mut ui = ui.new_child(UiBuilder::new().max_rect(corner.shrink(2.0)).layout(Layout::left_to_right(Align::Center)));
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            if icon_button(&mut ui, INFO, &icons::INFO).clicked() {
+                                about = Some(i);
+                            }
+                            if words {
+                                copy_button(&mut ui, "Copy the prompt", &p.prompt);
+                            }
+                            if icon_button(&mut ui, DELETE, &icons::TRASH).clicked() {
+                                away = Some(i);
+                            }
+                        }
+                        let broken = p.broken;
+                        let r = if p.prompt.is_empty() { r } else { r.on_hover_text(&p.prompt) };
+                        r.context_menu(|ui| {
+                            ui.set_width(140.0);
+                            if use_prompt(ui, &p.prompt) {
+                                reuse = Some(i);
+                            }
+                            if ui.button("Delete").on_hover_text(DELETE).clicked() {
+                                away = Some(i);
+                            }
+                        });
+                        if r.clicked() && !broken {
+                            self.gallery.show(i);
+                            self.gallery.open = false;
+                        }
+                    }
+                });
+            }
+        });
+        if let Some(i) = away {
+            self.notice = self.gallery.throw_away(i).err();
+        } else if let Some(i) = reuse {
+            self.reuse_prompt(i);
+        } else if let Some(i) = about {
+            self.tell_about(i);
+        }
+    }
+
+    fn picture(&mut self, ui: &mut egui::Ui) {
+        // The line below it.
+        const LINE: f32 = 52.0;
+        let mut area = ui.max_rect();
+        area.max.y -= LINE;
+        match (&self.stage, self.gallery.shown) {
+            _ if self.gallery.open => self.gallery(ui),
+            (Stage::Idle | Stage::Writing, None) => self.first_time(ui),
+            (Stage::Working(_) | Stage::Loading(..) | Stage::Upscaling(_), _) => {
+                let larger = matches!(self.stage, Stage::Upscaling(_) | Stage::Loading("the upscaler", _));
+                let old = self.gallery.shown.filter(|_| larger).and_then(|i| self.gallery.pictures[i].full.as_ref());
+                let texture = self.preview.as_ref().or(old);
+                let size = self.making().0;
+                let shape = texture.map_or(Vec2::new(size.w as f32, size.h as f32), |t| t.resolution_vec2());
+                let rect = fit(shape, area);
+                let p = ui.painter();
+                match texture {
+                    Some(t) => egui::Image::from_texture(t).paint_at(ui, rect),
+                    None => {
+                        p.rect_filled(rect, 0.0, Color32::from_black_alpha(150));
+                        theme::brackets(p, rect.shrink(1.0), theme::MUTED);
+                    }
+                }
+                self.paint_count(p, rect);
+                let below = match (&self.stage, self.pace) {
+                    (Stage::Loading(..), _) => "Only when a model is used for the first time".into(),
+                    (Stage::Working(Progress::Step(_)), Some((_, left))) if left >= 1.0 => format!("About {left:.0} seconds left"),
+                    _ => String::new(),
+                };
+                p.text(rect.left_bottom() + Vec2::new(0.0, 28.0), Align2::LEFT_CENTER, below, FontId::proportional(14.5), theme::TEXT);
+            }
+            (Stage::Idle | Stage::Writing, Some(i)) => {
+                self.gallery.want_full(i);
+                let (mut save, mut copy, mut again, mut reuse, mut refer, mut part, mut join, mut about, mut away, mut larger) = (false, false, false, false, false, false, false, false, false, None);
+                let how = self.upscale_by(self.times()).filter(|_| matches!(self.stage, Stage::Idle));
+                let picture = &self.gallery.pictures[i];
+                let Some(texture) = &picture.full else {
+                    ui.centered_and_justified(|ui| if picture.broken { ui.label("This image can't be read.") } else { ui.spinner() });
+                    return;
+                };
+                let rect = fit(texture.resolution_vec2(), area);
+                egui::Image::from_texture(texture).paint_at(ui, rect);
+                let whole = ui.interact(rect, ui.scope_id().with("picture"), Sense::click());
+                let mut view = whole.double_clicked();
+                whole.context_menu(|ui| {
+                    ui.set_width(200.0);
+                    save |= ui.button("Save as…").clicked();
+                    copy |= ui.button("Copy").clicked();
+                    again |= ui.button("Try again").on_hover_text("The same prompt, a new image").clicked();
+                    reuse |= use_prompt(ui, &picture.prompt);
+                    refer |= picture.file.is_some() && ui.button("Use as reference").on_hover_text(if self.can_edit() { "Changes this image as your next prompt says" } else { "Writes your next prompt from this image" }).clicked();
+                    if self.can_edit() && picture.file.is_some() {
+                        part |= ui.button("Change a part…").on_hover_text("Paint over what should change. The rest stays as it is.").clicked();
+                    }
+                    if self.edits() && self.references.len() < MOST_REFERENCES && picture.file.is_some() {
+                        let name = name_of(self.references.len() + 1);
+                        join |= ui.button(format!("Add as image {}", self.references.len() + 1)).on_hover_text(format!("Goes with the images that are edited, as {name}")).clicked();
+                    }
+                    if let Some(how) = how.filter(|_| picture.file.is_some()) {
+                        if ui.button(format!("Upscale {}×", how.times)).on_hover_text("With the choices under Upscale in the sidebar").clicked() {
+                            larger = Some(how);
+                        }
+                    }
+                    away |= ui.button("Delete").on_hover_text(DELETE).clicked();
+                });
+                // A narrow picture has a wider line.
+                let width = rect.width().max(400.0).min(area.width());
+                // Not `clamp`: that ends the app when rounding puts the two edges the wrong way around.
+                let left = (rect.center().x - width / 2.0).min(area.right() - width).max(area.left());
+                let row = Rect::from_min_size(Pos2::new(left, rect.bottom() + 10.0), Vec2::new(width, 36.0));
+                ui.scope_builder(UiBuilder::new().max_rect(row).layout(Layout::left_to_right(Align::Center)), |ui| {
+                    let size = picture.size.map_or(String::new(), |s| format!("{} × {}", s.w, s.h));
+                    if let Some(seed) = picture.seed {
+                        let sign = seed_label(ui, seed);
+                        let mut about = format!("{size}. The same seed always has the same sign.\nClick to copy the seed.");
+                        if let Some(f) = &picture.file {
+                            about += &format!("\nSaved as {}", f.display());
+                        }
+                        if sign.on_hover_text(about).clicked() {
+                            ui.ctx().copy_text(seed.to_string());
+                        }
+                    } else {
+                        ui.label(size);
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let mut others = |ui: &mut egui::Ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            away |= icon_button(ui, DELETE, &icons::TRASH).clicked();
+                            if !picture.prompt.is_empty() {
+                                copy_button(ui, "Copy the prompt", &picture.prompt);
+                            }
+                            about |= picture.file.is_some() && icon_button(ui, INFO, &icons::INFO).clicked();
+                        };
+                        // Two of them with words need this much, beside the seed.
+                        if width < 500.0 {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            save |= icon_button(ui, "Save as", &icons::SAVE).clicked();
+                            view |= icon_button(ui, "Preview", &icons::PREVIEW).clicked();
+                            return others(ui);
+                        }
+                        ui.spacing_mut().item_spacing.x = 20.0;
+                        save |= action(ui, &icons::SAVE, "Save as", true).clicked();
+                        view |= action(ui, &icons::PREVIEW, "Preview", true).on_hover_text("Large, with zoom. Double-clicking the image does the same.").clicked();
+                        others(ui);
+                    });
+                });
+                #[cfg(debug_assertions)]
+                {
+                    view |= std::env::var("APP_DEMO").is_ok_and(|m| m == "view");
+                }
+                if let (true, Some(size), Stage::Idle) = (view, picture.size, &self.stage) {
+                    self.viewer = Some(Viewer::new(ui.ctx(), size, texture.clone(), picture.file.clone(), picture.before.clone()));
+                    return;
+                }
+                if let (Some(how), Some(file)) = (larger, picture.file.clone()) {
+                    self.notice = None;
+                    self.stage = Stage::Upscaling(0.0);
+                    self.worker.start_job(Job::Upscale { picture: file, how });
+                    return;
+                }
+                if away {
+                    self.notice = self.gallery.throw_away(i).err();
+                    return;
+                }
+                if save || copy {
+                    self.notice = self.take_out(ui.ctx(), i, copy).err();
+                }
+                if let (true, Some(file)) = (refer || part, self.gallery.pictures[i].file.clone()) {
+                    self.prompt.clear();
+                    self.idea = None;
+                    self.refer_to(&ui.ctx().clone(), file);
+                    if part {
+                        self.settings.only_describe = false;
+                        self.paint(&ui.ctx().clone());
+                    }
+                    return;
+                }
+                if let (true, Some(file)) = (join, self.gallery.pictures[i].file.clone()) {
+                    self.add_references(&ui.ctx().clone(), vec![file]);
+                    return;
+                }
+                if about {
+                    self.tell_about(i);
+                    return;
+                }
+                if reuse {
+                    self.reuse_prompt(i);
+                }
+                if again {
+                    self.reuse_prompt(i);
+                    let picture = &self.gallery.pictures[i];
+                    // Not when a VAE doubled it: the model cannot make that size.
+                    if let Some(size) = picture.size.filter(|s| sizes::custom(s.w, s.h) == *s) {
+                        self.size = size;
+                        self.custom = None;
+                    }
+                    self.keep_seed = false;
+                    self.generate();
+                }
+            }
+        }
+    }
+
+    fn tell_about(&mut self, i: usize) {
+        let p = &self.gallery.pictures[i];
+        self.info = p.file.as_ref().map(|f| Info::new(f, p.size));
+    }
+
+    /// Puts a picture's prompt in the box, as it was and not to be enhanced once more.
+    fn reuse_prompt(&mut self, i: usize) {
+        self.prompt = self.gallery.pictures[i].prompt.clone();
+        self.idea = None;
+        self.enhanced = Some(self.prompt.clone());
+        self.settings.hide_prompt = false;
+        self.gallery.open = false;
+    }
+
+    /// Copies a picture to the clipboard, or to a file of the user's choice.
+    fn take_out(&self, ctx: &egui::Context, i: usize, clipboard: bool) -> Result<(), String> {
+        let from = self.gallery.pictures[i].file.as_ref().ok_or("This image has no file, because saving it failed.")?;
+        if clipboard {
+            let img = image::open(from).map_err(|e| format!("The image could not be read: {e}"))?.to_rgb8();
+            ctx.copy_image(egui::ColorImage::from_rgb([img.width() as usize, img.height() as usize], img.as_raw()));
+            return Ok(());
+        }
+        let name = from.file_name().unwrap_or_default().to_string_lossy();
+        let Some(to) = rfd::FileDialog::new().set_file_name(name).add_filter("Image", &["png"]).save_file() else { return Ok(()) };
+        std::fs::copy(from, to).map(drop).map_err(|e| format!("The image could not be saved there: {e}"))
+    }
+
+    fn first_time(&mut self, ui: &mut egui::Ui) {
+        let area = ui.max_rect();
+        theme::brackets(ui.painter(), area.with_max_y(area.bottom() - 52.0), theme::LINE);
+        let middle = area.center().y - 26.0;
+        ui.scope_builder(UiBuilder::new().max_rect(Rect::from_x_y_ranges(area.shrink(20.0).x_range(), middle - 90.0..=area.bottom())), |ui| {
+            ui.vertical_centered(|ui| {
+                ui.label(RichText::new("What would you like to see?").font(theme::michroma(17.0)));
+                ui.add_space(2.0);
+                ui.label(theme::muted("Describe it below, or start from one of these."));
+                ui.add_space(14.0);
+                for (name, prompt) in IDEAS {
+                    if ui.add(egui::Button::new(name).min_size(Vec2::new(280.0, 38.0))).clicked() {
+                        self.prompt = prompt.into();
+                        self.settings.hide_prompt = false;
+                    }
+                }
+            });
+        });
+    }
+}
+
+/// For a list in the settings: what a small window has left beside the rest of the page.
+pub fn list_height(ui: &egui::Ui) -> f32 {
+    ui.ctx().content_rect().height() - 260.0
+}
+
+/// A yellow pixel icon to click, without a frame. It turns white under the pointer, where its
+/// name also appears.
+pub fn icon_button(ui: &mut egui::Ui, hint: &str, icon: &Icon) -> egui::Response {
+    let (rect, button) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
+    button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), hint));
+    theme::icon(ui.painter(), icon, rect.center(), theme::ICON, if pointed(&button) { theme::TEXT } else { theme::YELLOW });
+    button.on_hover_text(hint)
+}
+
+/// Shows a tick for a moment, because nothing else tells that it worked.
+pub fn copy_button(ui: &mut egui::Ui, hint: &str, text: &str) {
+    const SHOWN: f64 = 1.2;
+    let (id, now) = (egui::Id::unique(("copied", text)), ui.input(|i| i.time));
+    let left = ui.data(|d| d.get_temp::<f64>(id)).map_or(0.0, |then| then + SHOWN - now);
+    let icon = if left > 0.0 { &icons::CHECK } else { &icons::COPY };
+    if left > 0.0 {
+        ui.ctx().request_repaint_after_secs(left as f32);
+    }
+    if icon_button(ui, hint, icon).clicked() {
+        ui.ctx().copy_text(text.into());
+        ui.data_mut(|d| d.insert_temp(id, now));
+    }
+}
+
+/// Puts the keyboard into the prompt with all of it chosen, so that what comes next takes its place.
+fn select_all(ctx: &egui::Context, prompt: &str) {
+    let id = egui::Id::unique(PROMPT);
+    let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+    let at = |n| egui::text::CCursor::new(n);
+    state.cursor.set_char_range(Some(egui::text::CCursorRange::two(at(0), at(prompt.chars().count()))));
+    state.store(ctx, id);
+    ctx.memory_mut(|m| m.request_focus(id));
+}
+
+/// How the prompt calls a picture that is edited.
+fn name_of(number: usize) -> String {
+    format!("<image_{number}>")
+}
+
+/// The middle of a picture.
+fn square(ui: &egui::Ui, texture: &egui::TextureHandle, area: Rect) {
+    let shape = texture.resolution_vec2();
+    let part = Vec2::splat(shape.min_elem()) / shape / 2.0;
+    let middle = Rect::from_min_max((Vec2::splat(0.5) - part).to_pos2(), (Vec2::splat(0.5) + part).to_pos2());
+    egui::Image::from_texture(texture).uv(middle).paint_at(ui, area);
+}
+
+/// Under the pointer, or with the keyboard on it.
+fn pointed(r: &egui::Response) -> bool {
+    r.enabled() && (r.hovered() || r.has_focus())
+}
+
+/// Words that can be clicked: white, and yellow when pointed at.
+fn lit(r: &egui::Response) -> Color32 {
+    if pointed(r) { theme::YELLOW } else { theme::TEXT }
+}
+
+/// An icon with a word, without a frame.
+pub fn action(ui: &mut egui::Ui, icon: &Icon, name: &str, ready: bool) -> egui::Response {
+    ui.add_enabled_ui(ready, |ui| {
+        let text = ui.painter().layout_no_wrap(name.into(), FontId::proportional(14.5), theme::TEXT);
+        let (rect, r) = ui.allocate_exact_size(Vec2::new(32.0 + text.size().x, 30.0), Sense::click());
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ready, name));
+        let ink = lit(&r);
+        theme::icon(ui.painter(), icon, rect.left_center() + Vec2::new(12.0, 0.0), theme::ICON, theme::YELLOW);
+        ui.painter().galley_with_override_text_color(rect.left_center() + Vec2::new(32.0, -text.size().y / 2.0), text, ink);
+        r
+    })
+    .inner
+}
+
+/// The sign and the number of a seed.
+fn seed_label(ui: &mut egui::Ui, seed: u64) -> egui::Response {
+    let text = ui.painter().layout_no_wrap(format!("Seed {seed}"), FontId::proportional(14.5), theme::TEXT);
+    let (rect, r) = ui.allocate_exact_size(Vec2::new(42.0 + text.size().x, 30.0), Sense::click());
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Seed {seed}")));
+    let ink = lit(&r);
+    theme::paint_seed(ui.painter(), seed, rect.left_center() + Vec2::new(14.0, 0.0), 28.0, theme::YELLOW);
+    ui.painter().galley_with_override_text_color(rect.left_center() + Vec2::new(42.0, -text.size().y / 2.0), text, ink);
+    r
+}
+
+/// A slider has a new value, and is not on its way to another one.
+fn settled(slider: &egui::Response) -> bool {
+    slider.drag_stopped() || (slider.changed() && !slider.dragged())
+}
+
+/// A choice with its name in front.
+pub fn line(ui: &mut egui::Ui, name: &str, inside: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(NAMES, 30.0), Sense::hover());
+        ui.painter().text(rect.left_center(), Align2::LEFT_CENTER, name, FontId::proportional(14.5), theme::MUTED);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(8.0, 2.0);
+            inside(ui);
+        });
+    });
+}
+
+/// Two or more words next to each other, of which one is on. Returns another one after a click.
+fn choices<T: Copy + PartialEq>(ui: &mut egui::Ui, now: T, all: &[(T, &str, &str)]) -> Option<T> {
+    let mut picked = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        for (value, name, hint) in all {
+            let button = egui::Button::new(*name).selected(*value == now).min_size(Vec2::new(84.0, 28.0));
+            if ui.add(button).on_hover_text(*hint).clicked() && *value != now {
+                picked = Some(*value);
+            }
+        }
+    });
+    picked
+}
+
+/// The star in front of a file: yellow for a favourite.
+fn star(ui: &mut egui::Ui, on: bool) -> egui::Response {
+    let (area, r) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
+    let ink = if on { theme::YELLOW } else if r.hovered() { theme::TEXT } else { theme::HOVER };
+    theme::icon(ui.painter(), &icons::STAR, area.center(), theme::ICON, ink);
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, "Favourite"));
+    r.on_hover_text(if on { "Take it off the top" } else { "Keep it on top" })
+}
+
+/// 32 bits are plenty, and ComfyUI's seed box takes them too.
+pub fn new_seed() -> u32 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(1, |d| (d.as_nanos() / 100) as u32)
+}
+
+/// The largest rectangle of this shape inside `area`, centred.
+fn fit(shape: Vec2, area: Rect) -> Rect {
+    let scale = (area.width() / shape.x).min(area.height() / shape.y);
+    Rect::from_center_size(area.center(), shape * scale)
+}
+
+/// In the menu of a picture: puts its prompt in the box.
+fn use_prompt(ui: &mut egui::Ui, prompt: &str) -> bool {
+    !prompt.is_empty() && ui.button("Use prompt").on_hover_text("Puts it in the prompt box, so you can change it or try another model").clicked()
+}
+
+/// Words that open a list, with an arrow at the end. A name that is too long loses its
+/// middle, because the version is often at the end.
+pub fn dropdown(ui: &mut egui::Ui, text: &str, ink: Color32) -> egui::Response {
+    dropdown_with(ui, text, ink, &icons::MENU)
+}
+
+fn dropdown_with(ui: &mut egui::Ui, text: &str, ink: Color32, arrow: &Icon) -> egui::Response {
+    const ARROW: f32 = 30.0;
+    let room = ui.available_width() - ARROW;
+    let lay = |ui: &egui::Ui, t: String| ui.painter().layout_no_wrap(t, FontId::proportional(14.5), ink);
+    let mut line = lay(ui, text.into());
+    let letters: Vec<char> = text.chars().collect();
+    let mut kept = letters.len();
+    while line.size().x > room && kept > 4 {
+        kept -= 1;
+        let (start, end) = (kept.div_ceil(2), letters.len() - kept / 2);
+        line = lay(ui, letters[..start].iter().chain(&['…']).chain(&letters[end..]).collect());
+    }
+    let (rect, r) = ui.allocate_exact_size(Vec2::new(line.size().x + ARROW, 30.0), Sense::click());
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), text));
+    let on = pointed(&r);
+    let p = ui.painter();
+    theme::icon(p, arrow, Pos2::new(rect.right() - 13.0, rect.center().y), theme::ICON, if on { theme::TEXT } else { theme::YELLOW });
+    p.galley_with_override_text_color(rect.left_center() - Vec2::new(0.0, line.size().y / 2.0), line, if on { theme::YELLOW } else { ink });
+    r
+}
+
+fn open_folder(folder: &std::path::Path) -> Result<(), String> {
+    let program = if cfg!(windows) {
+        "explorer"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    std::fs::create_dir_all(folder)
+        .and_then(|()| std::process::Command::new(program).arg(folder).spawn())
+        .map(drop)
+        .map_err(|e| format!("The folder could not be opened: {e}. It is {}", folder.display()))
+}
+
+/// A slider whose rail can be seen on the dark window, yellow up to its handle.
+pub fn rail(ui: &mut egui::Ui, slider: egui::Slider) -> egui::Response {
+    ui.scope(|ui| {
+        let v = ui.visuals_mut();
+        for state in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active] {
+            state.bg_fill = theme::RAIL;
+        }
+        ui.add(slider.trailing_fill(true))
+    })
+    .inner
+}
+
+pub fn switch(ui: &mut egui::Ui, on: &mut bool, enabled: bool, name: &str, shown: &str) -> egui::Response {
+    const TRACK: Vec2 = Vec2::new(32.0, 16.0);
+    let text = ui.painter().layout_no_wrap(shown.into(), FontId::proportional(14.5), Color32::PLACEHOLDER);
+    let size = Vec2::new(TRACK.x + 12.0 + text.size().x, 30.0);
+    let (rect, mut r) = ui.allocate_exact_size(size, if enabled { Sense::click() } else { Sense::hover() });
+    if r.clicked() {
+        *on = !*on;
+        r.mark_changed();
+    }
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, *on, name));
+    let move_ = ui.ctx().animate_bool(r.id, *on);
+    let track = Rect::from_center_size(rect.left_center() + Vec2::new(TRACK.x / 2.0, 0.0), TRACK);
+    // Yellow only while on: with a yellow edge, off looked like on.
+    let edge = if r.has_focus() || r.hovered() { theme::TEXT } else if enabled && *on { theme::YELLOW } else { theme::MUTED };
+    let (fill, knob) = if *on { (theme::YELLOW, theme::INK) } else { (Color32::TRANSPARENT, edge) };
+    let paint = ui.painter();
+    paint.rect(track, 0.0, fill, Stroke::new(1.5, edge), StrokeKind::Inside);
+    let x = egui::lerp(track.left() + 9.0..=track.right() - 9.0, move_);
+    paint.rect_filled(Rect::from_center_size(Pos2::new(x, track.center().y), Vec2::new(12.0, 10.0)), 0.0, knob);
+    paint.galley(Pos2::new(track.right() + 12.0, rect.center().y - text.size().y / 2.0), text, if enabled && *on { theme::TEXT } else { theme::MUTED });
+    r
+}
+
+/// Which of the two wins: a slide between a picture and a letter, with the choice in words below.
+fn picture_or_words(ui: &mut egui::Ui, picture: &mut bool) -> egui::Response {
+    let (rect, mut r) = ui.allocate_exact_size(Vec2::new(ui.available_width().min(200.0), 46.0), Sense::click_and_drag());
+    let before = *picture;
+    let line = rect.top() + 14.0;
+    if let Some(at) = r.interact_pointer_pos() {
+        *picture = at.x < rect.center().x;
+    } else if r.clicked() {
+        // From the keyboard.
+        *picture = !*picture;
+    }
+    if *picture != before {
+        r.mark_changed();
+    }
+    let (name, hint) = if *picture {
+        ("Image first", "Makes a similar image, with the changes your words ask for")
+    } else {
+        ("Prompt first", "Makes what your words say, in the style of the image")
+    };
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), *picture, name));
+    let ink = |on: bool| if on { theme::YELLOW } else { theme::MUTED };
+    let p = ui.painter();
+    theme::icon(p, &icons::IMAGE, Pos2::new(rect.left() + 12.0, line), theme::ICON, ink(*picture));
+    theme::icon(p, &icons::WORDS, Pos2::new(rect.right() - 12.0, line), theme::ICON, ink(!*picture));
+    let track = Rect::from_min_max(Pos2::new(rect.left() + 34.0, line - 8.0), Pos2::new(rect.right() - 34.0, line + 8.0));
+    let edge = if r.has_focus() || r.hovered() { theme::TEXT } else { theme::MUTED };
+    p.rect(track, 0.0, Color32::TRANSPARENT, Stroke::new(1.5, edge), StrokeKind::Inside);
+    let x = egui::lerp(track.left() + 13.0..=track.right() - 13.0, ui.ctx().animate_bool(r.id, !*picture));
+    p.rect_filled(Rect::from_center_size(Pos2::new(x, line), Vec2::new(20.0, 10.0)), 0.0, theme::YELLOW);
+    p.text(Pos2::new(rect.center().x, rect.bottom()), Align2::CENTER_BOTTOM, name, FontId::proportional(13.5), theme::MUTED);
+    r.on_hover_text(hint)
+}
+
+/// A shape to click, drawn as it is.
+fn shape_chip(ui: &mut egui::Ui, (name, a, b): (&str, u32, u32), on: bool) -> egui::Response {
+    let (rect, r) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 78.0), Sense::click());
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, format!("{name} {a}:{b}")));
+    let paint = ui.painter();
+    let (fill, ink, soft) = if on { (theme::YELLOW, theme::INK, theme::INK) } else { (theme::RAISED, theme::TEXT, theme::MUTED) };
+    let fill = if r.hovered() && !on { theme::HOVER } else { fill };
+    let edge = if r.has_focus() { Stroke::new(2.0, theme::TEXT) } else { Stroke::NONE };
+    paint.rect(rect, 0.0, fill, edge, StrokeKind::Inside);
+    let icon = fit(Vec2::new(a as f32, b as f32), Rect::from_center_size(rect.center_top() + Vec2::new(0.0, 25.0), Vec2::splat(28.0)));
+    paint.rect_stroke(icon, 0.0, Stroke::new(2.0, soft), StrokeKind::Inside);
+    paint.text(rect.center_top() + Vec2::new(0.0, 52.0), Align2::CENTER_CENTER, name, FontId::proportional(13.5), ink);
+    paint.text(rect.center_top() + Vec2::new(0.0, 67.0), Align2::CENTER_CENTER, format!("{a}:{b}"), FontId::proportional(13.0), soft);
+    r
+}
+
+fn size_row(ui: &mut egui::Ui, s: Size, on: bool) -> egui::Response {
+    choice_row(ui, &format!("{} × {}", s.w, s.h), &format!("{:.1} MP", s.megapixels()), on)
+}
+
+/// A line in a list, with something muted at its end.
+pub fn choice_row(ui: &mut egui::Ui, name: &str, end: &str, on: bool) -> egui::Response {
+    let (rect, r) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), Sense::click());
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, name));
+    let paint = ui.painter();
+    if on || r.hovered() || r.has_focus() {
+        paint.rect_filled(rect, 0.0, if on { theme::YELLOW } else { theme::HOVER });
+    }
+    let (ink, soft) = if on { (theme::INK, theme::INK) } else { (theme::TEXT, theme::MUTED) };
+    let end = paint.text(rect.right_center() - Vec2::new(12.0, 0.0), Align2::RIGHT_CENTER, end, FontId::proportional(13.5), soft);
+    let mut line = egui::text::LayoutJob::simple_singleline(name.into(), FontId::proportional(14.5), ink);
+    line.wrap = egui::text::TextWrapping::truncate_at_width(end.left() - rect.left() - 20.0);
+    let line = paint.layout_job(line);
+    paint.galley(rect.left_center() + Vec2::new(12.0, -line.size().y / 2.0), line, ink);
+    r
+}
+
+impl eframe::App for App {
+    fn on_exit(&mut self) {
+        self.save_settings();
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        #[cfg(debug_assertions)]
+        picture_of_itself(ui.ctx());
+        self.listen(ui.ctx());
+        self.follow_files();
+        self.follow_picture();
+        self.fit_model();
+        let dropped: Vec<PathBuf> = ui.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
+        if !dropped.is_empty() && !self.writing() {
+            self.add_references(&ui.ctx().clone(), dropped);
+        }
+        // Ctrl+Enter still works behind it.
+        let idle = matches!(self.stage, Stage::Idle);
+        self.viewer = self.viewer.take().filter(|_| idle).and_then(|mut v| v.show(ui.ctx()).then_some(v));
+        self.tend_painter(&ui.ctx().clone());
+        self.info = self.info.take().filter(|i| i.show(ui.ctx()));
+        self.settings_window(ui.ctx());
+        let ctx = ui.ctx().clone();
+        self.settings.window = frame::size(&ctx).or(self.settings.window);
+        let window = ctx.content_rect();
+        self.background(ui.painter(), window);
+        self.tend_downloads(ui.ctx());
+        frame::show(ui, TOP, self.show_settings || self.viewer.is_some() || self.painter.is_some() || self.info.is_some());
+        // How much of each is there: both slide out over their edge of the window. The
+        // gallery takes their place for as long as it is open.
+        let part = |name: &str, shown| egui::emath::easing::cubic_in_out(ctx.animate_bool_with_time(egui::Id::unique(name), shown && !self.gallery.open, 0.22));
+        let (side, prompt) = (part("side slides", !self.settings.hide_sidebar), part("prompt slides", !self.settings.hide_prompt));
+        let pulled = part("drawer slide", self.drawer.is_some());
+        // The one that slides away is still the last one.
+        self.last_drawer = self.drawer.unwrap_or(self.last_drawer);
+        let part_of = |name: &'static str, area: Rect| UiBuilder::new().id_salt(name).max_rect(area);
+        ui.scope_builder(part_of("top", Rect::from_min_max(window.min + Vec2::new(EDGE, 17.0), Pos2::new(window.right() - if frame::OWN { frame::WIDE } else { EDGE - 3.0 }, window.top() + 47.0))), |ui| self.top_bar(ui));
+
+        // Where the choices and the prompt end, and the picture begins.
+        let wide = (window.width() * 0.46).clamp(430.0, 680.0);
+        // A drawer pushes everything else to the left, or covers the picture in a small window.
+        let mut drawer = (window.width() * 0.31).clamp(320.0, 620.0);
+        if window.width() - wide - drawer < 300.0 {
+            drawer = window.width() - wide - TAB;
+        }
+        let end = window.right() - drawer * pulled;
+        let split = window.left() + egui::lerp(end - window.left()..=wide, side);
+        let go = window.left() + egui::lerp(end - window.left() - EDGE + 12.0..=wide, side);
+        let go = Rect::from_min_size(Pos2::new(go - GO.x, window.bottom() - BELOW_GO - GO.y), GO);
+        let block = Rect::from_min_size(Pos2::new(window.left(), window.bottom() - PROMPT_HEIGHT * prompt), Vec2::new(split - window.left(), PROMPT_HEIGHT));
+        if side > 0.0 {
+            let seen = Rect::from_min_max(Pos2::new(window.left(), window.top() + TOP), Pos2::new(window.left() + wide * side, block.top()));
+            let whole = seen.with_max_x(window.left() + wide - 16.0).with_min_x(window.left() + EDGE).translate(Vec2::new(-wide * (1.0 - side), 0.0));
+            let whole = whole.with_min_y(whole.top() + 24.0).with_max_y(whole.bottom() - 12.0);
+            ui.scope_builder(part_of("side", whole), |ui| {
+                ui.shrink_clip_rect(seen);
+                self.side(ui, wide - EDGE - GO.x - 20.0);
+            });
+        }
+        if prompt > 0.0 {
+            ui.painter().rect_filled(block, 0.0, Color32::from_black_alpha(184));
+            let inside = Rect::from_min_max(block.min + Vec2::new(EDGE, 22.0), Pos2::new(go.left() - 24.0, block.bottom() - 18.0));
+            ui.scope_builder(part_of("prompt", inside), |ui| self.prompt_bar(ui));
+        }
+
+        // With the choices the picture stands beside them, without them above the prompt.
+        let right = end - EDGE - 34.0;
+        let beside = Rect::from_min_max(Pos2::new(window.left() + wide + 36.0, window.top() + TOP + 12.0), Pos2::new(right, window.bottom() - 20.0));
+        let above = Rect::from_min_max(
+            Pos2::new(window.left() + EDGE, beside.top()),
+            Pos2::new(egui::lerp(go.left() - 60.0..=right, prompt), egui::lerp(beside.bottom()..=go.top() - 8.0, prompt)),
+        );
+        let mut area = Rect::from_min_max(above.min.lerp(beside.min, side), above.max.lerp(beside.max, side));
+        if let Some(n) = &self.notice {
+            let text = ui.painter().layout(n.clone(), FontId::proportional(16.0), theme::YELLOW, area.width() - 14.0);
+            area.max.y -= text.size().y + 12.0;
+            let place = area.left_bottom() + Vec2::new(14.0, 12.0);
+            ui.painter().rect_filled(Rect::from_min_size(area.left_bottom() + Vec2::new(0.0, 12.0), Vec2::new(4.0, text.size().y)), 0.0, theme::YELLOW);
+            ui.painter().galley(place, text, theme::YELLOW);
+        }
+        // In a small window a drawer leaves no room for it.
+        if area.width() > 160.0 {
+            ui.scope_builder(part_of("picture", area), |ui| self.picture(ui));
+            if !self.gallery.open {
+                self.latest(ui, Pos2::new(egui::lerp(go.right()..=end - 44.0, side.max(prompt)), area.center().y - 26.0));
+            }
+        }
+        self.go_button(ui, go);
+        if pulled > 0.0 {
+            let panel = Rect::from_min_size(Pos2::new(end, window.top() + TOP), Vec2::new(drawer, window.height() - TOP));
+            ui.painter().rect_filled(panel, 0.0, theme::PANEL);
+            let inside = Rect::from_min_max(panel.min + Vec2::splat(16.0), panel.max - Vec2::new(8.0, 12.0));
+            let name = if self.last_drawer == Drawer::Styles { "styles" } else { "character" };
+            ui.scope_builder(part_of(name, inside), |ui| {
+                ui.shrink_clip_rect(panel);
+                match self.last_drawer {
+                    Drawer::Styles => self.styles_panel(ui),
+                    Drawer::Character => self.character_panel(ui),
+                }
+            });
+        }
+        if pulled == 0.0 || self.last_drawer != Drawer::Styles {
+            self.styles = None; // the models need the graphics card
+        }
+        if !self.gallery.open {
+            self.tabs(ui, Pos2::new(end - TAB, window.top() + TOP + 12.0));
+        }
+    }
+}
+
+impl App {
+    /// The picture itself, very dark and blurred, behind everything.
+    fn background(&self, p: &egui::Painter, window: Rect) {
+        p.rect_filled(window, 0.0, theme::CANVAS);
+        if let Some(back) = &self.gallery.back {
+            // As much of it as has the window's shape.
+            let shape = back.resolution_vec2();
+            let part = window.size() / shape;
+            let part = part / part.max_elem() / 2.0;
+            let uv = Rect::from_center_size(Pos2::new(0.5, 0.5), Vec2::new(part.x, part.y) * 2.0);
+            p.image(back.id(), window, uv, Color32::WHITE);
+        }
+    }
+
+    /// Squares for the latest pictures, to go through them.
+    fn latest(&mut self, ui: &mut egui::Ui, middle: Pos2) {
+        const MANY: usize = 6;
+        const STEP: f32 = 22.0;
+        let Some(shown) = self.gallery.shown.filter(|_| matches!(self.stage, Stage::Idle)) else { return };
+        let count = self.gallery.pictures.len();
+        if count < 2 {
+            return;
+        }
+        let many = MANY.min(count);
+        let first = shown.saturating_sub(many - 1);
+        for n in 0..many {
+            let i = first + n;
+            let at = middle + Vec2::new(0.0, (n as f32 - (many - 1) as f32 / 2.0) * STEP);
+            let r = ui.interact(Rect::from_center_size(at, Vec2::splat(STEP)), egui::Id::unique(("latest", n)), Sense::click());
+            r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, i == shown, format!("Image {}", i + 1)));
+            let (side, ink) = match i == shown {
+                true => (10.0, theme::YELLOW),
+                false if r.hovered() || r.has_focus() => (10.0, theme::TEXT),
+                false => (6.0, Color32::from_gray(0x80)),
+            };
+            ui.painter().rect_filled(Rect::from_center_size(at, Vec2::splat(side)), 0.0, ink);
+            if r.on_hover_text(if i == 0 { "Newest image" } else { "An earlier image" }).clicked() {
+                self.gallery.show(i);
+            }
+        }
+    }
+}
+
+/// `APP_PICTURE=file.png`: saves a picture of the window and closes.
+#[cfg(debug_assertions)]
+fn picture_of_itself(ctx: &egui::Context) {
+    use std::sync::{Once, OnceLock};
+    use std::time::{Duration, Instant};
+    static START: OnceLock<Instant> = OnceLock::new();
+    static ASKED: Once = Once::new();
+    let Ok(file) = std::env::var("APP_PICTURE") else { return };
+    ctx.request_repaint_after(Duration::from_millis(100));
+    if START.get_or_init(Instant::now).elapsed().as_secs_f32() > 1.5 {
+        ASKED.call_once(|| {
+            let ctx2 = ctx.clone();
+            ctx.request_screenshot(move |s| {
+                let px = s.pixels().iter().flat_map(|p| [p.r(), p.g(), p.b()]).collect();
+                image::RgbImage::from_raw(s.width() as u32, s.height() as u32, px).expect("size matches").save(file).expect("saved");
+                ctx2.send_viewport_cmd(egui::ViewportCommand::Close);
+                ctx2.request_repaint();
+            });
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pasting_takes_the_place_of_the_prompt() {
+        let ctx = egui::Context::default();
+        let mut prompt = String::from("Ein Käfer\non a leaf");
+        let mut time = 0.0;
+        let mut show = |prompt: &mut String, events: Vec<egui::Event>| {
+            time += 0.1;
+            let input = egui::RawInput { time: Some(time), focused: true, events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| drop(ui.add(egui::TextEdit::multiline(prompt).id(egui::Id::unique(PROMPT)))));
+            out.textures_delta.clear();
+        };
+        show(&mut prompt, vec![]);
+        select_all(&ctx, &prompt);
+        show(&mut prompt, vec![egui::Event::Paste("a cat\non a roof".into())]);
+        assert_eq!(prompt, "a cat\non a roof");
+        let undo = egui::Event::Key { key: egui::Key::Z, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND };
+        show(&mut prompt, vec![undo]);
+        assert_eq!(prompt, "Ein Käfer\non a leaf");
+    }
+}

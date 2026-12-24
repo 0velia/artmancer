@@ -1,0 +1,14 @@
+[package]
+name = "download"
+description = "Fetches large files from Hugging Face: can stop, go on and check them"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+sha2 = "0.10"
+fs4 = "1"
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+# ring needs no more than a C compiler to build, on Windows too
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

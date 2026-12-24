@@ -1,0 +1,77 @@
+# Artmancer
+
+Type a prompt, press Generate, get an image. Artmancer runs open image models on your own computer: no account, no cloud, no Python, no nodes to connect. After the models are downloaded it works offline, and nothing you type or make leaves your PC.
+
+![Artmancer's main screen, with five friends telling stories around a campfire](docs/pictures/main.png)
+
+*Made from the prompt at the lower left with a MOSS-Image model, in 8 steps, then upscaled to twice the size*
+
+## What it does
+
+- **Images from words** with Krea 2, FLUX.2 Klein, Z-Image, Qwen Image 2.1 and MOSS-Image, up to 4 megapixels, also with your own LoRAs
+- **Edits images**: say what should change, combine several images, or paint over the part to change (FLUX.2 Klein and Qwen Image 2.1)
+- **Upscales** to 2 or more times the size, with SeedVR2
+- **Writes better prompts** from a few words or from a picture, with a language model that also runs on your PC
+- **Over 1,100 styles** to pick from by their pictures, and a Character tab that describes a person for you, or rolls the dice
+- **Keeps everything**: each image is in the gallery with its prompt, seed, model and LoRAs
+
+It uses the model files you already have, such as the ones for ComfyUI. Point it to your folders; it finds out by itself what each file is, and never moves or changes them.
+
+![A lone figure in a neon city at night, with a huge glowing face on a billboard and flying vehicles between the towers](docs/pictures/city.jpg)
+
+*A neon city at night. Krea 2 Turbo with the LoRA `vibrant_slider_v1_krea2`, in 8 steps, then upscaled*
+
+![A barbarian chieftain on a woolly mammoth breaks through the wooden wall of a snowy fort, and the soldiers run away](docs/pictures/mammoth.jpg)
+
+*A war party on a mammoth, from a prompt of almost 500 words. Qwen Image 2.1 Turbo with the LoRA `analogcore_qwen21`, in about 17 seconds on an RTX 4070 Super with the model already loaded, and 15 more to upscale it*
+
+| ![A rusty car, half under water at night, with lights on the horizon](docs/pictures/car.jpg) | ![A wounded knight in armour leans against an old tree in a field of flowers and looks up at the stars](docs/pictures/knight.jpg) |
+|---|---|
+| *A lonely abandoned sedan, late at night. A MOSS-Image model* | *A dying knight, admiring the stars. A Qwen Image 2.1 model* |
+
+<p align="center"><img src="docs/pictures/water.jpg" width="480" alt="A woman in a flowing sea-green gown floats under water, with sunlight dancing on her arms and on the silk"></p>
+
+<p align="center"><em>Sunlight under water. The Krea 2 model <code>kroma-v0.3.1-turbo</code> with the LoRA <code>vibrant_slider_v1_krea2</code>, in 8 steps, then upscaled</em></p>
+
+![The same street in a city of the future, at night on the left and on a sunny morning on the right](docs/pictures/edit.jpg)
+
+*Edited with a sentence. Left: made with a Qwen Image 2.1 model. Right: "Change the night into a bright, sunny morning after the rain", and to keep everything else*
+
+## What you need
+
+- Windows 10 or 11, 64-bit
+- An NVIDIA graphics card, RTX 30 series or newer, with a recent driver. Tested on an RTX 4070 Super with 12 GB and 64 GB of main memory. Reports from other cards are very welcome
+- 6 to 19 GB of free space for each model
+
+## Install
+
+1. Get the zip from the [Releases page](../../releases) and unzip all of it into one folder.
+2. Start `Artmancer.exe`. Windows may warn about an unknown publisher: choose **More info**, then **Run anyway**.
+3. No models yet? Open Settings at the top right, then **Downloads**, and take one. If you have some, pick their folders in Settings, **Folders**.
+4. Type what you want to see and press **Generate**.
+
+## Models
+
+Artmancer comes without any models. Settings, Downloads gets them from their pages on Hugging Face and checks that they arrived whole.
+
+| Model | Good for | Download | Licence |
+|---|---|---|---|
+| Krea 2 Turbo | Most things | 18.6 GB | Krea 2 Community License, commercial use below $1 million a year |
+| FLUX.2 Klein 4B | Weaker graphics cards, simple edits | 10.0 GB | Apache 2.0 |
+| FLUX.2 Klein 9B | Quick images, simple edits | Get it from its page | Not for commercial use |
+| Z-Image Turbo | Quick, natural photos | 12.2 GB | Apache 2.0 |
+| Qwen Image 2.1 Turbo | Editing, posters, writing in images | 17.3 GB | Not for commercial use |
+| MOSS-Image | Photos that look like snapshots | 15.5 GB | Apache 2.0 |
+| SeedVR2 7B | Upscaling | 8.8 GB | Apache 2.0 |
+
+Models that share files download them only once. Each model's licence and rules apply to you and to what you make with it. Krea 2 is licensed under the Krea 2 Community License Agreement. For more information, visit https://krea.ai/krea-2-licensing. What it must not be used for is in [Krea's use policy](https://krea.ai/krea-2-use-policy).
+
+## If something goes wrong
+
+The app keeps a log, `user\logs\log.txt` beside it. Please add it to your report, together with your graphics card. It holds the names of your model folders and files, so read it before you post it.
+
+## Thanks
+
+Artmancer stands on the work of many people, from the makers of the models to the ComfyUI community. All of them are in Settings, About, and their licences are in the `licences` folder.
+
+Artmancer is written in Rust. [How it is built](docs/for-developers.md) says more. Its own code is under the [Apache License 2.0](LICENSE); the parts taken from others keep their licences.

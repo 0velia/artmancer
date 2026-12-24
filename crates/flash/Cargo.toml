@@ -1,0 +1,18 @@
+[package]
+name = "flash"
+description = "Kernels for NVIDIA cards: flash attention, compressed layers, convolutions"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "BSD-3-Clause AND Apache-2.0"
+
+[features]
+default = []
+cuda = ["candle-core/cuda", "dep:cudaforge"]
+
+[dependencies]
+candle-core = "0.11"
+half = "2"
+
+[build-dependencies]
+cudaforge = { version = "0.1.8", optional = true }
