@@ -2,7 +2,7 @@
 #
 #   powershell -ExecutionPolicy Bypass -File tools\pack.ps1 -Cuda "C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.8"
 #
-# Run it after the build. NVIDIA's libraries go along, so that nobody needs the CUDA
+# Run it after tools\build.ps1. NVIDIA's libraries go along, so that nobody needs the CUDA
 # toolkit: its licence lists these four as files that may be passed on with a program.
 param([Parameter(Mandatory)][string]$Cuda, [switch]$NoZip)
 $ErrorActionPreference = "Stop"
@@ -10,6 +10,13 @@ Set-Location (Split-Path $PSScriptRoot)
 
 $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
 $to = "out\Artmancer"
+# On GitHub's machines the name is not a person's.
+if (-not $env:CI) {
+    $program = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes("$PWD\target\release\artmancer.exe"))
+    if ($program.IndexOf($env:USERPROFILE, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+        throw "The program has $env:USERPROFILE in it. Build it with tools\build.ps1."
+    }
+}
 if (Test-Path $to) { throw "$to is already there. Move it away first." }
 New-Item -ItemType Directory "$to\models", "$to\licences" | Out-Null
 
