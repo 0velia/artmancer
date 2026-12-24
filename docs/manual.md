@@ -195,6 +195,7 @@ Put a person into another place, or dress someone in the clothes from another im
 - **Say what comes from which image.** `The dress from <image_2>` works better than "use both images".
 - **Every image should have a job.** Leave out those you don't mention.
 - **Fewer is easier.** With two or three images the details survive best.
+- **More than two with Krea 2?** Go in steps: combine two, right-click the result, choose **Use as reference**, and add the next one with the plus.
 - **Give people a real spot.** "Sitting" needs a seat that is in the image: `sitting on the chair at the left table`. Otherwise they sit on air. If someone comes out too large for the room, add `seen from head to toe`.
 
 ## Changing only a part
