@@ -86,3 +86,7 @@ The app keeps a log, `user\logs\log.txt` beside it. Please add it to your report
 Artmancer stands on the work of many people, from the makers of the models to the ComfyUI community. All of them are in Settings, About, and their licences are in the `licences` folder.
 
 Artmancer is written in Rust. [How it is built](docs/for-developers.md) says more. Its own code is under the [Apache License 2.0](LICENSE); the parts taken from others keep their licences.
+
+## Also by the same maker
+
+[**voxatelier**](https://github.com/0velia/voxatelier) narrates books in your own voice, and makes sound effects and music to go with them. It's also written in Rust, without Python, runs on Windows and Mac, and works offline once you have its models.
