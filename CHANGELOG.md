@@ -9,6 +9,7 @@ Every version that is sent out for testing gets its own number. It is in the win
 - Remix, or image to image, with every model: your image is the start, and the Denoise slider sets how much of it may change. Painting over a part works with it too, so MOSS-Image, Z-Image and Krea 2 without an editing LoRA can now change only a part
 - The style slider is there for every model, and each remembers its own value
 - A slider for how long a RefMod is looked at: all the way for the most likeness, less for more freedom
+- The Advanced line shows which model is in use, with its file below. A RefMod says when that model can't use it
 - The Styles panel keeps its category and search after an image is made
 - Weights from ComfyUI prompts, such as (detailed text:1.4), no longer end up as words in the image. The same goes for LoRA names in angle brackets
 - The LoRA line is always there, and says what to do when there are none for the chosen model. Below Load image it says that you can also paint over a part

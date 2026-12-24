@@ -78,7 +78,12 @@ fn settings(file: &str) -> PathBuf {
 }
 
 /// Its number is in the main Cargo.toml, and CHANGELOG.md says what is new in it.
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// A program that is only for testing says which one it is, with `ARTMANCER_VERSION="0.27.0 test 4"`
+/// when it is built.
+pub const VERSION: &str = match option_env!("ARTMANCER_VERSION") {
+    Some(test) => test,
+    None => env!("CARGO_PKG_VERSION"),
+};
 
 /// The version with the commit, which GitHub sets while it builds.
 pub fn version() -> String {

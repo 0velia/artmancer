@@ -95,6 +95,12 @@ impl Family {
         matches!(self, Family::Klein4 | Family::Klein9)
     }
 
+    pub fn name(self) -> &'static str {
+        let part = self.parts()[0];
+        let title = KINDS.iter().find(|k| k.0 == part).expect("all are there").1;
+        title.strip_suffix(" model").unwrap_or(title)
+    }
+
     /// Whether it can change pictures by itself. Krea 2 needs a LoRA, see `edits_with`.
     pub fn edits(self) -> bool {
         self == Family::Qwen21 || self.is_klein()

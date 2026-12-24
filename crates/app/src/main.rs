@@ -60,7 +60,7 @@ fn check() -> eframe::Result {
         let mut out = std::io::stdout();
         let _ = writeln!(out, "{line}").and_then(|()| out.flush());
     };
-    say(format!("{NAME} {}", env!("CARGO_PKG_VERSION")));
+    say(format!("{NAME} {}", store::VERSION));
     say(format!("folder: {}", store::home().display()));
     let settings = store::Settings::load();
     say(format!("models: {:?}", models::look(&store::models(), &settings.folders, &mut store::known_models(), |_| true)));

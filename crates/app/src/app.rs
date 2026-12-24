@@ -566,7 +566,7 @@ impl App {
             variety: self.variety(),
             seed: self.seed.into(),
             edit: if self.edits() { self.references.iter().map(|r| r.file.clone()).collect() } else { Vec::new() },
-            refmod: self.refmod().filter(|_| self.family().edits()).map(|r| refmods::Use { file: r.file.clone(), name: r.name.clone(), kind: r.kind, strength: self.settings.refmod_strength.unwrap_or(1.0) }),
+            refmod: self.refmod().map(|r| refmods::Use { file: r.file.clone(), name: r.name.clone(), kind: r.kind, strength: self.settings.refmod_strength.unwrap_or(1.0) }),
             over: self.references.first().filter(|_| self.remixes()).map(|r| (r.file.clone(), self.denoise())),
             painted: self.references.first().filter(|_| self.edits() || self.remixes()).and_then(|r| Some(r.painted.as_ref()?.0.clone())),
             upscale: self.upscale(),
@@ -1767,12 +1767,13 @@ impl App {
         line(ui, "Advanced", |ui| {
             let steps = format!("{} steps, {} seed", self.steps, if self.keep_seed { "fixed" } else { "random" });
             // Closed, it says which model is in use.
-            let words = match self.chosen(self.family().parts()[0]) {
-                Some(f) if !open => models::name(f),
-                _ => steps,
-            };
-            if dropdown_with(ui, &words, theme::TEXT, if open { &icons::MENU_OPEN } else { &icons::MENU }).clicked() {
+            let model = self.chosen(self.family().parts()[0]).filter(|_| !open).map(|f| models::name(f));
+            let words = if model.is_some() { self.family().name() } else { &steps };
+            if dropdown_with(ui, words, theme::TEXT, if open { &icons::MENU_OPEN } else { &icons::MENU }).clicked() {
                 open = !open;
+            }
+            if let Some(file) = model {
+                ui.add(egui::Label::new(theme::muted(file.as_str())).truncate()).on_hover_text(&file);
             }
         });
         ui.data_mut(|d| d.insert_temp(id, open));
@@ -2305,6 +2306,7 @@ impl App {
                         self.refmod_strength(ui);
                     }
                     if used == 0 && !self.family().edits() {
+                        ui.label(theme::muted("This model can't use it").color(theme::WARN));
                         match self.better_family() {
                             Some((family, name)) => {
                                 let hint = "This model can't take pictures along. You can go back under Advanced.";

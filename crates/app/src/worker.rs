@@ -598,6 +598,9 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
     }
     let mut album = None;
     let loaded = edited.len();
+    if let Some(r) = refmod.as_ref().filter(|_| !family.edits()) {
+        log(&format!("without the RefMod {}, which this model can't use", r.name));
+    }
     if let Some(r) = refmod.as_ref().filter(|_| family.edits()) {
         let all = Album::open(&r.file).map_err(candle_core::Error::msg)?;
         let room = family.most_pictures().saturating_sub(loaded);
