@@ -224,7 +224,8 @@ While you edit, your words go to the model exactly as you write them, without En
 
 | Denoise | What happens |
 |---|---|
-| Up to 0.5 | Small changes: texture, light, details |
+| Up to 0.35 | As little as possible changes: texture, light, small details |
+| 0.4 to 0.5 | The same image, with new details |
 | Above 0.5, to about 0.7 | A new look you notice at once. The composition stays. A good start is 0.6 |
 | 0.75 to 0.9 | Only rough shapes and colours stay |
 | 1 | Nothing stays, as without the image |
