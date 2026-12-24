@@ -62,6 +62,8 @@ It uses the model files you already have, such as the ones for ComfyUI. Point it
 3. No models yet? Open Settings at the top right, then **Downloads**, and take one. If you have some, pick their folders in Settings, **Folders**.
 4. Type what you want to see and press **Generate**.
 
+**[How to use Artmancer](docs/manual.md)** explains everything else with pictures: editing, painting over a part, styles, characters, LoRAs, upscaling, and what to do when something goes wrong.
+
 ## Models
 
 Artmancer comes without any models. Settings, Downloads gets them from their pages on Hugging Face and checks that they arrived whole.
@@ -80,7 +82,7 @@ Models that share files download them only once. Each model's licence and rules 
 
 ## If something goes wrong
 
-[Tell me about it](../../issues/new/choose). The app keeps a log, `user\logs\log.txt` beside it. Please add it to your report, together with your graphics card. It holds the names of your model folders and files, so read it before you post it.
+The [help page](docs/manual.md#if-something-goes-wrong) has answers to the usual problems. For anything else, [tell me about it](../../issues/new/choose). The app keeps a log, `user\logs\log.txt` beside it. Please add it to your report, together with your graphics card. It holds the names of your model folders and files, so read it before you post it.
 
 ## Helping
 
