@@ -224,10 +224,10 @@ While you edit, your words go to the model exactly as you write them, without En
 
 | Denoise | What happens |
 |---|---|
-| 0.2 to 0.4 | Small changes: texture, light, details |
-| 0.5 to 0.7 | The composition stays, the look changes. A good start is 0.6 |
-| 0.8 to 0.95 | Only a rough idea of the image is left |
-| 1 | Nothing is left of it: a new image |
+| Up to 0.5 | Small changes: texture, light, details |
+| Above 0.5, to about 0.7 | A new look you notice at once. The composition stays. A good start is 0.6 |
+| 0.75 to 0.9 | Only rough shapes and colours stay |
+| 1 | Nothing stays, as without the image |
 
 Every model reacts a little differently, so try two or three values with the same seed. The new image takes the shape of yours. A style, a LoRA and Upscale work here too.
 
