@@ -27,6 +27,8 @@ const CREDITS: [(&str, &[Credit]); 4] = [
         &[
             ("ComfyUI-Pixaroma", "pixaroma", "Styles, instructions for Enhance prompt, Prompt boost, image sizes", "MIT", "https://github.com/pixaroma/ComfyUI-Pixaroma"),
             ("ComfyUI-Krea2T-Enhancer", "capitan01R", "The method behind Prompt boost", "MIT", "https://github.com/capitan01R/ComfyUI-Krea2T-Enhancer"),
+            ("Krea 2 Identity Edit", "conradlocke", "How Krea 2 edits images. Its LoRAs are not part of the app", "See its page", "https://huggingface.co/conradlocke/krea2-identity-edit"),
+            ("comfyui-krea2edit", "lbouaraba", "The method behind editing with Krea 2", "Apache 2.0", "https://github.com/lbouaraba/comfyui-krea2edit"),
             ("ComfyUI-CharacterArchitect", "InspectaGadget", "The lists and rules of Character", "MIT", "https://github.com/InspectaGadget/ComfyUI-CharacterArchitect"),
             ("SeedVarianceEnhancer", "ChangeTheConstants", "Variety, for Z-Image", "MIT-0", "https://github.com/ChangeTheConstants/SeedVarianceEnhancer"),
             ("KreaSeedVarianceEnhancer", "HARUKI", "Variety for Krea 2", "MIT-0", "https://github.com/harukimix/KreaSeedVarianceEnhancer"),

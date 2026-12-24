@@ -108,8 +108,6 @@ const ZIMAGE_LONGEST: u32 = 2048;
 /// The field of the prompt.
 const PROMPT: &str = "prompt";
 
-/// Pictures that Qwen Image 2.1 takes at once.
-const MOST_REFERENCES: usize = 10;
 
 pub struct App {
     /// The picture that is being made, as far as it is.
@@ -421,9 +419,9 @@ impl App {
         }
     }
 
-    /// Only Krea 2 has it.
+    /// Only Krea 2 has it, for new pictures.
     fn boosts(&self) -> bool {
-        self.settings.boosts() && self.family() == Family::Krea2
+        self.settings.boosts() && self.family() == Family::Krea2 && !self.edits()
     }
 
     pub fn save_settings(&mut self) {
@@ -450,6 +448,11 @@ impl App {
                 _ if !self.edits() => format!("Your prompt names {}, but \"Edit this image\" is off.", name_of(n)),
                 count => format!("Your prompt names {}, but there {} {count} image{} in the sidebar.", name_of(n), if count == 1 { "is only" } else { "are only" }, if count == 1 { "" } else { "s" }),
             });
+            return;
+        }
+        let most = self.family().most_pictures();
+        if self.edits() && self.references.len() > most {
+            self.notice = Some(format!("This model can use {most} images at once, and there are {} in the sidebar.", self.references.len()));
             return;
         }
         self.follow_files();
@@ -515,7 +518,7 @@ impl App {
 
     /// The other models make different images by themselves.
     fn varies(&self) -> bool {
-        matches!(self.family(), Family::Krea2 | Family::ZImage)
+        self.family() == Family::ZImage || self.family() == Family::Krea2 && !self.edits()
     }
 
     fn variety(&self) -> f64 {
@@ -596,8 +599,8 @@ impl App {
                 if !self.edits() {
                     return;
                 }
-            } else if self.references.len() == MOST_REFERENCES {
-                self.notice = Some(format!("{MOST_REFERENCES} images are the most that can be used at once."));
+            } else if self.references.len() >= self.family().most_pictures() {
+                self.notice = Some(format!("{} images are the most that this model can use at once.", self.family().most_pictures()));
                 return;
             } else if !self.add_reference(ctx, file) {
                 return;
@@ -681,7 +684,8 @@ impl App {
     }
 
     fn can_edit(&self) -> bool {
-        self.family().edits()
+        let taught = |(file, strength): &(PathBuf, f64)| *strength > 0.0 && models::edits_with(file).is_some();
+        self.family().edits() || self.family() == Family::Krea2 && self.settings.loras.iter().any(taught)
     }
 
     /// Whether Enhance prompt has a say. It would turn "make the hair red" into the
@@ -2119,11 +2123,13 @@ impl App {
     fn load_image(&mut self, ui: &mut egui::Ui) {
         let hint = if self.can_edit() {
             "Images to change or combine, or one to write a prompt from. You can also drop them on the window."
+        } else if self.family() == Family::Krea2 {
+            "Writes the prompt from an image, with or without your words. To change the image itself, choose an editing LoRA for Krea 2, such as Identity Edit."
         } else {
             "Writes the prompt from an image, with or without your words. You can also drop one on the window."
         };
         let adds = self.edits();
-        let room = !adds || self.references.len() < MOST_REFERENCES;
+        let room = !adds || self.references.len() < self.family().most_pictures();
         if action(ui, &icons::LOAD, if adds { "Add image" } else { "Load image" }, room).on_hover_text(hint).clicked() {
             let kinds = ["png", "jpg", "jpeg"];
             let dialog = rfd::FileDialog::new().set_title("Reference image").add_filter("Image", &kinds);
@@ -2491,7 +2497,7 @@ impl App {
                     if self.can_edit() && picture.file.is_some() {
                         part |= ui.button("Change a part…").on_hover_text("Paint over what should change. The rest stays as it is.").clicked();
                     }
-                    if self.edits() && self.references.len() < MOST_REFERENCES && picture.file.is_some() {
+                    if self.edits() && self.references.len() < self.family().most_pictures() && picture.file.is_some() {
                         let name = name_of(self.references.len() + 1);
                         join |= ui.button(format!("Add as image {}", self.references.len() + 1)).on_hover_text(format!("Goes with the images that are edited, as {name}")).clicked();
                     }

@@ -2,6 +2,10 @@
 
 Every version that is sent out for testing gets its own number. It is in the window title, next to the app's name, in the log and in the zip's name.
 
+## 0.26.0 (not out yet)
+
+- Krea 2 edits images when you choose a LoRA made for that, such as Identity Edit by conradlocke: one image, two at once (the scene, then what goes into it), or only a painted part. The app knows such a LoRA by the word "edit" in its name
+
 ## 0.25.2 (not out yet)
 
 - When a model file has parts the app does not know, it says so after the first block, and not after the whole file was read

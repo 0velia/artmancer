@@ -95,9 +95,14 @@ impl Family {
         matches!(self, Family::Klein4 | Family::Klein9)
     }
 
-    /// Whether it can change pictures.
+    /// Whether it can change pictures by itself. Krea 2 needs a LoRA, see `edits_with`.
     pub fn edits(self) -> bool {
         self == Family::Qwen21 || self.is_klein()
+    }
+
+    /// How many pictures it can use at once.
+    pub fn most_pictures(self) -> usize {
+        if self == Family::Krea2 { 2 } else { 10 }
     }
 
     /// Steps, and how hard to steer, for these files: what is made to be quick needs few
@@ -128,6 +133,22 @@ impl Family {
             }
         }
     }
+}
+
+/// Whether this LoRA teaches Krea 2 to edit, by its name, and how many times the new picture
+/// has to look at the old one for it. The numbers are those of conradlocke, who made the
+/// Identity Edit and General Edit LoRAs.
+pub fn edits_with(lora: &Path) -> Option<usize> {
+    let name: String = name(lora).to_lowercase().chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    // Those by Ostris want their pictures in another way.
+    if !name.contains("edit") || name.contains("ostris") {
+        return None;
+    }
+    Some(match name.contains("v2") {
+        true if name.contains("general") => 4,
+        true if name.contains("identity") => 2,
+        _ => 1,
+    })
 }
 
 /// Whether this is Z-Image itself, by its name, and not its Turbo or a model made from that.
@@ -501,5 +522,15 @@ mod tests {
         assert_eq!(look(&none, &picked, &mut known, |_| true).unwrap().all(Part::ImageModel).len(), 1, "only what changed");
         assert!(look(&none, &picked, &mut known, |_| false).is_none());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn knows_loras_that_edit() {
+        let pull = |name: &str| edits_with(Path::new(name));
+        assert_eq!(pull("krea2_identity_edit_v1_2.safetensors"), Some(1));
+        assert_eq!(pull("krea2_identity_edit_v2_r128.safetensors"), Some(2));
+        assert_eq!(pull("krea2-general-edit-v2.safetensors"), Some(4));
+        assert_eq!(pull("krea2_style_reference.safetensors"), None);
+        assert_eq!(pull("krea2_ostris_edit.safetensors"), None);
     }
 }
