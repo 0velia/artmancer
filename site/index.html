@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Artmancer</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="Make and edit images on your own Windows PC. Unzip, start, type a prompt, get an image. No Python. No setup.">
+<link rel="canonical" href="https://artmancer.app/">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://artmancer.app/">
+<meta property="og:title" content="Artmancer">
+<meta property="og:description" content="Make and edit images on your own Windows PC. No Python. No setup.">
+<meta property="og:image" content="https://artmancer.app/img/preview.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#000000">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3CclipPath id='half'%3E%3Cpath d='M11 22h26v15H11z'/%3E%3C/clipPath%3E%3Cpath fill='%23ffc40c' d='M0 0h48v37L37 48H0z'/%3E%3Cpath d='M6 6h36v36H6z'/%3E%3Cpath fill='%23ffc40c' d='M11 11h26v26H11z'/%3E%3Cg clip-path='url(%23half)'%3E%3Cpath d='M-28 37h6.5l15 -15h-6.5zM-15 37h6.5l15 -15h-6.5zM-2 37h6.5l15 -15h-6.5zM11 37h6.5l15 -15h-6.5zM24 37h6.5l15 -15h-6.5zM37 37h6.5l15 -15h-6.5z'/%3E%3C/g%3E%3C/svg%3E">
+<link rel="stylesheet" href="fonts.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <a class="name" href="#top" aria-label="Artmancer, top of the page"><svg class="logo" viewBox="0 0 48 48" aria-hidden="true"><use href="#logo"/></svg><span>ART<b>MANCER</b></span></a>
+  <nav aria-label="Sections">
+    <a href="#gallery">Gallery</a><a href="#editing">Editing</a><a href="#app">The app</a><a href="#models">Models</a>
+    <a href="https://github.com/0velia/artmancer/blob/main/docs/manual.md">Help</a><a href="https://github.com/0velia/artmancer">GitHub</a>
+  </nav>
+  <a class="get" href="#download">Download</a>
+</header>
+
+<main id="top">
+<section class="hero" aria-label="Artmancer">
+  <img id="shown" src="img/mammoth.jpg" width="1800" height="1350" alt="A barbarian chieftain on a woolly mammoth breaks through the wooden wall of a snowy fort">
+  <canvas id="noise" width="640" height="480" aria-hidden="true"></canvas>
+  <div class="shade"></div>
+  <div class="say">
+    <h1>Type a prompt.<br>Get an image.</h1>
+    <p>Artmancer makes and edits images on your own Windows PC. Unzip it, start it, and you're in. No Python. No setup. No account.</p>
+  </div>
+  <div class="desk">
+    <div class="prompt"><p id="words" aria-live="polite">A war party on a mammoth</p><small id="how">Qwen Image 2.1 Turbo, 8 steps, then upscaled</small></div>
+    <button id="go" type="button"><i class="stripes" aria-hidden="true"></i><span>Generate</span></button>
+    <p class="fine">The images are real, made in Artmancer. This button replays them.</p>
+  </div>
+  <div class="step" aria-hidden="true"><b id="count">08</b><span>Step</span></div>
+</section>
+
+<section class="gone">
+  <h2>You will not find</h2>
+  <dl>
+    <div><dt>Python</dt><dd>Which Python? None Python.</dd></div>
+    <div><dt>.venv</dt><dd>Go on, look.</dd></div>
+    <div><dt>Nodes</dt><dd>0 nodes. 0 missing nodes.</dd></div>
+    <div><dt>git pull</dt><dd>It never updates itself. It worked yesterday, it works tomorrow.</dd></div>
+    <div><dt>The cloud</dt><dd>What you type and what you make stay on your PC.</dd></div>
+    <div><dt>Red text</dt><dd>Not included.</dd></div>
+  </dl>
+  <p>It's one program, written in Rust, down to the code that runs the models, with some CUDA code for speed. NVIDIA's libraries are in the zip. Everything lives in one folder, and deleting the folder removes it.</p>
+</section>
+
+<section id="gallery" class="gallery">
+  <div class="top"><h2>Made in Artmancer</h2><div class="turn"><button type="button" id="back" aria-label="Previous images">&#8249;</button><button type="button" id="next" aria-label="Next images">&#8250;</button></div></div>
+  <div class="row" id="row" tabindex="0" aria-label="Images, scroll sideways">
+    <figure><img loading="lazy" src="img/city.jpg" width="1800" height="1350" alt="A lone figure in a neon city at night, with a huge glowing face on a billboard"><figcaption>A neon city at night<small>Krea 2 Turbo with a LoRA</small></figcaption></figure>
+    <figure><img loading="lazy" src="img/water.jpg" width="1000" height="1500" alt="A woman in a flowing sea-green gown floats under water in dancing sunlight"><figcaption>Sunlight under water<small>A Krea 2 model with a LoRA</small></figcaption></figure>
+    <figure><img loading="lazy" src="img/knight.jpg" width="1800" height="1200" alt="A wounded knight in armour leans against an old tree and looks up at the stars"><figcaption>A dying knight, admiring the stars<small>A Qwen Image 2.1 model</small></figcaption></figure>
+    <figure><img loading="lazy" src="img/queen.jpg" width="1000" height="1500" alt="An undead queen in black armour with glowing green cracks leads an army of skeletons out of a foggy forest"><figcaption>The queen and her army<small>A MOSS-Image model</small></figcaption></figure>
+    <figure><img loading="lazy" src="img/car.jpg" width="1800" height="1200" alt="A rusty car, half under water at night, with lights on the horizon"><figcaption>A lonely sedan, late at night<small>A MOSS-Image model</small></figcaption></figure>
+    <figure><img loading="lazy" src="img/mammoth.jpg" width="1800" height="1350" alt="A war party on a woolly mammoth breaks into a snowy fort"><figcaption>A war party on a mammoth<small>Qwen Image 2.1 Turbo, from almost 500 words</small></figcaption></figure>
+  </div>
+</section>
+
+<section id="editing" class="editing">
+  <h2>Change it with a sentence</h2>
+  <p class="lead">Load your images, number them, and say what goes where. The words under these two images are the whole prompt.</p>
+  <div class="story">
+    <div class="from">
+      <figure><img loading="lazy" src="img/cafe.jpg" width="800" height="1200" alt="An empty cafe in the evening"><figcaption>Image 1</figcaption></figure>
+      <figure><img loading="lazy" src="img/petunia.jpg" width="800" height="1200" alt="A woman with short red curls in a green raincoat"><figcaption>Image 2</figcaption></figure>
+    </div>
+    <figure class="to"><img loading="lazy" src="img/coffee.jpg" width="1600" height="1067" alt="The same woman now sits in the same cafe and drinks coffee. The room has grown to the sides"><figcaption>&ldquo;The woman from &lt;image_2&gt; is sitting inside the cafe from &lt;image_1&gt;, she is enjoying her cup of coffee&rdquo;<small>Krea 2 with the LoRA Identity Edit by conradlocke. The model built the bar on the right by itself.</small></figcaption></figure>
+    <figure class="to"><img loading="lazy" src="img/dinosaur.jpg" width="1600" height="1067" alt="The same picture, now with a green dinosaur plushie on her table"><figcaption>&ldquo;The dinosaur plushie from &lt;image_2&gt; is placed on top of the woman's table&rdquo;<small>Qwen Image 2.1, one step later. Everything else stayed where it was.</small></figcaption></figure>
+    <div class="from one"><figure><img loading="lazy" src="img/toy.jpg" width="700" height="700" alt="A green cartoon dinosaur"><figcaption>Image 2</figcaption></figure></div>
+  </div>
+  <ul class="rules">
+    <li><b>Looks funky?</b> Roll again.</li>
+    <li><b>Not enough room?</b> Make the room.</li>
+    <li><b>Not enough details?</b> Upscale and roll again.</li>
+  </ul>
+  <div class="day">
+    <div class="pair" id="pair">
+      <img loading="lazy" src="img/night.jpg" width="900" height="1350" alt="A street in a city of the future at night">
+      <img loading="lazy" class="over" src="img/morning.jpg" width="900" height="1350" alt="The same street on a sunny morning">
+      <i aria-hidden="true"></i>
+      <input id="slide" type="range" min="0" max="100" value="50" aria-label="Show more of the night or the morning">
+    </div>
+    <div>
+      <h3>&ldquo;Change the night into a bright, sunny morning after the rain&rdquo;</h3>
+      <p>That, and to keep everything else, was all Qwen Image 2.1 had to go on. Drag across the picture: it's the same street, the same person and the same billboard. Only the light has changed.</p>
+      <p>And when a sentence is too much, paint over the part that should change. Everything you don't paint stays as it is.</p>
+    </div>
+  </div>
+</section>
+
+<section id="app" class="app">
+  <h2>One window for all of it</h2>
+  <div class="tabs" role="group" aria-label="Parts of the app" id="tabs">
+    <button type="button" aria-pressed="true" data-i="app" data-t="Your prompt at the bottom, your image on the right, and one large button. Everything else stays out of the way until you want it.">Main screen</button>
+    <button type="button" aria-pressed="false" data-i="app-styles" data-t="Over 1,100 styles, picked by their pictures. Krea's moodboards fit in there, too, if you have them.">Styles</button>
+    <button type="button" aria-pressed="false" data-i="app-character" data-t="Describe a person from lists, or roll the dice. Lock what you like and roll the rest.">Character</button>
+    <button type="button" aria-pressed="false" data-i="app-paint" data-t="Paint over what should change, with a brush, an eraser and a lasso.">Paint a part</button>
+  </div>
+  <img id="screen" src="img/app.jpg" width="1700" height="1250" alt="Artmancer's main screen">
+  <p id="about" class="lead">Your prompt at the bottom, your image on the right, and one large button. Everything else stays out of the way until you want it.</p>
+  <ul class="more">
+    <li><b>Upscales</b> to 2 or more times the size, with SeedVR2</li>
+    <li><b>Writes better prompts</b> from a few words or a picture, on your PC</li>
+    <li><b>Takes what you have</b> your LoRAs, and the model files from ComfyUI</li>
+    <li><b>Remembers</b> the prompt, seed, model and LoRAs of every image</li>
+  </ul>
+</section>
+
+<section id="models" class="models">
+  <h2>Bring your own model</h2>
+  <p class="lead">Artmancer comes without models. It gets them for you from their pages on Hugging Face and checks that they arrived whole. The credit belongs to the people who made them, and so do the rules.</p>
+  <table class="stack">
+    <thead><tr><th>Model</th><th>Good for</th><th>Download</th><th>Licence</th></tr></thead>
+    <tbody>
+      <tr><td data-l="Model">Krea 2 Turbo</td><td data-l="Good for">Most things</td><td data-l="Download">18.6 GB</td><td data-l="Licence">Krea 2 Community License, commercial use below $1 million a year</td></tr>
+      <tr><td data-l="Model">Qwen Image 2.1 Turbo</td><td data-l="Good for">Editing, posters, writing in images</td><td data-l="Download">17.3 GB</td><td data-l="Licence">Not for commercial use</td></tr>
+      <tr><td data-l="Model">MOSS-Image</td><td data-l="Good for">Photos that look like snapshots</td><td data-l="Download">15.5 GB</td><td data-l="Licence">Apache 2.0</td></tr>
+      <tr><td data-l="Model">Z-Image Turbo</td><td data-l="Good for">Quick, natural photos</td><td data-l="Download">12.2 GB</td><td data-l="Licence">Apache 2.0</td></tr>
+      <tr><td data-l="Model">FLUX.2 Klein 4B</td><td data-l="Good for">Weaker graphics cards, simple edits</td><td data-l="Download">10.0 GB</td><td data-l="Licence">Apache 2.0</td></tr>
+      <tr><td data-l="Model">FLUX.2 Klein 9B</td><td data-l="Good for">Quick images, simple edits</td><td data-l="Download">From its own page</td><td data-l="Licence">Not for commercial use</td></tr>
+      <tr><td data-l="Model">SeedVR2 7B</td><td data-l="Good for">Upscaling</td><td data-l="Download">8.8 GB</td><td data-l="Licence">Apache 2.0</td></tr>
+    </tbody>
+  </table>
+  <p class="note">Krea 2 is licensed under the Krea 2 Community License Agreement. For more information, visit <a href="https://krea.ai/krea-2-licensing">krea.ai/krea-2-licensing</a>. What it must not be used for is in <a href="https://krea.ai/krea-2-use-policy">Krea's use policy</a>.</p>
+</section>
+
+<section id="download" class="download">
+  <div>
+    <h2>Unzip and start</h2>
+    <ol>
+      <li>Get the zip and unzip all of it into one folder.</li>
+      <li>Start Artmancer.exe. If Windows warns about an unknown publisher, choose More info, then Run anyway.</li>
+      <li>Open Settings, Downloads and take a model, or show it the folder with yours.</li>
+      <li>Type what you want to see. Press Generate.</li>
+    </ol>
+  </div>
+  <div class="need">
+    <a class="big" href="https://github.com/0velia/artmancer/releases/latest"><i class="stripes" aria-hidden="true"></i><span>Download for Windows</span></a>
+    <p>Free and open source, under the Apache License 2.0.</p>
+    <p><b>You need</b> Windows 10 or 11, an NVIDIA RTX 30 series card or newer with a recent driver, and 6 to 19 GB of space for each model. It has been tested on an RTX 4070 Super with 12 GB and 64 GB of main memory.</p>
+    <p><b>AMD card?</b> It isn't supported yet, but alesys76 already has it <a href="https://github.com/0velia/artmancer/issues/1">running on an RX 6800</a>.</p>
+  </div>
+</section>
+</main>
+
+<footer>
+  <svg class="glass" viewBox="0 0 48 48" role="img" aria-label="Artmancer's logo, a frame half full of stripes"><use href="#logo"/></svg>
+  <div>
+    <h2>The glass is half full</h2>
+    <p>That's what the logo stands for. Artmancer was born from wishes, and it grows the same way: <a href="https://github.com/0velia/artmancer/issues/new/choose">tell us yours</a>, or how it runs on your card.</p>
+    <p>It stands on the work of many people, from the makers of the models to the ComfyUI community. They are all named in the app, under Settings, About.</p>
+    <p class="links"><a href="https://github.com/0velia/artmancer">Source code</a><a href="https://github.com/0velia/artmancer/blob/main/docs/manual.md">How to use it</a><a href="https://github.com/0velia/artmancer/blob/main/CHANGELOG.md">What is new</a><a href="https://github.com/0velia/voxatelier">voxatelier, our voice app</a></p>
+  </div>
+</footer>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+  <clipPath id="half"><path d="M11 22h26v15H11z"/></clipPath><symbol id="logo" viewBox="0 0 48 48"><path fill="#ffc40c" d="M0 0h48v37L37 48H0z"/><path d="M6 6h36v36H6z"/><path fill="#ffc40c" d="M11 11h26v26H11z"/><g clip-path="url(#half)"><path d="M-28 37h6.5l15 -15h-6.5zM-15 37h6.5l15 -15h-6.5zM-2 37h6.5l15 -15h-6.5zM11 37h6.5l15 -15h-6.5zM24 37h6.5l15 -15h-6.5zM37 37h6.5l15 -15h-6.5z"/></g></symbol>
+</defs></svg>
+<script src="page.js"></script>
+</body>
+</html>
