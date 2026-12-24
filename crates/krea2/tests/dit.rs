@@ -4,8 +4,9 @@ use std::collections::HashMap;
 
 use candle_core::quantized::GgmlDType;
 use candle_core::{DType, Device, Result, Tensor};
-use krea2::dit::{weighted, Config, Dit};
+use krea2::dit::{weighted, Config, Dit, Seen};
 use krea2::linear::Change;
+use krea2::sampling::Kept;
 use krea2::{noise, sampling};
 
 fn data(name: &str) -> HashMap<String, Tensor> {
@@ -44,7 +45,7 @@ fn largest_difference(a: &Tensor, b: &Tensor) -> Result<f32> {
 fn one_step(dit: &Dit) -> Result<Tensor> {
     let e = data("tiny-dit-expected");
     let img = sampling::patchify(&e["noise"], 2)?;
-    dit.velocity(&img, &dit.prepare_text(&e["context"])?, 0.7, (6, 4))
+    dit.velocity(&img, &dit.prepare_text(&e["context"])?, 0.7, (6, 4), &[])
 }
 
 #[test]
@@ -104,6 +105,44 @@ fn another_context_for_the_first_steps() -> Result<()> {
     assert_eq!(largest_difference(&run(&e["context"], Some((&other, 8)))?, &only_other)?, 0.0);
     let mixed = run(&e["context"], Some((&other, 2)))?;
     assert!(largest_difference(&mixed, &plain)? > 1e-4 && largest_difference(&mixed, &only_other)? > 1e-4);
+    Ok(())
+}
+
+/// With pictures to edit in front, run by tools/make_dit_edit_reference.py.
+#[test]
+fn pictures_to_edit_match() -> Result<()> {
+    let (e, new) = (data("tiny-dit-edit-expected"), data("tiny-dit-expected"));
+    let seen = |i: usize, pull| {
+        let latent = &e[&format!("seen.{i}")];
+        let (_, _, h, w) = latent.dims4()?;
+        Ok::<_, candle_core::Error>(Seen { tokens: sampling::patchify(latent, 2)?, grid: (h / 2, w / 2), pull })
+    };
+    for (max_scores, resident) in [(usize::MAX, 2), (1000, 0)] {
+        let dit = tiny(max_scores, resident, None)?;
+        let (img, text) = (sampling::patchify(&new["noise"], 2)?, dit.prepare_text(&new["context"])?);
+        for (name, seen) in [("one", vec![seen(0, 1)?]), ("pulled", vec![seen(0, 1)?, seen(1, 4)?])] {
+            let out = sampling::unpatchify(&dit.velocity(&img, &text, 0.7, (6, 4), &seen)?, 2, 12, 8)?;
+            let d = largest_difference(&out, &e[name])?;
+            println!("{name}: {d:e}");
+            assert!(d < 1e-4);
+        }
+    }
+    let seen = [(e["seen.0"].clone(), 2), (e["seen.1"].clone(), 1)];
+    let run = |kept: Option<&Kept>| {
+        let out = sampling::sample_edit(&mut tiny(usize::MAX, 2, None)?, &new["noise"], &new["context"], None, &seen, kept, 8, 1.15, false, |_, _| true)?;
+        Ok::<_, candle_core::Error>(out.expect("not stopped"))
+    };
+    let whole = run(None)?;
+    let d = largest_difference(&whole, &e["latent"])?;
+    println!("eight steps: {d:e}");
+    assert!(d < 1e-3);
+
+    // The left half stays.
+    let places: Vec<f32> = (0..12 * 8).map(|i| if i % 8 < 4 { 1.0 } else { 0.0 }).collect();
+    let kept = Kept { latent: e["seen.0"].clone(), places: Tensor::from_vec(places, (1, 1, 12, 8), &Device::Cpu)? };
+    let part = run(Some(&kept))?;
+    assert!(largest_difference(&part.narrow(3, 0, 4)?, &e["seen.0"].narrow(3, 0, 4)?)? < 1e-5);
+    assert!(largest_difference(&part.narrow(3, 4, 4)?, &e["seen.0"].narrow(3, 4, 4)?)? > 1e-2);
     Ok(())
 }
 
