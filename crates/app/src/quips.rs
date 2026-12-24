@@ -1,7 +1,7 @@
 //! One line to read while a model loads. They laugh about what everyone went through with
 //! nodes and packages, never about the people who made them.
 
-const QUIPS: [&str; 24] = [
+const QUIPS: [&str; 25] = [
     // The first two are Ovelia's.
     "Fixing one will break two. Not here.",
     "My heart still races before I type git pull.",
@@ -25,6 +25,7 @@ const QUIPS: [&str; 24] = [
     "Missing custom nodes: 0. Missing coffee: maybe.",
     "Which Python? None Python.",
     "Import successful. There was nothing to import.",
+    "You will not find a .venv here. Go on, look.",
     "You may unclench now.",
     "This line has no dependencies.",
 ];
