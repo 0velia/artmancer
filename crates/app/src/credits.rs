@@ -2,7 +2,7 @@
 
 use eframe::egui::{self, Align, FontId, Layout, RichText, Sense, Vec2};
 
-use crate::app::list_height;
+use crate::app::{list_height, switch};
 use crate::downloads::KREA_NOTICE;
 use crate::theme;
 
@@ -59,14 +59,15 @@ const CREDITS: [(&str, &[Credit]); 4] = [
     ),
 ];
 
-pub fn show(ui: &mut egui::Ui) {
+/// Returns whether the switch for the quips was pressed.
+pub fn show(ui: &mut egui::Ui, quips: &mut bool) -> bool {
     ui.add_space(6.0);
     ui.label(RichText::new("Artmancer was born from wishes.").font(theme::michroma(18.0)).color(theme::YELLOW));
     ui.label(theme::muted("Ovelia"));
     ui.add_space(14.0);
     ui.label("This app stands on the work of these people. Thank you.");
     ui.label(theme::muted("Click a name to open its page. The full licences are in the licences folder beside the app."));
-    let height = list_height(ui) - 76.0; // for the lines above
+    let height = list_height(ui) - 84.0; // for the lines above
     egui::ScrollArea::vertical().id_salt("credits").auto_shrink([false, true]).max_height(height).show(ui, |ui| {
         // Room for the scroll bar, which lies over the list.
         let wide = ui.available_width() - 20.0;
@@ -89,9 +90,14 @@ pub fn show(ui: &mut egui::Ui) {
         }
     });
     ui.add_space(8.0);
-    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        if ui.button("Done").clicked() {
-            ui.close();
-        }
+    let mut pressed = false;
+    ui.horizontal(|ui| {
+        pressed = switch(ui, quips, true, "Jokes", "Jokes while a model loads").changed();
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ui.button("Done").clicked() {
+                ui.close();
+            }
+        });
     });
+    pressed
 }

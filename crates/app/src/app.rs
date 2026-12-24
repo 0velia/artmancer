@@ -15,6 +15,7 @@ use crate::gallery::{self, Gallery};
 use crate::icons::{self, Icon};
 use crate::models::{self, Family, Found, Part};
 use crate::person::Panel;
+use crate::quips;
 use crate::sizes::{self, Size};
 use crate::store::{self, Length, Settings};
 use crate::styles::{self, Library, Picker, Shelf, Style};
@@ -148,6 +149,8 @@ pub struct App {
     last_seed: Option<u32>,
     /// Size and steps of the image that is being made. The choices may already be for the next one.
     making: Option<(Size, usize)>,
+    /// The quip that this start of the app begins with.
+    quip: u32,
     /// The prompt as it was before it was enhanced.
     idea: Option<String>,
     /// Pictures to edit, in the order of their numbers. The prompt is only written from the first.
@@ -218,6 +221,7 @@ impl App {
             keep_seed: false,
             last_seed: None,
             making: None,
+            quip: new_seed(),
             idea: None,
             enhanced: None,
             references: Vec::new(),
@@ -1181,7 +1185,13 @@ impl App {
                 Page::Downloads => return self.download_settings(ui),
                 Page::Task => return self.task_settings(ui),
                 Page::Styles => return self.style_settings(ui),
-                Page::About => return credits::show(ui),
+                Page::About => {
+                    let mut quips = !self.settings.serious;
+                    if credits::show(ui, &mut quips) {
+                        self.settings.serious = !quips;
+                    }
+                    return;
+                }
             }
             ui.label("Choose where your models are. One folder is enough when it is ComfyUI's models folder.");
             ui.label(theme::muted("The app only reads these folders, and never changes them."));
@@ -2474,7 +2484,13 @@ impl App {
                     (Stage::Working(Progress::Step(_)), Some((_, left))) if left >= 1.0 => format!("About {left:.0} seconds left"),
                     _ => String::new(),
                 };
-                p.text(rect.left_bottom() + Vec2::new(0.0, 28.0), Align2::LEFT_CENTER, below, FontId::proportional(14.5), theme::TEXT);
+                let mut under = rect.left_bottom() + Vec2::new(0.0, 28.0);
+                if matches!(self.stage, Stage::Loading(..)) && !self.settings.serious {
+                    let line = quips::at(self.quip, ui.input(|i| i.time));
+                    p.text(under - Vec2::new(0.0, 8.0), Align2::LEFT_CENTER, line, FontId::proportional(16.0), theme::YELLOW);
+                    under.y += 14.0;
+                }
+                p.text(under, Align2::LEFT_CENTER, below, FontId::proportional(14.5), theme::TEXT);
             }
             (Stage::Idle | Stage::Writing, Some(i)) => {
                 self.gallery.want_full(i);
