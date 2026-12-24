@@ -63,11 +63,12 @@ const CREDITS: [(&str, &[Credit]); 4] = [
 pub fn show(ui: &mut egui::Ui, quips: &mut bool) -> bool {
     ui.add_space(6.0);
     ui.label(RichText::new("Artmancer was born from wishes.").font(theme::michroma(18.0)).color(theme::YELLOW));
+    ui.label("Its logo is a glass half full.");
     ui.label(theme::muted("Ovelia"));
     ui.add_space(14.0);
     ui.label("This app stands on the work of these people. Thank you.");
     ui.label(theme::muted("Click a name to open its page. The full licences are in the licences folder beside the app."));
-    let height = list_height(ui) - 84.0; // for the lines above
+    let height = list_height(ui) - 106.0; // for the lines above
     egui::ScrollArea::vertical().id_salt("credits").auto_shrink([false, true]).max_height(height).show(ui, |ui| {
         // Room for the scroll bar, which lies over the list.
         let wide = ui.available_width() - 20.0;
