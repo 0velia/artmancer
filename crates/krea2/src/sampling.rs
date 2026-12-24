@@ -1,11 +1,10 @@
 //! From noise to latent, in plain Euler steps.
 
-use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use candle_core::{DType, Device, Result, Tensor};
 
-use crate::dit::{self, Dit, Seen};
+use crate::dit::{self, Dit, Seen, Stress};
 use crate::klein::{self, Klein};
 use crate::laps::{self, note};
 use crate::moss::{self, Moss};
@@ -338,12 +337,14 @@ pub fn moss_timesteps(steps: usize) -> Vec<f64> {
     times
 }
 
-/// `noise` is (1, 128, height / 16, width / 16) and `text` (1, tokens, 4096). `stress`
-/// is a part of it that counts more than once, and how many times. `unwanted` is the text to steer away from, and how hard. Pictures to edit have their places in both. The rest is as in `walk`.
+/// `noise` is (1, 128, height / 16, width / 16) and `text` (1, tokens, 4096). `unwanted`
+/// is the text to steer away from, and how hard. The rest is as in `walk`.
+#[allow(clippy::too_many_arguments)]
 pub fn sample_moss(
     moss: &mut Moss,
     noise: &Tensor,
     text: &Tensor,
+    stress: Option<Stress>,
     unwanted: Option<(&Tensor, f64)>,
     kept: Option<&Kept>,
     steps: usize,
@@ -351,9 +352,9 @@ pub fn sample_moss(
     on_step: impl FnMut(usize, Option<&Tensor>) -> bool,
 ) -> Result<Option<Tensor>> {
     let look = |m: &Moss, _: usize, x: &Tensor, t| {
-        let v = m.velocity(x, text, t, None)?.to_dtype(DType::F32)?;
+        let v = m.velocity(x, text, stress.as_ref(), t, None)?.to_dtype(DType::F32)?;
         let Some((text, guidance)) = unwanted else { return Ok(v) };
-        let not = m.velocity(x, text, t, Some(MOSS_SKIP))?.to_dtype(DType::F32)?;
+        let not = m.velocity(x, text, None, t, Some(MOSS_SKIP))?.to_dtype(DType::F32)?;
         &not + ((v - &not)? * guidance)?
     };
     walk(moss, noise.clone(), &times_from(kept, steps, moss_timesteps), kept, adapt, look, on_step)
@@ -400,17 +401,48 @@ pub fn qwen21_timesteps(steps: usize, tokens: usize, pace: Pace) -> Vec<f64> {
     times
 }
 
-/// `noise` is (1, 64, height / 16, width / 16) and `text` (1, tokens, 4096). `unwanted`
-/// is the text to steer away from, and how hard. With `kept`, only a part is made new. The
-/// rest is as in `walk`.
+/// What a model that edits is asked for.
+#[derive(Clone)]
+pub struct Asked<'a, E> {
+    /// (1, tokens, width) from the text encoder.
+    pub text: &'a Tensor,
+    pub stress: Option<Stress>,
+    /// The text to steer away from, and how hard.
+    pub unwanted: Option<(&'a Tensor, f64)>,
+    pub edited: &'a [E],
+}
+
+impl<'a, E> Asked<'a, E> {
+    pub fn new(text: &'a Tensor) -> Self {
+        Self { text, stress: None, unwanted: None, edited: &[] }
+    }
+}
+
+/// Another prompt for the last steps, with only the first few pictures: the others give
+/// their likeness early on, and leave the rest to the words.
+#[derive(Clone, Debug)]
+pub struct Later {
+    pub prompt: String,
+    pub pictures: usize,
+    /// How much of the way all pictures are seen, from 0 to 1.
+    pub after: f64,
+}
+
+impl Later {
+    /// The first step without them, `None` when that would be after the last one.
+    pub fn from(&self, steps: usize) -> Option<usize> {
+        Some(((self.after * steps as f64).round() as usize).max(1)).filter(|n| *n < steps)
+    }
+}
+
+/// `noise` is (1, 64, height / 16, width / 16). `later` is asked from that step on. With
+/// `kept`, only a part is made new. The rest is as in `walk`.
 #[allow(clippy::too_many_arguments)]
 pub fn sample_qwen21(
     model: &mut Qwen21,
     noise: &Tensor,
-    text: &Tensor,
-    stress: Option<(Range<usize>, f64)>,
-    unwanted: Option<(&Tensor, f64)>,
-    edited: &[Edited],
+    asked: Asked<Edited>,
+    later: Option<(Asked<Edited>, usize)>,
     kept: Option<&Kept>,
     steps: usize,
     pace: Pace,
@@ -418,15 +450,20 @@ pub fn sample_qwen21(
     on_step: impl FnMut(usize, Option<&Tensor>) -> bool,
 ) -> Result<Option<Tensor>> {
     let (_, _, h, w) = noise.dims4()?;
-    let read = |model: &mut Qwen21, text: &Tensor| with_room(model, noise.device(), |m| m.read(text, edited));
-    let mut text = read(model, text)?;
-    if let Some((part, weight)) = stress {
-        text.stress(qwen21::shifted(edited, part), weight)?;
-    }
-    let unwanted = unwanted.map(|(t, guidance)| Ok::<_, candle_core::Error>((read(model, t)?, guidance))).transpose()?;
-    let look = |m: &Qwen21, _: usize, x: &Tensor, t| {
-        let v = m.velocity(x, &text, t)?.to_dtype(DType::F32)?;
-        let Some((text, guidance)) = &unwanted else { return Ok(v) };
+    let mut read = |asked: Asked<Edited>| {
+        let mut read = |text: &Tensor| with_room(model, noise.device(), |m| m.read(text, asked.edited));
+        let mut text = read(asked.text)?;
+        if let Some((part, weight)) = asked.stress {
+            text.stress(qwen21::shifted(asked.edited, part), weight)?;
+        }
+        Ok::<_, candle_core::Error>((text, asked.unwanted.map(|(t, guidance)| Ok::<_, candle_core::Error>((read(t)?, guidance))).transpose()?))
+    };
+    let first = read(asked)?;
+    let later = later.map(|(asked, from)| Ok::<_, candle_core::Error>((read(asked)?, from))).transpose()?;
+    let look = |m: &Qwen21, i: usize, x: &Tensor, t| {
+        let (text, unwanted) = later.as_ref().filter(|(_, from)| i >= *from).map_or(&first, |(l, _)| l);
+        let v = m.velocity(x, text, t)?.to_dtype(DType::F32)?;
+        let Some((text, guidance)) = unwanted else { return Ok(v) };
         let not = m.velocity(x, text, t)?.to_dtype(DType::F32)?;
         &not + ((v - &not)? * *guidance)?
     };
@@ -452,28 +489,33 @@ pub fn klein_timesteps(steps: usize, tokens: usize) -> Vec<f64> {
     timesteps(steps, mu)
 }
 
-/// `noise` is (1, 128, height / 16, width / 16) and `text` (1, tokens, width). `unwanted`
-/// is the text to steer away from, and how hard. `edited` are the pictures to edit, like
-/// the noise. With `kept`, only a part is made new. The rest is as in `walk`.
+/// `noise` is (1, 128, height / 16, width / 16), and the pictures to edit are like it.
+/// `later` is asked from that step on. With `kept`, only a part is made new. The rest is
+/// as in `walk`.
 #[allow(clippy::too_many_arguments)]
 pub fn sample_klein(
     model: &mut Klein,
     noise: &Tensor,
-    text: &Tensor,
-    unwanted: Option<(&Tensor, f64)>,
-    edited: &[Tensor],
+    asked: Asked<Tensor>,
+    later: Option<(Asked<Tensor>, usize)>,
     kept: Option<&Kept>,
     steps: usize,
     adapt: bool,
     on_step: impl FnMut(usize, Option<&Tensor>) -> bool,
 ) -> Result<Option<Tensor>> {
     let (_, _, h, w) = noise.dims4()?;
-    let read = |model: &mut Klein, text: &Tensor| with_room(model, noise.device(), |m| m.read(text, edited));
-    let text = read(model, text)?;
-    let unwanted = unwanted.map(|(t, guidance)| Ok::<_, candle_core::Error>((read(model, t)?, guidance))).transpose()?;
-    let look = |m: &Klein, _: usize, x: &Tensor, t| {
-        let v = m.velocity(x, &text, t)?.to_dtype(DType::F32)?;
-        let Some((text, guidance)) = &unwanted else { return Ok(v) };
+    let mut read = |asked: Asked<Tensor>| {
+        let mut read = |text: &Tensor| with_room(model, noise.device(), |m| m.read(text, asked.edited));
+        let mut text = read(asked.text)?;
+        text.stress(asked.stress);
+        Ok::<_, candle_core::Error>((text, asked.unwanted.map(|(t, guidance)| Ok::<_, candle_core::Error>((read(t)?, guidance))).transpose()?))
+    };
+    let first = read(asked)?;
+    let later = later.map(|(asked, from)| Ok::<_, candle_core::Error>((read(asked)?, from))).transpose()?;
+    let look = |m: &Klein, i: usize, x: &Tensor, t| {
+        let (text, unwanted) = later.as_ref().filter(|(_, from)| i >= *from).map_or(&first, |(l, _)| l);
+        let v = m.velocity(x, text, t)?.to_dtype(DType::F32)?;
+        let Some((text, guidance)) = unwanted else { return Ok(v) };
         let not = m.velocity(x, text, t)?.to_dtype(DType::F32)?;
         &not + ((v - &not)? * *guidance)?
     };
@@ -493,6 +535,7 @@ pub fn sample_zimage(
     model: &mut ZImage,
     noise: &Tensor,
     text: &Tensor,
+    stress: Option<Stress>,
     early: Option<(&Tensor, usize)>,
     unwanted: Option<(&Tensor, f64)>,
     kept: Option<&Kept>,
@@ -501,9 +544,13 @@ pub fn sample_zimage(
     on_step: impl FnMut(usize, Option<&Tensor>) -> bool,
 ) -> Result<Option<Tensor>> {
     let read = |model: &mut ZImage, text: &Tensor| with_room(model, noise.device(), |m| m.read(text));
-    let text = read(model, text)?;
+    let mut text = read(model, text)?;
+    text.stress(stress.clone());
     let unwanted = unwanted.map(|(t, guidance)| Ok::<_, candle_core::Error>((read(model, t)?, guidance))).transpose()?;
-    let early = early.map(|(t, n)| Ok::<_, candle_core::Error>((read(model, t)?, n))).transpose()?;
+    let mut early = early.map(|(t, n)| Ok::<_, candle_core::Error>((read(model, t)?, n))).transpose()?;
+    if let Some((text, _)) = &mut early {
+        text.stress(stress);
+    }
     let look = |m: &ZImage, i: usize, x: &Tensor, t| {
         let text = early.as_ref().filter(|(_, n)| i < *n).map_or(&text, |(t, _)| t);
         let v = m.velocity(x, text, t)?.to_dtype(DType::F32)?;

@@ -6,7 +6,7 @@ use candle_core::{DType, Device, Result, Tensor};
 use krea2::klein::Klein;
 use krea2::linear::Change;
 use krea2::lora::Layer;
-use krea2::sampling::{klein_timesteps, sample_klein, Kept};
+use krea2::sampling::{klein_timesteps, sample_klein, Asked, Kept, Later};
 use krea2::text::{Config, TextEncoder};
 
 fn data(name: &str) -> HashMap<String, Tensor> {
@@ -59,7 +59,7 @@ fn makes_only_a_part_new() -> Result<()> {
     let mut m = load(data("tiny-klein"), 2)?;
     let (noise, text, pictures) = (&e["noise"], &e["text"], seen(&e));
     let (_, _, h, w) = noise.dims4()?;
-    let mut run = |kept: Option<&Kept>| Ok::<_, candle_core::Error>(sample_klein(&mut m, noise, text, Some((&(text * 0.5)?, 2.0)), &pictures, kept, 3, true, |_, _| true)?.expect("not stopped"));
+    let mut run = |kept: Option<&Kept>| Ok::<_, candle_core::Error>(sample_klein(&mut m, noise, Asked { unwanted: Some((&(text * 0.5)?, 2.0)), edited: &pictures, ..Asked::new(text) }, None, kept, 3, true, |_, _| true)?.expect("not stopped"));
     let places: Vec<f32> = (0..h * w).map(|i| if i % w < 2 { 1.0 } else { 0.0 }).collect();
     let part = run(Some(&Kept { latent: pictures[0].clone(), places: Tensor::from_vec(places, (1, 1, h, w), &Device::Cpu)?, strength: 1.0 }))?;
     let all = run(None)?;
@@ -119,5 +119,39 @@ fn a_lora_changes_every_layer() -> Result<()> {
     assert!(d < 1e-4 && largest_difference(&ours, &plain)? > 0.01, "{d:e} off");
     with.clear_loras();
     assert_eq!(largest_difference(&run(&mut with)?, &plain)?, 0.0);
+    Ok(())
+}
+
+#[test]
+fn words_that_count_more() -> Result<()> {
+    let e = data("tiny-klein-expected");
+    let m = load(data("tiny-klein"), 2)?;
+    let pictures = seen(&e);
+    let look = |stress| {
+        let mut text = m.read(&e["text"], &pictures)?;
+        text.stress(stress);
+        m.velocity(&e["noise"], &text, 0.7)
+    };
+    assert!(largest_difference(&look(Some((1..3, 1.0)))?, &look(None)?)? < 1e-6);
+    assert!(largest_difference(&look(Some((1..3, 3.0)))?, &look(None)?)? > 1e-4);
+    Ok(())
+}
+
+/// The pictures are there for the first step only.
+#[test]
+fn asks_for_something_else_later() -> Result<()> {
+    let e = data("tiny-klein-expected");
+    let mut m = load(data("tiny-klein"), 2)?;
+    let (noise, text, pictures) = (&e["noise"], &e["text"], seen(&e));
+    let (_, _, h, w) = noise.dims4()?;
+    let asked = Asked { edited: &pictures, ..Asked::new(text) };
+    let ours = sample_klein(&mut m, noise, asked, Some((Asked::new(text), 1)), None, 2, false, |_, _| true)?.expect("not stopped");
+    let t = klein_timesteps(2, h * w);
+    m.wake()?;
+    let half = (noise + (m.velocity(noise, &m.read(text, &pictures)?, t[0])? * (t[1] - t[0]))?)?;
+    let end = (&half + (m.velocity(&half, &m.read(text, &[])?, t[1])? * (t[2] - t[1]))?)?;
+    assert!(largest_difference(&ours, &end)? < 1e-5);
+    let later = |after| Later { prompt: String::new(), pictures: 0, after };
+    assert_eq!([0.01, 0.5, 0.95].map(|after| later(after).from(4)), [Some(1), Some(2), None]);
     Ok(())
 }

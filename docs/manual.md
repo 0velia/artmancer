@@ -72,10 +72,10 @@ Change it under **Advanced, Model**. The list has a search box, and a star keeps
 |---|---|---|
 | Krea 2 Turbo | Most things, best at people | With an editing LoRA |
 | Qwen Image 2.1 | Editing, posters, writing in images | Yes, the best one here |
-| Z-Image Turbo | Quick, natural photos | No |
+| Z-Image Turbo | Quick, natural photos | No, but [remixes](#remixing-an-image) |
 | FLUX.2 Klein 4B | Weaker graphics cards | Simple edits |
 | FLUX.2 Klein 9B | Quick images, better than the 4B | Simple edits |
-| MOSS-Image | Photos that look like snapshots | No |
+| MOSS-Image | Photos that look like snapshots | No, but [remixes](#remixing-an-image) |
 
 **Each model needs three files:** the image model, a text encoder and a VAE. The Downloads page brings all three. If you collect files by yourself, these belong together:
 
@@ -109,7 +109,7 @@ Switch on **Enhance prompt** and a language model on your own PC turns your few 
 - **Short, Normal, Long** choose how much it writes.
 - If your prompt is long and detailed already, try it without Enhance prompt as well. It may be better as it is.
 
-**From a picture.** Load an image under **Reference**, or drop one on the window, and Enhance prompt describes it for you. If your model can edit, switch **Edit this image** off for this. The slide beside the picture decides which counts more: the image, or your own words. With **Only the pose** or **Only the background**, in the same menu as Short and Long, it takes just that from the picture.
+**From a picture.** Load an image under **Reference**, or drop one on the window, and Enhance prompt describes it for you. Choose **Describe** below the picture for this. The slide beside the picture decides which counts more: the image, or your own words. With **Only the pose** or **Only the background**, in the same menu as Short and Long, it takes just that from the picture.
 
 **Prompts made for ComfyUI** often have weights in them, such as `(detailed text:1.4)`. No model here knows those, so the app takes the brackets and numbers out and leaves the words. The same goes for `<lora:name:0.8>`.
 
@@ -123,7 +123,7 @@ Switch on **Enhance prompt** and a language model on your own PC turns your few 
 
 Pull out **Styles** on the right edge, or press Ctrl+L. There are over 1,100, each with an example. Click one to use it, and click it again to take it off. The star keeps a style in **Your favourites**, and the search box finds one by its name.
 
-The style is added around your prompt, so write only what should be in the image. With Krea 2 and Qwen Image 2.1, a slider sets how much the style counts. Very high values can change what the image shows.
+The style is added around your prompt, so write only what should be in the image. A slider sets how much the style counts, for each model on its own. At 1 its words count like all others, which is often enough. If the style hardly shows, try 2 or 3. Very high values can change what the image shows.
 
 ### More styles: Krea's moodboards
 
@@ -167,6 +167,7 @@ RefMods work with **Qwen Image 2.1** and **FLUX.2 Klein**. With another model, t
 2. Write your prompt. For a character, use the name: `Old Knight eats noodles at a street stall`. For a style, write only what the image should show.
 3. Press Generate.
 
+- **The slider** sets how long the RefMod is looked at while the image is made. 1 is until the end, for the most likeness. At 0.6, the last part of the way follows only your prompt, which gives more freedom.
 - **Good pictures matter most.** Take sharp ones of about 1000 × 1000 pixels or more, where the face is easy to see. The app marks those that are small.
 - **Fewer is fine.** One to four pictures are often enough. Each one makes the image slower, and needs more memory.
 - **Different clothes?** Say so in the prompt: `wearing a red raincoat`.
@@ -188,10 +189,10 @@ Some LoRAs are there for speed, with names like "turbo" or "8 steps". When the n
 
 ## Editing an image
 
-This works with **Qwen Image 2.1** and **FLUX.2 Klein**. **Krea 2** can edit too, with a LoRA made for that, such as [Identity Edit by conradlocke](https://huggingface.co/conradlocke/krea2-identity-edit). Choose the LoRA first, and "Edit this image" appears as soon as you load an image. Krea 2 takes up to two images: first the place, then who or what goes there. Check the licence on the LoRA's page, because version 2 is not for commercial use.
+This works with **Qwen Image 2.1** and **FLUX.2 Klein**. **Krea 2** can edit too, with a LoRA made for that, such as [Identity Edit by conradlocke](https://huggingface.co/conradlocke/krea2-identity-edit). Choose the LoRA first, and **Edit** appears as soon as you load an image. Krea 2 takes up to two images: first the place, then who or what goes there. Check the licence on the LoRA's page, because version 2 is not for commercial use.
 
 1. Click **Load image** beside Reference, or drop an image on the window. For one you made here, right-click it and choose **Use as reference**.
-2. Leave **Edit this image** on. If you see **Edit it with Qwen Image 2.1** instead, click that: your present model can't change images, and this one can.
+2. Leave it on **Edit**. If you see **Edit it with Qwen Image 2.1** instead, click that: your present model can't change images, and this one can.
 3. Write what should change: `Change the night into a sunny morning. Keep everything else.`
 4. Press Generate.
 
@@ -206,6 +207,25 @@ Three rules help most of the time:
 - **Not enough details? Upscale and roll again.** In a small image, small things have only a few pixels. Edit the upscaled one, and there is room for stitches, letters and fingers.
 
 While you edit, your words go to the model exactly as you write them, without Enhance prompt.
+
+## Remixing an image
+
+**Edit** follows an instruction. **Remix** is what many know as image to image: the app covers your image with noise and paints it again with your prompt. It works with **every model**, without an editing LoRA.
+
+1. Load an image and choose **Remix** below it.
+2. Describe the whole image you want, not only the change: `a watercolour of an old car in a lake at night`.
+3. Set **Denoise** and press Generate.
+
+**Denoise** decides how much may change:
+
+| Denoise | What happens |
+|---|---|
+| 0.2 to 0.4 | Small changes: texture, light, details |
+| 0.5 to 0.7 | The composition stays, the look changes. A good start is 0.6 |
+| 0.8 to 0.95 | Only a rough idea of the image is left |
+| 1 | Nothing is left of it: a new image |
+
+Every model reacts a little differently, so try two or three values with the same seed. The new image takes the shape of yours. A style, a LoRA and Upscale work here too.
 
 ## Combining several images
 
@@ -237,7 +257,7 @@ Put a person into another place, or dress someone in the clothes from another im
 
 ![The window to paint in, with yellow stripes over the part that will change](pictures/manual/paint.jpg)
 
-When everything else has to stay exactly the same, paint over the part that should change. Load an image as above and click **Paint what changes**, or right-click an image and choose **Change a part…**
+When everything else has to stay exactly the same, paint over the part that should change. Load an image as above and click **Paint what changes**, or right-click an image and choose **Change a part…** This is inpainting, and it works with every model: those that can't edit do it with **Remix**. Then describe what the painted part shows, and set with **Denoise** how much of the old may shine through.
 
 1. Paint over the part. Go a little beyond its edge.
 2. Click **Done**.

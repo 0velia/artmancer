@@ -137,6 +137,8 @@ pub struct Settings {
     pub moodboards: Option<PathBuf>,
     /// The RefMod in use: the name of its file.
     pub refmod: Option<String>,
+    /// How much of the way to an image it is seen, from 0 to 1.
+    pub refmod_strength: Option<f64>,
     /// Who is in the images.
     pub character: Character,
     /// These two are not remembered: every start shows both panels.
@@ -185,15 +187,18 @@ pub struct Settings {
     pub moss: bool,
     pub moss_loras: Vec<(PathBuf, f64)>,
     pub moss_upscale: bool,
+    pub moss_style_strength: Option<f64>,
     pub qwen21_loras: Vec<(PathBuf, f64)>,
     pub qwen21_upscale: bool,
     pub qwen21_style_strength: Option<f64>,
     pub zimage_loras: Vec<(PathBuf, f64)>,
     pub zimage_upscale: bool,
+    pub zimage_style_strength: Option<f64>,
     pub zimage_variety: Option<f64>,
     pub klein4_loras: Vec<(PathBuf, f64)>,
     pub klein9_loras: Vec<(PathBuf, f64)>,
     pub klein_upscale: bool,
+    pub klein_style_strength: Option<f64>,
     /// Width and height of the window when it was closed.
     pub window: Option<[f32; 2]>,
     /// Width and height of the last picture.

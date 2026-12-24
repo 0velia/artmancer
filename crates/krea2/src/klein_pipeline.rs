@@ -1,6 +1,7 @@
 //! A prompt in, a picture out, with FLUX.2 Klein, which also edits pictures. Its three
 //! models take turns on the GPU.
 
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -11,7 +12,7 @@ use crate::klein::Klein;
 use crate::laps::note;
 use crate::pipeline::{fitting, is_full, shrink, Files, Picture, Preview, Progress};
 use crate::qwen21_pipeline::{images, over_white, ToEdit};
-use crate::sampling::{self, Redo};
+use crate::sampling::{self, Asked, Later, Redo};
 use crate::text::{Config, Prompts, TextEncoder};
 use crate::weights::Weights;
 use crate::{conv, lora, noise, vae};
@@ -28,14 +29,26 @@ const STRIPS: [usize; 2] = [1 << 25, 1 << 22];
 /// Layers of the text encoder that the image model reads, counted from 1.
 const LAYERS: [usize; 3] = [9, 18, 27];
 
+/// Where the answer would come.
+const END: &str = "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n";
+
+fn asked(prompt: &str) -> String {
+    format!("<|im_start|>user\n{}", prompt)
+}
+
 /// What the text encoder is told, and whether the prompt was too long and lost its end.
 fn ids(prompts: &Prompts, prompt: &str) -> Result<(Vec<u32>, bool)> {
-    let end = prompts.ids("<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n")?;
-    let mut ids = prompts.ids(&format!("<|im_start|>user\n{prompt}"))?;
+    let end = prompts.ids(END)?;
+    let mut ids = prompts.ids(&asked(prompt))?;
     let cut = ids.len() + end.len() > LONG;
     ids.truncate(LONG - end.len());
     ids.extend(end);
     Ok((ids, cut))
+}
+
+/// Which of those tokens hold these words, `None` if they were cut off or are not there.
+fn place(prompts: &Prompts, prompt: &str, words: &str) -> Result<Option<Range<usize>>> {
+    prompts.find(&asked(prompt), prompt, words, LONG - prompts.ids(END)?.len())
 }
 
 /// Plain Qwen3 4B for the smaller Klein, whose text is 7680 numbers wide, and the 8B for
@@ -80,6 +93,9 @@ pub struct KleinPipeline {
     model: Klein,
     device: Device,
     loras: Vec<(PathBuf, f64)>,
+    /// Words of the prompt that count more than once, and how many times.
+    stress: Option<(String, f64)>,
+    later: Option<Later>,
     /// The last prompt and what was unwanted, already read.
     read: Vec<(Vec<u32>, Tensor)>,
     /// The latents of the last pictures to edit.
@@ -89,7 +105,7 @@ pub struct KleinPipeline {
 impl KleinPipeline {
     pub fn load(files: Files, device: &Device, tell: impl FnMut(f32)) -> Result<Self> {
         let model = Klein::load(Weights::open(&[&files.image_model])?, 0, device, tell)?;
-        Ok(Self { files, prompts: Prompts::new()?, model, device: device.clone(), loras: Vec::new(), read: Vec::new(), edited: Vec::new() })
+        Ok(Self { files, prompts: Prompts::new()?, model, device: device.clone(), loras: Vec::new(), stress: None, later: None, read: Vec::new(), edited: Vec::new() })
     }
 
     pub fn files(&self) -> &Files {
@@ -115,6 +131,16 @@ impl KleinPipeline {
             self.loras.push((path.clone(), *strength));
         }
         Ok(())
+    }
+
+    /// These words of the prompt count `weight` times, for a style.
+    pub fn set_stress(&mut self, words: Option<(String, f64)>) {
+        self.stress = words.filter(|(_, weight)| *weight > 1.0);
+    }
+
+    /// Asks for something else in the last steps of a picture.
+    pub fn set_later(&mut self, later: Option<Later>) {
+        self.later = later;
     }
 
     /// What the text encoder makes of each prompt. It is only loaded for new ones.
@@ -181,6 +207,11 @@ impl KleinPipeline {
         if guidance != 1.0 {
             wanted.push(ids(&self.prompts, "")?.0);
         }
+        // The prompt of the last steps, how many pictures it has, and where it starts.
+        let later = self.later.clone().and_then(|l| Some((l.from(steps)?, l))).filter(|(_, l)| l.pictures < edit.len());
+        if let Some((_, l)) = &later {
+            wanted.push(ids(&self.prompts, &l.prompt)?.0);
+        }
         let keys: Vec<u64> = edit.iter().chain(redo.over.map(|o| o.0)).map(ToEdit::key).collect();
         self.edited.retain(|(key, _)| keys.contains(key));
         let edited = edit.iter().map(|e| self.encode(e)).collect::<Result<Vec<_>>>()?;
@@ -188,6 +219,11 @@ impl KleinPipeline {
             note(format!("editing {}", images(edit.len())));
         }
         let over = redo.over.map(|(p, _)| self.encode(p)).transpose()?;
+        let stress = |prompt: &str| match &self.stress {
+            Some((words, weight)) => Ok::<_, Error>(place(&self.prompts, prompt, words)?.map(|part| (part, *weight))),
+            None => Ok(None),
+        };
+        let stresses = (stress(prompt)?, later.as_ref().map(|(_, l)| stress(&l.prompt)).transpose()?.flatten());
         let kept = redo.kept(over.as_ref().or(edited.first()), 1)?;
         let texts = self.read(wanted)?;
 
@@ -203,8 +239,10 @@ impl KleinPipeline {
         let device = &self.device;
         // Many of them would cost more time than they are worth.
         let every = steps.div_ceil(12);
-        let unwanted = texts.get(1).map(|t| (t, guidance));
-        let latent = sampling::sample_klein(&mut self.model, &start, &texts[0], unwanted, &edited, kept.as_ref(), steps, true, |n, guess| {
+        let unwanted = (guidance != 1.0).then(|| (&texts[1], guidance));
+        let asked = Asked { text: &texts[0], stress: stresses.0, unwanted, edited: &edited };
+        let later = later.map(|(from, l)| (Asked { text: &texts[texts.len() - 1], stress: stresses.1, unwanted, edited: &edited[..l.pictures] }, from));
+        let latent = sampling::sample_klein(&mut self.model, &start, asked, later, kept.as_ref(), steps, true, |n, guess| {
             let go_on = tell(Progress::Step(n));
             if let (true, true, Some(d), Some(guess)) = (go_on, n < steps && n % every == 0, &decoder, guess) {
                 let time = Instant::now();

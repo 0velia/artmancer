@@ -4,6 +4,7 @@
 use candle_core::{DType, Device, Module, Result, Tensor, D};
 
 use crate::attention::attention;
+use crate::dit::{in_rows, stressed, Stress};
 use crate::fused::{self, Rope};
 use crate::laps::{lap, note};
 use crate::linear::{Change, Linear};
@@ -133,7 +134,8 @@ impl Block {
         layer.add_lora(change, strength)
     }
 
-    fn attend(&self, x: &Tensor, rope: &Rope) -> Result<Tensor> {
+    /// `taken` are the rows of the keys and values, if not each of them once.
+    fn attend(&self, x: &Tensor, rope: &Rope, taken: Option<&Tensor>) -> Result<Tensor> {
         let (b, n, _) = x.dims3()?;
         let head = self.q_norm.0.dim(0)?;
         let [q, k, v] = match &self.ask {
@@ -149,6 +151,7 @@ impl Block {
         let k = fused::place(&k.contiguous()?, &self.k_norm.0, EPS, Some(rope))?;
         lap("positions")?;
         let v = v.reshape((b, n, (), head))?.transpose(1, 2)?;
+        let (k, v) = (in_rows(k, taken)?, in_rows(v, taken)?);
         let y = attention(&q, &k, &v, MAX_SCORES)?;
         lap("attention")?;
         let y = self.out.forward(&y)?;
@@ -164,15 +167,15 @@ impl Block {
     }
 
     /// `time` is there for all but the text on its own.
-    fn forward(&self, x: &Tensor, time: Option<&Tensor>, rope: &Rope) -> Result<Tensor> {
+    fn forward(&self, x: &Tensor, time: Option<&Tensor>, rope: &Rope, taken: Option<&Tensor>) -> Result<Tensor> {
         let [before, after, before_feed, after_feed] = &self.norms;
         let Some(adjust) = &self.adjust else {
-            let x = (x + after.forward(&self.attend(&before.forward(x)?, rope)?)?)?;
+            let x = (x + after.forward(&self.attend(&before.forward(x)?, rope, taken)?)?)?;
             return &x + after_feed.forward(&self.feed(&before_feed.forward(&x)?)?)?;
         };
         let Some(time) = time else { candle_core::bail!("this block needs the time") };
         let m = adjust.forward(time)?.chunk(4, D::Minus1)?;
-        let y = after.forward(&self.attend(&before.scaled(x, &m[0])?, rope)?)?;
+        let y = after.forward(&self.attend(&before.scaled(x, &m[0])?, rope, taken)?)?;
         let x = fused::add(x, &y, &m[1].tanh()?)?;
         let y = before_feed.scaled(&x, &m[2])?;
         lap("norms")?;
@@ -248,7 +251,17 @@ fn whole(w: &mut Weights, name: &str, device: &Device) -> Result<Linear> {
 }
 
 /// The text as the blocks need it, ready for every step.
-pub struct Read(Tensor);
+pub struct Read {
+    words: Tensor,
+    stress: Option<Stress>,
+}
+
+impl Read {
+    /// Lets the picture look at some of the tokens `weight` times, at least once.
+    pub fn stress(&mut self, stress: Option<Stress>) {
+        self.stress = stress;
+    }
+}
 
 /// Some files have this norm, which the model never uses.
 const SPARE: &str = "norm_final.weight";
@@ -387,9 +400,9 @@ impl ZImage {
         let places: Vec<Position> = (1..=x.dim(1)?).map(|i| [i, 0, 0]).collect();
         let rope = turns(self.head()?, &places, &self.device)?;
         for b in &ends.text_blocks {
-            x = b.forward(&x, None, &rope)?;
+            x = b.forward(&x, None, &rope, None)?;
         }
-        Ok(Read(x))
+        Ok(Read { words: x, stress: None })
     }
 
     /// One look at the noisy picture `x` (1, channels, rows, columns) at time `t`, from 1
@@ -411,16 +424,17 @@ impl ZImage {
         let c = x.dim(1)?;
         let tokens = patchify(&x.to_dtype(self.dtype)?, PATCH)?.reshape((1, rows * cols, c, PATCH * PATCH))?.transpose(2, 3)?;
         let mut picture = filled(&ends.first.forward(&tokens.contiguous()?.flatten_from(2)?)?, &ends.fill[0])?;
-        let (pixels, words) = (picture.dim(1)?, text.0.dim(1)?);
+        let (pixels, words) = (picture.dim(1)?, text.words.dim(1)?);
         // The picture stands right after the text, and what fills it up nowhere.
         let place = (0..pixels).map(|i| if i < rows * cols { [words + 1, i / cols, i % cols] } else { [0; 3] });
         let places: Vec<Position> = place.chain((1..=words).map(|i| [i, 0, 0])).collect();
         let rope = turns(self.head()?, &places, &self.device)?;
         let own = rope.part(0, pixels)?;
         for b in &ends.picture_blocks {
-            picture = b.forward(&picture, Some(&time), &own)?;
+            picture = b.forward(&picture, Some(&time), &own, None)?;
         }
-        let y = self.blocks.run(Tensor::cat(&[&picture, &text.0], 1)?, None, |b, x| b.forward(x, Some(&time), &rope))?;
+        let taken = stressed(pixels + words, pixels, text.stress.as_ref(), &self.device)?;
+        let y = self.blocks.run(Tensor::cat(&[&picture, &text.words], 1)?, None, |b, x| b.forward(x, Some(&time), &rope, taken.as_ref()))?;
         let y = y.narrow(1, 0, rows * cols)?.contiguous()?;
         let y = ends.last.forward(&fused::centred_norm(&y, 1e-6, &ends.last_adjust.forward(&time.silu()?)?)?)?;
         let y = y.reshape((1, rows * cols, PATCH * PATCH, c))?.transpose(2, 3)?.contiguous()?.flatten_from(2)?;

@@ -1,5 +1,6 @@
 //! A prompt in, a picture out, with MOSS-Image. Its three models take turns on the GPU.
 
+use std::ops::Range;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -22,14 +23,26 @@ const CHANNELS: usize = 128;
 /// How many values the decoder works on at a time.
 const STRIPS: [usize; 2] = [1 << 25, 1 << 22];
 
+/// Where the answer would come.
+const END: &str = "<|im_end|>\n<|im_start|>assistant\n<think>\n";
+
+fn asked(prompt: &str) -> String {
+    format!("<|im_start|>user\n{}", prompt.trim())
+}
+
 /// What the text encoder is told, with room for the answer that it never writes.
 fn ids(prompts: &Prompts, prompt: &str) -> Result<(Vec<u32>, bool)> {
-    let end = prompts.ids("<|im_end|>\n<|im_start|>assistant\n<think>\n")?;
-    let mut ids = prompts.ids(&format!("<|im_start|>user\n{}", prompt.trim()))?;
+    let end = prompts.ids(END)?;
+    let mut ids = prompts.ids(&asked(prompt))?;
     let cut = ids.len() + end.len() > LONGEST;
     ids.truncate(LONGEST - end.len());
     ids.extend(end);
     Ok((ids, cut))
+}
+
+/// Which of those tokens hold these words, `None` if they were cut off or are not there.
+fn place(prompts: &Prompts, prompt: &str, words: &str) -> Result<Option<Range<usize>>> {
+    prompts.find(&asked(prompt), prompt.trim(), words, LONGEST - prompts.ids(END)?.len())
 }
 
 pub struct MossImage {
@@ -38,6 +51,8 @@ pub struct MossImage {
     moss: Moss,
     device: Device,
     loras: Vec<(PathBuf, f64)>,
+    /// Words of the prompt that count more than once, and how many times.
+    stress: Option<(String, f64)>,
     /// The last prompt and what was unwanted, already read.
     read: Vec<(Vec<u32>, Tensor)>,
     /// The latent of the last picture to start from.
@@ -47,7 +62,7 @@ pub struct MossImage {
 impl MossImage {
     pub fn load(files: Files, device: &Device, tell: impl FnMut(f32)) -> Result<Self> {
         let moss = Moss::load(Weights::open(&[&files.image_model])?, 0, device, tell)?;
-        Ok(Self { files, prompts: Prompts::qwen35()?, moss, device: device.clone(), loras: Vec::new(), read: Vec::new(), began: None })
+        Ok(Self { files, prompts: Prompts::qwen35()?, moss, device: device.clone(), loras: Vec::new(), stress: None, read: Vec::new(), began: None })
     }
 
     pub fn files(&self) -> &Files {
@@ -73,6 +88,11 @@ impl MossImage {
             self.loras.push((path.clone(), *strength));
         }
         Ok(())
+    }
+
+    /// These words of the prompt count `weight` times, for a style.
+    pub fn set_stress(&mut self, words: Option<(String, f64)>) {
+        self.stress = words.filter(|(_, weight)| *weight > 1.0);
     }
 
     /// What the text encoder makes of each prompt. It is only loaded for new ones.
@@ -130,6 +150,10 @@ impl MossImage {
             self.moss.sleep()?;
             self.began = Some((key, read_picture(&self.files.decoder, picture, &self.device)?));
         }
+        let stress = match &self.stress {
+            Some((words, weight)) => place(&self.prompts, prompt, words)?.map(|part| (part, *weight)),
+            None => None,
+        };
         let kept = redo.kept(self.began.as_ref().map(|b| &b.1), 1)?;
         let texts = self.read(wanted)?;
 
@@ -145,7 +169,7 @@ impl MossImage {
         // Fifty of them would cost more time than they are worth.
         let every = steps.div_ceil(12);
         let unwanted = texts.get(1).map(|t| (t, guidance));
-        let latent = sampling::sample_moss(&mut self.moss, &start, &texts[0], unwanted, kept.as_ref(), steps, true, |n, guess| {
+        let latent = sampling::sample_moss(&mut self.moss, &start, &texts[0], stress, unwanted, kept.as_ref(), steps, true, |n, guess| {
             let go_on = tell(Progress::Step(n));
             if let (true, true, Some(d), Some(guess)) = (go_on, n < steps && n % every == 0, &decoder, guess) {
                 let time = Instant::now();
@@ -212,6 +236,17 @@ mod tests {
         let (long, cut) = ids(&prompts, &"a cat ".repeat(4000))?;
         assert!(cut && long.len() == LONGEST);
         assert_eq!(long[LONGEST - 6..], short[short.len() - 6..]);
+        Ok(())
+    }
+
+    #[test]
+    fn finds_a_style_in_the_prompt() -> Result<()> {
+        let prompts = Prompts::qwen35()?;
+        let style = "A loose watercolor painting, 夜 café";
+        let prompt = format!(" {style}, showing a cat ");
+        let there = place(&prompts, &prompt, style)?.expect("it is there");
+        assert_eq!(ids(&prompts, &prompt)?.0[there], prompts.ids(style)?);
+        assert!(place(&prompts, "a cat", style)?.is_none());
         Ok(())
     }
 }

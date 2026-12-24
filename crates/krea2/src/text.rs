@@ -106,7 +106,7 @@ impl Prompts {
     }
 
     /// Among the first `most` tokens of a text that ends with the prompt.
-    fn find(&self, text: &str, prompt: &str, words: &str, most: usize) -> Result<Option<Range<usize>>> {
+    pub(crate) fn find(&self, text: &str, prompt: &str, words: &str, most: usize) -> Result<Option<Range<usize>>> {
         let Some(start) = prompt.find(words).filter(|_| !words.is_empty()).map(|i| i + text.len() - prompt.len()) else { return Ok(None) };
         let end = start + words.len();
         let all = self.0.encode(text, false).map_err(candle_core::Error::msg)?;

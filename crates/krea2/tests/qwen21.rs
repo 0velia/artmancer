@@ -7,7 +7,7 @@ use candle_core::{Device, Result, Tensor};
 use krea2::lora::{self, Family};
 use krea2::qwen21::{Edited, Qwen21};
 use krea2::qwen21_vae::{comfy_name, Decoder, Encoder};
-use krea2::sampling::{qwen21_timesteps, sample_qwen21, Kept, Pace};
+use krea2::sampling::{qwen21_timesteps, sample_qwen21, Asked, Kept, Pace};
 
 fn data(name: &str) -> HashMap<String, Tensor> {
     let path = format!("{}/tests/data/{name}.safetensors", env!("CARGO_MANIFEST_DIR"));
@@ -99,7 +99,7 @@ fn walks_from_noise_to_picture() -> Result<()> {
         }
         let mut told = 0;
         let unwanted = guidance.map(|g| (&other, g));
-        let y = sample_qwen21(&mut m, &e["noise"], text, None, unwanted, &[], None, 3, Pace::Turbo, false, |_, _| {
+        let y = sample_qwen21(&mut m, &e["noise"], Asked { unwanted, ..Asked::new(text) }, None, None, 3, Pace::Turbo, false, |_, _| {
             told += 1;
             true
         })?;
@@ -212,7 +212,7 @@ fn makes_only_a_part_new() -> Result<()> {
     let latent = (noise * 0.3)?.roll(1, 3)?;
     let mut run = |places: Vec<f32>| {
         let kept = Kept { latent: latent.clone(), places: Tensor::from_vec(places, (1, 1, h, w), &Device::Cpu)?, strength: 1.0 };
-        Ok::<_, candle_core::Error>(sample_qwen21(&mut m, noise, text, None, None, &[], Some(&kept), 3, Pace::Turbo, false, |_, _| true)?.expect("not stopped"))
+        Ok::<_, candle_core::Error>(sample_qwen21(&mut m, noise, Asked::new(text), None, Some(&kept), 3, Pace::Turbo, false, |_, _| true)?.expect("not stopped"))
     };
     // The left half stays.
     let half = w / 2;
@@ -231,7 +231,7 @@ fn makes_only_a_part_new() -> Result<()> {
     }
     assert!(largest_difference(&new, &x)? < 1e-5);
     // With nothing to keep, it is a picture like any other.
-    let (all, usual) = (run(vec![0.0; h * w])?, sample_qwen21(&mut other, noise, text, None, None, &[], None, 3, Pace::Turbo, false, |_, _| true)?);
+    let (all, usual) = (run(vec![0.0; h * w])?, sample_qwen21(&mut other, noise, Asked::new(text), None, None, 3, Pace::Turbo, false, |_, _| true)?);
     assert_eq!(largest_difference(&all, &usual.expect("not stopped"))?, 0.0);
     Ok(())
 }
@@ -259,4 +259,21 @@ fn reads_pictures_as_comfyui_does() {
     let off = (off / all).sqrt();
     println!("{:?}: {:.4} % apart", device.location(), off * 100.0);
     assert!(off < 0.03);
+}
+
+/// Another text from the second step on, written out by hand here.
+#[test]
+fn asks_for_something_else_later() -> Result<()> {
+    let e = data("tiny-qwen21-expected");
+    let mut m = Qwen21::load(data("tiny-qwen21").into(), 1, &Device::Cpu, |_| ())?;
+    let (noise, text) = (&e["noise"], &e["text"]);
+    let other = (text * 0.5)?;
+    let (_, _, h, w) = noise.dims4()?;
+    let ours = sample_qwen21(&mut m, noise, Asked::new(text), Some((Asked::new(&other), 1)), None, 2, Pace::Turbo, false, |_, _| true)?.expect("not stopped");
+    let t = qwen21_timesteps(2, h * w, Pace::Turbo);
+    m.wake()?;
+    let half = (noise + (m.velocity(noise, &m.read(text, &[])?, t[0])? * (t[1] - t[0]))?)?;
+    let end = (&half + (m.velocity(&half, &m.read(&other, &[])?, t[1])? * (t[2] - t[1]))?)?;
+    assert!(largest_difference(&ours, &end)? < 1e-5);
+    Ok(())
 }

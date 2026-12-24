@@ -6,6 +6,10 @@ Every version that is sent out for testing gets its own number. It is in the win
 
 - RefMods, in a panel of their own on the right edge (Ctrl+R): keep a person, an animal, a thing or a look across your images, from 1 to 10 pictures and without any training. Works with Qwen Image 2.1 and FLUX.2 Klein
 - Opens RefMod files made with Nougan_Nodes for ComfyUI when their pictures are inside. After its first image with Qwen Image 2.1, your own RefMod can be opened there too
+- Remix, or image to image, with every model: your image is the start, and the Denoise slider sets how much of it may change. Painting over a part works with it too, so MOSS-Image, Z-Image and Krea 2 without an editing LoRA can now change only a part
+- The style slider is there for every model, and each remembers its own value
+- A slider for how long a RefMod is looked at: all the way for the most likeness, less for more freedom
+- The Styles panel keeps its category and search after an image is made
 - Weights from ComfyUI prompts, such as (detailed text:1.4), no longer end up as words in the image. The same goes for LoRA names in angle brackets
 - The LoRA line is always there, and says what to do when there are none for the chosen model. Below Load image it says that you can also paint over a part
 - Settings shows which graphics card is used. Without one that works, the app says so at the top from the start, and why

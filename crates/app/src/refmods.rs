@@ -344,6 +344,8 @@ pub struct Use {
     pub file: PathBuf,
     pub name: String,
     pub kind: Kind,
+    /// How much of the way to the image it is seen, from 0 to 1.
+    pub strength: f64,
 }
 
 /// The prompt with a line in front that says what the pictures of a RefMod are for. They

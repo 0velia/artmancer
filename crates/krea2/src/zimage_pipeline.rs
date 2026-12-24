@@ -1,5 +1,6 @@
 //! A prompt in, a picture out, with Z-Image. Its three models take turns on the GPU.
 
+use std::ops::Range;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -21,14 +22,26 @@ const CHANNELS: usize = 16;
 /// How many values the decoder works on at a time.
 const STRIPS: [usize; 2] = [1 << 25, 1 << 22];
 
+/// Where the answer would come.
+const END: &str = "<|im_end|>\n<|im_start|>assistant\n";
+
+fn asked(prompt: &str) -> String {
+    format!("<|im_start|>user\n{}", prompt)
+}
+
 /// What the text encoder is told, and whether the prompt was too long and lost its end.
 fn ids(prompts: &Prompts, prompt: &str) -> Result<(Vec<u32>, bool)> {
-    let end = prompts.ids("<|im_end|>\n<|im_start|>assistant\n")?;
-    let mut ids = prompts.ids(&format!("<|im_start|>user\n{}", prompt))?;
+    let end = prompts.ids(END)?;
+    let mut ids = prompts.ids(&asked(prompt))?;
     let cut = ids.len() + end.len() > LONGEST;
     ids.truncate(LONGEST - end.len());
     ids.extend(end);
     Ok((ids, cut))
+}
+
+/// Which of those tokens hold these words, `None` if they were cut off or are not there.
+fn place(prompts: &Prompts, prompt: &str, words: &str) -> Result<Option<Range<usize>>> {
+    prompts.find(&asked(prompt), prompt, words, LONGEST - prompts.ids(END)?.len())
 }
 
 pub struct ZImagePipeline {
@@ -37,6 +50,8 @@ pub struct ZImagePipeline {
     model: ZImage,
     device: Device,
     loras: Vec<(PathBuf, f64)>,
+    /// Words of the prompt that count more than once, and how many times.
+    stress: Option<(String, f64)>,
     /// How much more than usual the seeds differ, 0 for not at all.
     variety: f64,
     /// The last prompt and what was unwanted, already read.
@@ -48,7 +63,7 @@ pub struct ZImagePipeline {
 impl ZImagePipeline {
     pub fn load(files: Files, device: &Device, tell: impl FnMut(f32)) -> Result<Self> {
         let model = ZImage::load(Weights::open(&[&files.image_model])?, 0, device, tell)?;
-        Ok(Self { files, prompts: Prompts::new()?, model, device: device.clone(), loras: Vec::new(), variety: 0.0, read: Vec::new(), began: None })
+        Ok(Self { files, prompts: Prompts::new()?, model, device: device.clone(), loras: Vec::new(), stress: None, variety: 0.0, read: Vec::new(), began: None })
     }
 
     pub fn files(&self) -> &Files {
@@ -78,6 +93,11 @@ impl ZImagePipeline {
 
     pub fn set_variety(&mut self, strength: f64) {
         self.variety = strength;
+    }
+
+    /// These words of the prompt count `weight` times, for a style.
+    pub fn set_stress(&mut self, words: Option<(String, f64)>) {
+        self.stress = words.filter(|(_, weight)| *weight > 1.0);
     }
 
     /// What the text encoder makes of each prompt. It is only loaded for new ones.
@@ -132,6 +152,10 @@ impl ZImagePipeline {
             self.model.sleep()?;
             self.began = Some((key, read_picture(&self.files.decoder, picture, &self.device)?));
         }
+        let stress = match &self.stress {
+            Some((words, weight)) => place(&self.prompts, prompt, words)?.map(|part| (part, *weight)),
+            None => None,
+        };
         let kept = redo.kept(self.began.as_ref().map(|b| &b.1), 2)?;
         let texts = self.read(wanted)?;
 
@@ -149,7 +173,7 @@ impl ZImagePipeline {
         let shaken = if self.variety > 0.0 { Some(variety::shaken_by(&texts[0], self.variety * variety::ZIMAGE_REACH, seed)?) } else { None };
         let early = shaken.as_ref().map(|s| (s, variety::steps(steps)));
         let unwanted = texts.get(1).map(|t| (t, guidance));
-        let latent = sampling::sample_zimage(&mut self.model, &start, &texts[0], early, unwanted, kept.as_ref(), steps, true, |n, guess| {
+        let latent = sampling::sample_zimage(&mut self.model, &start, &texts[0], stress, early, unwanted, kept.as_ref(), steps, true, |n, guess| {
             let go_on = tell(Progress::Step(n));
             if let (true, true, Some(d), Some(guess)) = (go_on, n < steps && n % every == 0, &decoder, guess) {
                 let time = Instant::now();

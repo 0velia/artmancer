@@ -6,6 +6,7 @@
 use candle_core::{DType, Device, Module, Result, Tensor, D};
 
 use crate::attention::attention;
+use crate::dit::{in_rows, stressed, Stress};
 use crate::fused::{self, Rope};
 use crate::laps::{lap, note};
 use crate::linear::{Change, Linear};
@@ -161,8 +162,9 @@ impl Block {
         layer.add_lora(change, strength)
     }
 
-    /// `x` has the words first, and `ropes` are for them, the pictures, and all.
-    fn forward(&self, x: &Tensor, time: &Time, ropes: &[Rope; 3]) -> Result<Tensor> {
+    /// `x` has the words first, and `ropes` are for them, the pictures, and all. `taken`
+    /// are the rows of the keys and values, if not each of them once.
+    fn forward(&self, x: &Tensor, time: &Time, ropes: &[Rope; 3], taken: Option<&Tensor>) -> Result<Tensor> {
         let (_, n, width) = x.dims3()?;
         match self {
             Block::Double(sides) => {
@@ -179,7 +181,7 @@ impl Block {
                     xs.push(x);
                 }
                 let both = |i: usize| Tensor::cat(&[&all[0][i], &all[1][i]], 2);
-                let y = attention(&both(0)?, &both(1)?, &both(2)?, MAX_SCORES)?;
+                let y = attention(&both(0)?, &in_rows(both(1)?, taken)?, &in_rows(both(2)?, taken)?, MAX_SCORES)?;
                 drop(all);
                 lap("attention")?;
                 let mut done = Vec::with_capacity(2);
@@ -197,7 +199,7 @@ impl Block {
                 let fed = fused::silu_gated(&y.narrow(2, 3 * width, y.dim(2)? - 3 * width)?.contiguous()?)?;
                 drop(y);
                 lap("feed-forward")?;
-                let y = attention(&q, &k, &v, MAX_SCORES)?;
+                let y = attention(&q, &in_rows(k, taken)?, &in_rows(v, taken)?, MAX_SCORES)?;
                 lap("attention")?;
                 let y = out.forward(&Tensor::cat(&[y, fed], 2)?)?;
                 lap("attention's layers")?;
@@ -274,6 +276,14 @@ pub struct Read {
     /// The pictures to edit, as tokens.
     seen: Vec<Tensor>,
     places: Vec<Position>,
+    stress: Option<Stress>,
+}
+
+impl Read {
+    /// Lets the picture look at some of the words `weight` times, at least once.
+    pub fn stress(&mut self, stress: Option<Stress>) {
+        self.stress = stress;
+    }
 }
 
 pub struct Klein {
@@ -429,7 +439,7 @@ impl Klein {
             seen.push(ends.first.forward(&flat(latent, self.dtype)?)?);
             places.extend(on_grid(APART * (i + 1), (rows, cols)));
         }
-        Ok(Read { words, seen, places })
+        Ok(Read { words, seen, places, stress: None })
     }
 
     fn time(&self, ends: &Ends, t: f64) -> Result<(Time, Tensor)> {
@@ -455,7 +465,8 @@ impl Klein {
         let places: Vec<Position> = read.places[..words].iter().copied().chain(on_grid(0, (rows, cols))).chain(read.places[words..].iter().copied()).collect();
         let all = turns(self.head, &places, &self.device)?;
         let ropes = [all.part(0, words)?, all.part(words, places.len() - words)?, all];
-        let y = self.blocks.run(y, None, |b, x| b.forward(x, &time, &ropes))?;
+        let taken = stressed(places.len(), 0, read.stress.as_ref(), &self.device)?;
+        let y = self.blocks.run(y, None, |b, x| b.forward(x, &time, &ropes, taken.as_ref()))?;
         let y = y.narrow(1, words, new)?.contiguous()?;
         let m = last.chunk(2, D::Minus1)?;
         let y = ends.last.forward(&fused::moved_norm(&y, EPS, &m[1], &m[0])?)?;

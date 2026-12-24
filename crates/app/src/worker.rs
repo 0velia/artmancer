@@ -16,7 +16,7 @@ use krea2::moss_pipeline::MossImage;
 use krea2::klein_pipeline::KleinPipeline;
 use krea2::qwen21_pipeline::{rename, QwenImage21, ToEdit, EDIT_STEP};
 use krea2::pipeline::{Beside, Files, Krea2, Memory, Picture, Preview, Progress, ReadPrompt};
-use krea2::sampling::Redo;
+use krea2::sampling::{Later, Redo};
 use krea2::write::{First, Reference, REFERENCE_STEP};
 use krea2::zimage_pipeline::ZImagePipeline;
 use seedvr2::upscale::{self, Upscaler};
@@ -626,7 +626,10 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
     let typed = prompt;
     let mut prompt = words::plain(&typed);
     let look = look.map(|(words, times)| (words::plain(&words), times));
+    let mut later = None;
     if let Some(r) = refmod.as_ref().filter(|_| album.is_some()) {
+        // The last steps go by the words and the images alone.
+        later = Some(Later { prompt: prompt.clone(), pictures: loaded, after: r.strength });
         prompt = refmods::told(&prompt, &r.name, r.kind, loaded + 1, edited.len() - loaded);
     }
     let picture = match model {
@@ -644,24 +647,31 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
         }
         Model::Moss(m) => {
             m.set_loras(&loras)?;
+            m.set_stress(look);
             m.picture(&prompt, redo, w, h, steps, guidance, seed, report, show)?
         }
         Model::ZImage(z) => {
             z.set_loras(&loras)?;
+            z.set_stress(look);
             z.set_variety(variety);
             z.picture(&prompt, redo, w, h, steps, guidance, seed, report, show)?
         }
         Model::Klein(k) => {
             k.set_loras(&loras)?;
+            k.set_stress(look);
             // It knows no signs for them, only words.
-            let prompt = if edited.is_empty() { prompt.clone() } else { rename(&prompt, |n| format!("image {n}")) };
+            let named = |prompt: &str| if edited.is_empty() { prompt.to_string() } else { rename(prompt, |n| format!("image {n}")) };
+            let prompt = named(&prompt);
+            k.set_later(later.map(|l| Later { prompt: named(&l.prompt), ..l }));
             k.picture(&prompt, &edited, redo, w, h, steps, guidance, seed, report, show)?
         }
         Model::Qwen21(q) => {
             q.set_loras(&loras)?;
             q.set_stress(look);
             let pace = models::pace([files.image_model.as_path()].into_iter().chain(loras.iter().map(|l| l.0.as_path())));
-            let prompt = if edited.is_empty() { prompt.clone() } else { rename(&prompt, |n| format!("<image{n}>")) };
+            let named = |prompt: &str| if edited.is_empty() { prompt.to_string() } else { rename(prompt, |n| format!("<image{n}>")) };
+            let prompt = named(&prompt);
+            q.set_later(later.map(|l| Later { prompt: named(&l.prompt), ..l }));
             let made = q.picture(&prompt, &edited, redo, w, h, steps, pace, guidance, seed, report, show)?;
             if let (Some(r), Some(album), true) = (&refmod, album, made.is_some()) {
                 match keep_reading(q, album, &edited[loaded..], &r.file) {
@@ -696,6 +706,9 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
     }
     if let Some(r) = refmod.filter(|_| family.edits()) {
         settings += &format!(", RefMod {}", r.name);
+        if r.strength < 1.0 {
+            settings += &format!(" at {:.2}", r.strength);
+        }
     }
     if partly.is_some() {
         settings += ", only the painted part";

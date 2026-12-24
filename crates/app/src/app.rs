@@ -566,7 +566,7 @@ impl App {
             variety: self.variety(),
             seed: self.seed.into(),
             edit: if self.edits() { self.references.iter().map(|r| r.file.clone()).collect() } else { Vec::new() },
-            refmod: self.refmod().filter(|_| self.family().edits()).map(|r| refmods::Use { file: r.file.clone(), name: r.name.clone(), kind: r.kind }),
+            refmod: self.refmod().filter(|_| self.family().edits()).map(|r| refmods::Use { file: r.file.clone(), name: r.name.clone(), kind: r.kind, strength: self.settings.refmod_strength.unwrap_or(1.0) }),
             over: self.references.first().filter(|_| self.remixes()).map(|r| (r.file.clone(), self.denoise())),
             painted: self.references.first().filter(|_| self.edits() || self.remixes()).and_then(|r| Some(r.painted.as_ref()?.0.clone())),
             upscale: self.upscale(),
@@ -879,13 +879,15 @@ impl App {
         }
     }
 
-    /// Only Krea 2 lets some words count more.
+    /// How many times the words of the style count.
     fn style_strength(&self) -> f64 {
         match self.family() {
             Family::Krea2 => self.settings.style_strength.unwrap_or(USUAL_STYLE),
             // Not tried enough to be more from the start.
             Family::Qwen21 => self.settings.qwen21_style_strength.unwrap_or(1.0),
-            Family::Moss | Family::ZImage | Family::Klein4 | Family::Klein9 => 1.0,
+            Family::Moss => self.settings.moss_style_strength.unwrap_or(1.0),
+            Family::ZImage => self.settings.zimage_style_strength.unwrap_or(1.0),
+            Family::Klein4 | Family::Klein9 => self.settings.klein_style_strength.unwrap_or(1.0),
         }
     }
 
@@ -2220,9 +2222,6 @@ impl App {
                 if r.on_hover_ui(|ui| drop(ui.add(egui::Image::from_texture(&texture).max_size(Vec2::splat(256.0))))).clicked() {
                     self.drawer = (self.drawer != Some(Drawer::Styles)).then_some(Drawer::Styles);
                 }
-                if !matches!(self.family(), Family::Krea2 | Family::Qwen21) {
-                    return;
-                }
                 ui.add_space(6.0);
                 let mut strength = self.style_strength();
                 ui.spacing_mut().slider_width = 128.0;
@@ -2232,8 +2231,11 @@ impl App {
                 let slider = slider.on_hover_text(format!("How much the style counts beside your prompt. {scale} Higher values can change what the image shows."));
                 if slider.changed() {
                     match self.family() {
+                        Family::Krea2 => self.settings.style_strength = Some(strength),
                         Family::Qwen21 => self.settings.qwen21_style_strength = Some(strength),
-                        _ => self.settings.style_strength = Some(strength),
+                        Family::Moss => self.settings.moss_style_strength = Some(strength),
+                        Family::ZImage => self.settings.zimage_style_strength = Some(strength),
+                        Family::Klein4 | Family::Klein9 => self.settings.klein_style_strength = Some(strength),
                     }
                 }
                 if settled(&slider) {
@@ -2294,11 +2296,13 @@ impl App {
                 }
                 ui.add_space(6.0);
                 ui.vertical(|ui| {
-                    ui.add_space(8.0);
                     let about = ui.label(theme::muted(r.about()));
                     if used > 0 {
                         let numbers = if used == 1 { name_of(loaded + 1) } else { format!("{} to {}", name_of(loaded + 1), name_of(loaded + used)) };
                         about.on_hover_text(format!("In your prompt they are {numbers}, but you don't need to name them."));
+                    }
+                    if used > 0 {
+                        self.refmod_strength(ui);
                     }
                     if used == 0 && !self.family().edits() {
                         match self.better_family() {
@@ -2327,6 +2331,22 @@ impl App {
                 });
             });
             ui.add_space(6.0);
+        });
+    }
+
+    fn refmod_strength(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            let mut strength = self.settings.refmod_strength.unwrap_or(1.0);
+            ui.spacing_mut().slider_width = 128.0;
+            ui.spacing_mut().interact_size.y = 28.0;
+            let hint = "How long the RefMod is looked at while the image is made. 1 is until the end. Lower values leave the last steps to your prompt, for more freedom and less likeness.";
+            let slider = rail(ui, egui::Slider::new(&mut strength, 0.1..=1.0).step_by(0.05).fixed_decimals(2)).on_hover_text(hint);
+            if slider.changed() {
+                self.settings.refmod_strength = Some(strength);
+            }
+            if settled(&slider) {
+                self.save_settings();
+            }
         });
     }
 
