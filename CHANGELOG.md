@@ -2,7 +2,7 @@
 
 Every version that is sent out for testing gets its own number. It is in the window title, next to the app's name, in the log and in the zip's name.
 
-## 0.26.0 (not out yet)
+## 0.26.0 (2026-12-24)
 
 - Krea 2 edits images when you choose a LoRA made for that, such as Identity Edit by conradlocke: one image, two at once (first the place, then who or what goes there), or only a painted part. The app knows such a LoRA by the word "edit" in its name
 - An open drawer closes when an image starts, so the image gets the room
