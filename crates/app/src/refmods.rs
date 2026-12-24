@@ -356,8 +356,6 @@ pub struct Use {
     pub kind: Kind,
     /// How much of the way to the image it is seen, from 0 to 1. For light, how much of it.
     pub strength: f64,
-    /// Joins in late, so the face stays, more or less, and the rest is new.
-    pub alternate: bool,
 }
 
 /// The prompt with a line in front that says what the pictures of a RefMod are for. They

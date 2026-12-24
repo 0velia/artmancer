@@ -578,7 +578,7 @@ impl App {
             variety: self.variety(),
             seed: self.seed.into(),
             edit: if self.edits() { self.references.iter().map(|r| r.file.clone()).collect() } else { Vec::new() },
-            refmod: self.refmod().map(|r| refmods::Use { file: r.file.clone(), name: r.name.clone(), kind: r.kind, strength: self.settings.refmod_strength.unwrap_or(1.0), alternate: self.settings.refmod_alternate && r.kind == refmods::Kind::Character }),
+            refmod: self.refmod().map(|r| refmods::Use { file: r.file.clone(), name: r.name.clone(), kind: r.kind, strength: self.settings.refmod_strength.unwrap_or(1.0) }),
             over: self.references.first().filter(|_| self.remixes()).map(|r| (r.file.clone(), self.denoise())),
             painted: self.references.first().filter(|_| self.edits() || self.remixes()).and_then(|r| Some(r.painted.as_ref()?.0.clone())),
             upscale: self.upscale(),
@@ -2364,9 +2364,6 @@ impl App {
                     }
                     if used > 0 {
                         self.refmod_strength(ui, r.kind);
-                        if r.kind == refmods::Kind::Character {
-                            self.refmod_alternate(ui);
-                        }
                     }
                     if used == 0 && !self.family().edits() {
                         ui.label(theme::muted("This model can't use it").color(theme::WARN));
@@ -2399,13 +2396,6 @@ impl App {
             });
             ui.add_space(6.0);
         });
-    }
-
-    fn refmod_alternate(&mut self, ui: &mut egui::Ui) {
-        let hint = "For everything your prompt leaves open, such as pose and clothes. Off: as in the pictures of the RefMod. On: something new, with nearly the same face.";
-        if switch(ui, &mut self.settings.refmod_alternate, ui.is_enabled(), "Alternate look", "Alternate look").on_hover_text(hint).changed() {
-            self.save_settings();
-        }
     }
 
     fn refmod_strength(&mut self, ui: &mut egui::Ui, kind: refmods::Kind) {

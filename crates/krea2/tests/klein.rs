@@ -146,8 +146,7 @@ fn goes_without_some_pictures() -> Result<()> {
     let (_, _, h, w) = noise.dims4()?;
     let without = |share| Without { prompt: String::new(), pictures: 0, share };
     let mut made = |share| Ok::<_, candle_core::Error>(sample_klein(&mut m, noise, Asked { edited: &pictures, ..Asked::new(text) }, Some((Asked::new(text), &without(share))), None, 2, false, |_, _| true)?.expect("not stopped"));
-    let late = made(Share::Steps { below: 0.0, until: 1.0 })?;
-    let (until, least, mixed) = (made(Share::Steps { below: 1.0, until: 0.5 })?, made(Share::Steps { below: 1.0, until: 0.01 })?, made(Share::Mixed(0.3))?);
+    let (until, least, mixed) = (made(Share::Until(0.5))?, made(Share::Until(0.01))?, made(Share::Mixed(0.3))?);
     let t = klein_timesteps(2, h * w);
     m.wake()?;
     let step = |x: &Tensor, pictures: &[Tensor], i: usize| m.velocity(x, &m.read(text, pictures)?, t[i])? * (t[i + 1] - t[i]);
@@ -155,13 +154,11 @@ fn goes_without_some_pictures() -> Result<()> {
     let end = (&half + step(&half, &[], 1)?)?;
     assert!(largest_difference(&until, &end)? < 1e-5);
     assert!(largest_difference(&least, &end)? < 1e-5);
-    let half = (noise + step(noise, &[], 0)?)?;
-    assert!(largest_difference(&late, &(&half + step(&half, &pictures, 1)?)?)? < 1e-5);
     let mut x = noise.clone();
     for i in 0..2 {
         x = (&x + ((step(&x, &pictures, i)? * 0.3)? + (step(&x, &[], i)? * 0.7)?)?)?;
     }
     assert!(largest_difference(&mixed, &x)? < 1e-5);
-    assert!(without(Share::Mixed(0.9)).is_needed() && !without(Share::Steps { below: 1.0, until: 1.0 }).is_needed());
+    assert!(without(Share::Mixed(0.9)).is_needed() && !without(Share::Until(1.0)).is_needed());
     Ok(())
 }

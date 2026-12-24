@@ -520,10 +520,6 @@ fn keep_reading(q: &QwenImage21, mut album: Album, pictures: &[ToEdit], file: &P
     Ok(true)
 }
 
-/// For an alternate look, a RefMod joins in once the noise is down to this. By then the first steps have
-/// decided on hair, clothes and pose.
-const ALTERNATE: f64 = 0.9;
-
 fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPrompt>, order: Order, stop: &AtomicBool, tell: &dyn Fn(News)) -> candle_core::Result<News> {
     let Order { family, files, loras, prompt, style, look, character, size, steps, guidance, seed, boost, variety, edit, over, painted, refmod, upscale } = order;
     let start = Instant::now();
@@ -610,7 +606,7 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
         let all = Album::open(&r.file).map_err(candle_core::Error::msg)?;
         let room = family.most_pictures().saturating_sub(loaded);
         edited.extend(all.pages.iter().take(room).map(|p| as_it_is(image::DynamicImage::ImageRgb8(p.picture.clone()).into_rgba8())));
-        log(&format!("RefMod {}, {} of {} pictures, strength {:.2}{}", r.name, edited.len() - loaded, all.pages.len(), r.strength, if r.alternate { ", alternate look" } else { "" }));
+        log(&format!("RefMod {}, {} of {} pictures, strength {:.2}", r.name, edited.len() - loaded, all.pages.len(), r.strength));
         album = Some(all);
     }
     for (i, b) in besides.iter().enumerate() {
@@ -637,8 +633,7 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
     let mut without = None;
     if let Some(r) = refmod.as_ref().filter(|_| album.is_some()) {
         // The first steps decide on light, so less of it takes less of every step.
-        let below = if r.alternate { ALTERNATE } else { 1.0 };
-        let share = if r.kind == refmods::Kind::Light { Share::Mixed(r.strength) } else { Share::Steps { below, until: r.strength } };
+        let share = if r.kind == refmods::Kind::Light { Share::Mixed(r.strength) } else { Share::Until(r.strength) };
         without = Some(Without { prompt: prompt.clone(), pictures: loaded, share });
         prompt = refmods::told(&prompt, &r.name, r.kind, loaded + 1, edited.len() - loaded);
     }
@@ -718,9 +713,6 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
         settings += &format!(", RefMod {}", r.name);
         if r.strength < 1.0 {
             settings += &format!(" at {:.2}", r.strength);
-        }
-        if r.alternate {
-            settings += ", alternate look";
         }
     }
     if partly.is_some() {

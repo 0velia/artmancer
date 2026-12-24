@@ -269,7 +269,7 @@ fn goes_without_some_pictures() -> Result<()> {
     let (noise, text) = (&e["noise"], &e["text"]);
     let other = (text * 0.5)?;
     let (_, _, h, w) = noise.dims4()?;
-    let ours = sample_qwen21(&mut m, noise, Asked::new(text), Some((Asked::new(&other), &Without { prompt: String::new(), pictures: 0, share: Share::Steps { below: 1.0, until: 0.5 } })), None, 2, Pace::Turbo, false, |_, _| true)?.expect("not stopped");
+    let ours = sample_qwen21(&mut m, noise, Asked::new(text), Some((Asked::new(&other), &Without { prompt: String::new(), pictures: 0, share: Share::Until(0.5) })), None, 2, Pace::Turbo, false, |_, _| true)?.expect("not stopped");
     let t = qwen21_timesteps(2, h * w, Pace::Turbo);
     m.wake()?;
     let half = (noise + (m.velocity(noise, &m.read(text, &[])?, t[0])? * (t[1] - t[0]))?)?;
