@@ -192,7 +192,7 @@ Put a person into another place, or dress someone in the clothes from another im
 - **Every image should have a job.** Leave out those you don't mention.
 - **Fewer is easier.** With two or three images the details survive best.
 - **Give people a real spot.** "Sitting" needs a seat that is in the image: `sitting on the chair at the left table`. Otherwise they sit on air. If someone comes out too large for the room, add `seen from head to toe`.
-- **No room? Go wide.** If someone barely fits into an upright image, pick a wide shape after loading it. The model then adds the rest of the room by itself.
+- **Not enough room? Make the room.** If someone barely fits into an upright image, pick a wide shape after loading it. The model then adds the rest of the room by itself.
 
 ## Changing only a part
 
