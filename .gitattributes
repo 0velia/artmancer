@@ -1,2 +1,3 @@
 crates/*/tests/data/* -text
 crates/*/assets/*.bin binary
+site/img/* binary
