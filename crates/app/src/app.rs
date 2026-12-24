@@ -2402,7 +2402,7 @@ impl App {
     }
 
     fn refmod_alternate(&mut self, ui: &mut egui::Ui) {
-        let hint = "Off, the RefMod leads and the character stays the same. On, your prompt leads: nearly the same face, with other hair, clothes and pose, even with the same seed.";
+        let hint = "Off: exactly as on the card. On: nearly the same face, and your prompt decides on hair, clothes and pose.";
         if switch(ui, &mut self.settings.refmod_alternate, ui.is_enabled(), "Alternate look", "Alternate look").on_hover_text(hint).changed() {
             self.save_settings();
         }
