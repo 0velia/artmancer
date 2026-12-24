@@ -153,7 +153,7 @@ Some LoRAs are there for speed, with names like "turbo" or "8 steps". When the n
 
 ## Editing an image
 
-This works with **Qwen Image 2.1** and **FLUX.2 Klein**. **Krea 2** can edit too, with a LoRA made for that, such as [Identity Edit by conradlocke](https://huggingface.co/conradlocke/krea2-identity-edit). Choose the LoRA first, and "Edit this image" appears as soon as you load an image. Krea 2 takes up to two images: the scene first, then the person or thing to put into it. Check the licence on the LoRA's page, because version 2 is not for commercial use.
+This works with **Qwen Image 2.1** and **FLUX.2 Klein**. **Krea 2** can edit too, with a LoRA made for that, such as [Identity Edit by conradlocke](https://huggingface.co/conradlocke/krea2-identity-edit). Choose the LoRA first, and "Edit this image" appears as soon as you load an image. Krea 2 takes up to two images: the scene first, then the person or thing to put into it. Two are still an experiment there, and faces can change, so take Qwen Image 2.1 for that. Check the licence on the LoRA's page, because version 2 is not for commercial use.
 
 1. Click **Load image** beside Reference, or drop an image on the window. For one you made here, right-click it and choose **Use as reference**.
 2. Leave **Edit this image** on.
