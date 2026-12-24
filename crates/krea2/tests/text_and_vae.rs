@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use candle_core::{DType, Device, Result, Tensor};
 use krea2::text::{Config, Memory, TextEncoder};
-use krea2::vae::{comfy_name, to_rgb, Decoder};
+use krea2::vae::{comfy_name, to_rgb, Decoder, Encoder};
 use krea2::write::{Mind, Writer};
 
 fn data(name: &str) -> HashMap<String, Tensor> {
@@ -107,5 +107,28 @@ fn writes_what_transformers_writes() -> Result<()> {
             assert!(d < 1e-4, "{d:e} after {} tokens, {part} at a time", i * part + tokens.len());
         }
     }
+    Ok(())
+}
+
+/// Whole, and in bands and strips from a file with ComfyUI's names.
+#[test]
+fn encoder_matches() -> Result<()> {
+    let (h, w) = (256, 48);
+    let picture: Vec<f32> = (0..3 * h * w).map(|i| (i as f64 * 0.013).sin() as f32).collect();
+    let picture = Tensor::from_vec(picture, (1, 3, h, w), &Device::Cpu)?;
+    let names: HashMap<&str, &str> = include_str!("data/vae-encoder-names.txt").lines().filter_map(|l| l.split_once(' ')).collect();
+    let official = data("tiny-vae-encoder");
+    let mut comfy = HashMap::new();
+    for (name, t) in official.iter().filter(|(n, _)| !n.contains("time_conv")) {
+        assert_eq!(comfy_name(name), names[name.as_str()]);
+        comfy.insert(comfy_name(name), t.clone());
+    }
+    for (weights, strip, area) in [(official, usize::MAX, usize::MAX), (comfy, 7000, 1)] {
+        let latent = Encoder::load(&mut weights.into(), strip, &Device::Cpu)?.encode(&picture, area)?;
+        let d = largest_difference(&latent, &data("tiny-vae-encoder-expected")["latent"])?;
+        println!("encoder: {d:e}");
+        assert!(d < 1e-4);
+    }
+    assert!(Encoder::load(&mut data("tiny-vae").into(), usize::MAX, &Device::Cpu).is_err());
     Ok(())
 }

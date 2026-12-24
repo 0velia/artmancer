@@ -68,7 +68,7 @@ Change it under **Advanced, Model**. The list has a search box, and a star keeps
 
 | Model | Good for | Edits images |
 |---|---|---|
-| Krea 2 Turbo | Most things, best at people | Not yet |
+| Krea 2 Turbo | Most things, best at people | With an editing LoRA |
 | Qwen Image 2.1 | Editing, posters, writing in images | Yes, the best one here |
 | Z-Image Turbo | Quick, natural photos | No |
 | FLUX.2 Klein 4B | Weaker graphics cards | Simple edits |
@@ -153,14 +153,22 @@ Some LoRAs are there for speed, with names like "turbo" or "8 steps". When the n
 
 ## Editing an image
 
-This works with **Qwen Image 2.1** and **FLUX.2 Klein**. Krea 2 can edit too, with LoRAs that others made for it, but Artmancer can't use those for editing yet.
+This works with **Qwen Image 2.1** and **FLUX.2 Klein**. **Krea 2** can edit too, with a LoRA made for that, such as [Identity Edit by conradlocke](https://huggingface.co/conradlocke/krea2-identity-edit). Choose the LoRA first, and "Edit this image" appears as soon as you load an image. Krea 2 takes up to two images: first the place, then who or what goes there. Check the licence on the LoRA's page, because version 2 is not for commercial use.
 
 1. Click **Load image** beside Reference, or drop an image on the window. For one you made here, right-click it and choose **Use as reference**.
-2. Leave **Edit this image** on.
+2. Leave **Edit this image** on. If you see **Edit it with Qwen Image 2.1** instead, click that: your present model can't change images, and this one can.
 3. Write what should change: `Change the night into a sunny morning. Keep everything else.`
 4. Press Generate.
 
 The original is never changed. The result is a new image. Saying what should stay helps.
+
+**Moving someone to another place?** Describe the pose too: `The same person sitting upright on a chair in a cafe, both hands around a cup`. What you don't mention stays as it was, so a hand that leaned on a fence may end up in the middle of a table.
+
+Three rules help most of the time:
+
+- **Looks funky? Roll again.** Editing is harder than making a new image, and the first try isn't always right. Press Generate once more: the next one is often fine.
+- **Not enough room? Make the room.** If someone barely fits into an upright image, pick a wide shape after loading it. The model then adds the rest of the scene by itself.
+- **Not enough details? Upscale and roll again.** In a small image, small things have only a few pixels. Edit the upscaled one, and there is room for stitches, letters and fingers.
 
 While you edit, your words go to the model exactly as you write them, without Enhance prompt.
 
@@ -172,19 +180,23 @@ Put a person into another place, or dress someone in the clothes from another im
 |---|---|
 | Qwen Image 2.1 | Up to 10. The best one for this |
 | FLUX.2 Klein | Up to 10 |
-| Krea 2, MOSS-Image and Z-Image | None |
+| Krea 2 with an editing LoRA | Two: first the place, then who or what goes there |
+| MOSS-Image and Z-Image | None |
 
-1. Load the first image. It decides the shape of the new one, so start with the place or the main image.
-2. Click **Add image** for each of the others. They get the numbers 2, 3 and so on.
+1. Load the first image. The new one starts out with its shape, so begin with the place or the main image. You can pick another shape afterwards: click the large yellow size.
+2. Click the **plus** beside it for each of the others. They get the numbers 2, 3 and so on.
 3. Call them by their names in your prompt. Click an image to put its name there:
 
    `Put the woman from <image_2> into <image_1>, standing in the middle of the room, warm evening light`
 
 4. Press Generate.
 
+- **Works with things, too.** Give someone a toy, a hat or a guitar from another image, and say what the hands do: `hugging the plushie from <image_2> with both arms`.
 - **Say what comes from which image.** `The dress from <image_2>` works better than "use both images".
 - **Every image should have a job.** Leave out those you don't mention.
 - **Fewer is easier.** With two or three images the details survive best.
+- **More than two with Krea 2?** Go in steps: combine two, right-click the result, choose **Use as reference**, and add the next one with the plus.
+- **Give people a real spot.** "Sitting" needs a seat that is in the image: `sitting on the chair at the left table`. Otherwise they sit on air. If someone comes out too large for the room, add `seen from head to toe`.
 
 ## Changing only a part
 
@@ -201,7 +213,16 @@ When everything else has to stay exactly the same, paint over the part that shou
 - **Close-up** gives small things like hands, faces and text more detail. Switch it off when the change depends on something far away in the image.
 - **Soft edge** sets how far the new part fades into the old one.
 
-The result has the same size as your image, and outside the paint and its soft edge nothing changes.
+With **Upscale** off, the result has the same size as your image, and outside the paint and its soft edge nothing changes. With it on, the image gets larger, and new details in the paint get finer, too.
+
+### In two steps
+
+One sentence rarely gets everything right. Do the large change first and the details after it:
+
+1. Combine the images: `The woman from <image_1> is hugging the plushie from <image_2>`. Roll again until you like it.
+2. Right-click the result, choose **Change a part…**, paint over the plushie's belly and write `The plushie has a red heart on its belly`.
+
+The second step can't spoil the first one, and you can add as many steps as you like. **Upscale** in the first step is worth it: a larger image has more pixels for small things, such as the stitches around the heart. After that it is up to you: every step with Upscale on makes the image larger again.
 
 ## Upscaling
 

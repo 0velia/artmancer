@@ -8,8 +8,11 @@ use candle_core::{DType, Device, Error, Result, Tensor};
 
 use crate::dit::{self, Dit};
 use crate::laps::note;
-use crate::text::{self, Prompts, TextEncoder};
-use crate::vae::{self, Decoder};
+use crate::qwen21_pipeline::{images, over_white, ToEdit, EDIT_STEP};
+use crate::sampling::Kept;
+use crate::text::{self, Prompts, TextEncoder, PICTURE};
+use crate::vae::{self, Decoder, Encoder};
+use crate::vision::{self, Eyes, Sight};
 use crate::weights::Weights;
 use crate::{conv, gpu, lora, noise, sampling, variety};
 
@@ -81,7 +84,21 @@ pub struct ReadPrompt {
     /// The files of the text encoder.
     pub model: Vec<PathBuf>,
     pub ids: Vec<u32>,
+    /// The keys of the pictures among them.
+    pub seen: Vec<u64>,
     pub context: Tensor,
+}
+
+/// A picture to edit, or to take things from. Krea 2 needs a LoRA that taught it how, such
+/// as the Identity Edit ones by conradlocke.
+pub struct Beside {
+    /// What goes beside the new picture: of its size, or smaller. Both sides are a multiple
+    /// of 16.
+    pub pixels: ToEdit,
+    /// What the text encoder sees of it. Both sides are a multiple of 32.
+    pub view: ToEdit,
+    /// How many times the new picture looks at it, as the LoRA needs it.
+    pub pull: usize,
 }
 
 pub struct Krea2 {
@@ -97,6 +114,8 @@ pub struct Krea2 {
     stress: Option<(String, f64)>,
     /// The last prompt, already read.
     read: Option<ReadPrompt>,
+    /// The latents of the last pictures to edit.
+    edited: Vec<(u64, Tensor)>,
 }
 
 /// Blocks that fit beside the work itself, which needs about 2.5 GB and 1 GB
@@ -116,13 +135,18 @@ pub fn is_full(e: &Error) -> bool {
 /// How much the decoder does at a time, inside its layers and in latent pixels.
 const PARTS: [(usize, usize); 2] = [(1 << 25, 1 << 14), (1 << 23, 1 << 12)];
 
+/// Colours on white, where the picture is not solid.
+fn colours(picture: &Tensor) -> Result<Tensor> {
+    over_white(picture, &((picture.narrow(1, 3, 1)? + 1.0)? * 0.5)?)
+}
+
 impl Krea2 {
     pub fn load(files: Files, memory: Memory, device: &Device, tell: impl FnMut(f32)) -> Result<Self> {
         let dtype = if device.is_cpu() { DType::F32 } else { DType::BF16 };
         let prompts = Prompts::new()?;
         let weights = Weights::open(&[&files.image_model])?;
         let dit = Dit::load(dit::Config::krea2(), weights, dtype, memory.squeeze, memory.resident.unwrap_or(0), device, tell)?;
-        Ok(Self { files, prompts, dit, device: device.clone(), dtype, resident: memory.resident, loras: Vec::new(), variety: 0.0, stress: None, read: None })
+        Ok(Self { files, prompts, dit, device: device.clone(), dtype, resident: memory.resident, loras: Vec::new(), variety: 0.0, stress: None, read: None, edited: Vec::new() })
     }
 
     pub fn files(&self) -> &Files {
@@ -170,12 +194,86 @@ impl Krea2 {
         self.stress = words.filter(|(_, weight)| *weight > 1.0);
     }
 
+    /// What the text encoder makes of these tokens, with the pictures in `edit` among them.
+    fn read(&mut self, ids: Vec<u32>, edit: &[Beside]) -> Result<Tensor> {
+        let seen: Vec<u64> = edit.iter().map(|e| e.view.key()).collect();
+        let context = match self.read.take() {
+            Some(old) if old.ids == ids && old.seen == seen && old.model == self.files.text_encoder => old.context,
+            _ => {
+                self.dit.sleep()?;
+                let sights = if edit.is_empty() { Vec::new() } else { self.see(&ids, edit)? };
+                let mut w = Weights::open(&self.files.text_encoder)?;
+                TextEncoder::load(text::Config::qwen3_vl_4b(), &mut w, self.dtype, &self.device)?.encode_seeing(&ids, &sights)?
+            }
+        };
+        self.read = Some(ReadPrompt { model: self.files.text_encoder.clone(), ids, seen, context: context.clone() });
+        self.device.synchronize()?;
+        Ok(context)
+    }
+
+    /// What the eyes of the text encoder make of the pictures, each with its first token.
+    fn see(&self, ids: &[u32], edit: &[Beside]) -> Result<Vec<(Sight, usize)>> {
+        let time = Instant::now();
+        let mark = self.prompts.id(PICTURE)?;
+        // Something stands between any two of them.
+        let starts = (1..ids.len()).filter(|i| ids[*i] == mark && ids[i - 1] != mark);
+        let eyes = Eyes::load(vision::Config::qwen3_vl_4b(), &mut Weights::open(&self.files.text_encoder)?, &self.device)?;
+        let look = |(e, at): (&Beside, usize)| Ok((eyes.look(&colours(&e.view.tensor()?)?.squeeze(0)?)?, at));
+        let sights = edit.iter().zip(starts).map(look).collect::<Result<Vec<_>>>()?;
+        drop(eyes);
+        self.device.synchronize()?;
+        note(format!("the text encoder looked at {} for {:.1} s", images(edit.len()), time.elapsed().as_secs_f32()));
+        Ok(sights)
+    }
+
+    /// The latent of a picture to edit, with less at a time when the GPU is full.
+    fn encode(&mut self, picture: &ToEdit) -> Result<Tensor> {
+        let key = picture.key();
+        if let Some((_, latent)) = self.edited.iter().find(|(k, _)| *k == key) {
+            return Ok(latent.clone());
+        }
+        self.dit.sleep()?;
+        let time = Instant::now();
+        let pixels = colours(&picture.in_steps(16)?)?;
+        let encoded = |strip, area, device: &Device| Encoder::load(&mut Weights::open(&[&self.files.decoder])?, strip, device)?.encode(&pixels, area);
+        let mut latent = None;
+        for (strip, area) in PARTS {
+            match encoded(strip, area, &self.device) {
+                Err(e) if is_full(&e) => {
+                    self.device.synchronize()?;
+                    note(format!("the GPU is too full to read the image with {area} latent pixels at a time"));
+                }
+                done => {
+                    latent = Some(done?);
+                    break;
+                }
+            }
+        }
+        let latent = match latent {
+            Some(l) => l,
+            None => encoded(PARTS[0].0, PARTS[0].1, &Device::Cpu)?.to_device(&self.device)?,
+        };
+        self.device.synchronize()?;
+        note(format!("the VAE read the image in {:.1} s", time.elapsed().as_secs_f32()));
+        self.edited.push((key, latent.clone()));
+        Ok(latent)
+    }
+
+    /// `edit` has pictures to change or to take things from, instead of a new one from
+    /// nothing: the scene first, then what goes into it.
+    ///
+    /// With `renew`, only a part of the first one is made new, which must have the size of
+    /// the new picture. It says so for each square of 16 x 16 pixels, row by row. The rest
+    /// is nearly as before: whoever needs it exact puts the old pixels back.
+    ///
     /// `None` when `tell` returned false, which stops the work. `show` gets a
     /// preview after each step but the last.
     #[allow(clippy::too_many_arguments)]
     pub fn picture(
         &mut self,
         prompt: &str,
+        edit: &[Beside],
+        renew: Option<&[bool]>,
         width: usize,
         height: usize,
         steps: usize,
@@ -186,37 +284,45 @@ impl Krea2 {
         if !width.is_multiple_of(16) || !height.is_multiple_of(16) {
             candle_core::bail!("both sides must be a multiple of 16, not {width} x {height}")
         }
+        let (h, w) = (height / sampling::COMPRESSION, width / sampling::COMPRESSION);
+        if renew.is_some_and(|r| r.len() != h * w / 4 || edit.first().is_none_or(|e| (e.pixels.width, e.pixels.height) != (width, height))) {
+            candle_core::bail!("the part to make new does not fit the image")
+        }
         if !tell(Progress::Reading) {
             return Ok(None);
         }
-        let (ids, prompt_was_cut) = self.prompts.encode(prompt)?;
-        let context = match self.read.take() {
-            Some(old) if old.ids == ids && old.model == self.files.text_encoder => old.context,
-            _ => {
-                self.dit.sleep()?;
-                let mut w = Weights::open(&self.files.text_encoder)?;
-                TextEncoder::load(text::Config::qwen3_vl_4b(), &mut w, self.dtype, &self.device)?.encode(&ids)?
+        let seen: Vec<usize> = edit.iter().map(|e| e.view.width * e.view.height / (EDIT_STEP * EDIT_STEP)).collect();
+        let (ids, prompt_was_cut) = self.prompts.encode(prompt, &seen)?;
+        let keys: Vec<u64> = edit.iter().map(|e| e.pixels.key()).collect();
+        self.edited.retain(|(key, _)| keys.contains(key));
+        let edited = edit.iter().map(|e| Ok((self.encode(&e.pixels)?, e.pull))).collect::<Result<Vec<_>>>()?;
+        let kept = match renew {
+            Some(renew) => {
+                // Four latent pixels for each square.
+                let places: Vec<f32> = (0..h * w).map(|i| if renew[i / w / 2 * (w / 2) + i % w / 2] { 0.0 } else { 1.0 }).collect();
+                Some(Kept { latent: edited[0].0.to_dtype(DType::F32)?, places: Tensor::from_vec(places, (1, 1, h, w), &self.device)? })
             }
-        };
-        self.dit.rows = match &self.stress {
-            Some((words, weight)) => self.prompts.place(prompt, words)?.map(|part| dit::weighted(context.dim(1).unwrap_or(0), part, *weight)),
             None => None,
         };
-        self.read = Some(ReadPrompt { model: self.files.text_encoder.clone(), ids, context: context.clone() });
-        self.device.synchronize()?;
+        let context = self.read(ids, edit)?;
+        self.dit.rows = match &self.stress {
+            Some((words, weight)) => self.prompts.place(prompt, &seen, words)?.map(|part| dit::weighted(context.dim(1).unwrap_or(0), part, *weight)),
+            None => None,
+        };
 
-        let (h, w) = (height / sampling::COMPRESSION, width / sampling::COMPRESSION);
         let start = Tensor::from_vec(noise::torch_randn(seed, 16 * h * w), (1, 16, h, w), &self.device)?;
         // Stays for the previews, so it comes before the blocks are counted, as do the ends.
         let mut decoder = Some(Decoder::load(&mut Weights::open(&[&self.files.decoder])?, PARTS[0].0, &self.device)?);
         conv::quick(&self.device);
         self.dit.wake_ends()?;
+        // Pictures to edit come along in every block.
+        let known: usize = edit.iter().map(|e| e.pixels.width * e.pixels.height).sum();
         let size = self.dit.blocks().block_size();
-        self.dit.blocks().set_resident(self.resident.unwrap_or_else(|| fitting(&self.device, size, width * height)));
+        self.dit.blocks().set_resident(self.resident.unwrap_or_else(|| fitting(&self.device, size, width * height + known)));
         let shaken = if self.variety > 0.0 { Some(variety::shaken(&context, self.variety, seed)?) } else { None };
         let early = shaken.as_ref().map(|s| (s, variety::steps(steps)));
         let device = &self.device;
-        let latent = sampling::sample(&mut self.dit, &start, &context, early, steps, sampling::TURBO_MU, self.resident.is_none(), |n, guess| {
+        let latent = sampling::sample_edit(&mut self.dit, &start, &context, early, &edited, kept.as_ref(), steps, sampling::TURBO_MU, self.resident.is_none(), |n, guess| {
             let go_on = tell(Progress::Step(n));
             if let (true, true, Some(d), Some(guess)) = (go_on, n < steps, &decoder, guess) {
                 let time = Instant::now();

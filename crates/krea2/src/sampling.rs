@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use candle_core::{DType, Device, Result, Tensor};
 
-use crate::dit::{self, Dit};
+use crate::dit::{self, Dit, Seen};
 use crate::klein::{self, Klein};
 use crate::laps::{self, note};
 use crate::moss::{self, Moss};
@@ -222,6 +222,25 @@ pub fn sample(
     steps: usize,
     mu: f64,
     adapt: bool,
+    on_step: impl FnMut(usize, Option<&Tensor>) -> bool,
+) -> Result<Option<Tensor>> {
+    sample_edit(dit, noise, context, early, &[], None, steps, mu, adapt, on_step)
+}
+
+/// `sample` with pictures to edit in `seen`, each a latent like the noise and how many
+/// times the new picture looks at it, for LoRAs that teach Krea 2 to use them. `kept` is
+/// what stays of the old picture.
+#[allow(clippy::too_many_arguments)]
+pub fn sample_edit(
+    dit: &mut Dit,
+    noise: &Tensor,
+    context: &Tensor,
+    early: Option<(&Tensor, usize)>,
+    seen: &[(Tensor, usize)],
+    kept: Option<&Kept>,
+    steps: usize,
+    mu: f64,
+    adapt: bool,
     mut on_step: impl FnMut(usize, Option<&Tensor>) -> bool,
 ) -> Result<Option<Tensor>> {
     let (_, _, h, w) = noise.dims4()?;
@@ -231,12 +250,22 @@ pub fn sample(
         Some((c, n)) => (Some(dit.prepare_text(c)?), n),
         None => (None, 0),
     };
+    let tokens = |(latent, pull): &(Tensor, usize)| {
+        let (_, _, h, w) = latent.dims4()?;
+        Ok(Seen { tokens: patchify(latent, p)?, grid: (h / p, w / p), pull: *pull })
+    };
+    let seen = seen.iter().map(tokens).collect::<Result<Vec<_>>>()?;
     let look = |dit: &Dit, i: usize, x: &Tensor, t| {
         let context = early.as_ref().filter(|_| i < early_steps).unwrap_or(&context);
-        dit.velocity(x, context, t, (h / p, w / p))
+        dit.velocity(x, context, t, (h / p, w / p), &seen)
+    };
+    let kept = match kept {
+        // One number for each of the token's values.
+        Some(k) => Some(Kept { latent: patchify(&k.latent, p)?, places: patchify(&k.places.broadcast_as(noise.shape())?.contiguous()?, p)? }),
+        None => None,
     };
     let mut failed = None;
-    let img = walk(dit, patchify(noise, p)?, &timesteps(steps, mu), adapt, look, |n, guess| {
+    let img = walk_around(dit, patchify(noise, p)?, &timesteps(steps, mu), kept.as_ref(), adapt, look, |n, guess| {
         match guess.map(|g| unpatchify(g, p, h, w)).transpose() {
             Ok(guess) => on_step(n, guess.as_ref()),
             Err(e) => {

@@ -237,8 +237,8 @@ pub fn enhance(
     beside(device);
     let speech = Speech { prompts: Prompts::new()?, start: "" };
     let Some(text) = speech.write(&writer, &request, sight.as_ref(), seed, each)? else { return Ok(None) };
-    let (ids, _) = speech.prompts.encode(&text)?;
-    let read = ReadPrompt { model: text_encoder.to_vec(), context: writer.model.encode(&ids)?, ids };
+    let (ids, _) = speech.prompts.encode(&text, &[])?;
+    let read = ReadPrompt { model: text_encoder.to_vec(), context: writer.model.encode(&ids)?, ids, seen: Vec::new() };
     drop(writer);
     device.synchronize()?;
     Ok(Some(Enhanced { text, read: Some(read) }))

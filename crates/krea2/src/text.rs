@@ -27,6 +27,18 @@ const QWEN21_MAX: usize = 1024;
 /// Stands where a picture is.
 pub(crate) const PICTURE: &str = "<|image_pad|>";
 
+/// What Krea 2's encoder reads, with room for pictures of `seen` tokens. They have no names:
+/// the first one is the scene, the second one goes into it.
+fn asked_of_krea(prompt: &str, seen: &[usize]) -> String {
+    let pictures: String = seen.iter().map(|n| format!("<|vision_start|>{}<|vision_end|>", PICTURE.repeat(*n))).collect();
+    format!("{PREFIX}{pictures}{prompt}")
+}
+
+/// How many tokens Krea 2's encoder reads of that, with a sign around each picture.
+fn most_for_krea(seen: &[usize]) -> usize {
+    MAX_LEN + seen.iter().map(|n| n + 2).sum::<usize>()
+}
+
 /// What the user says to the 8B, with room for pictures of `seen` tokens.
 fn asked_of_qwen21(prompt: &str, seen: &[usize]) -> String {
     // Its script gives an empty prompt one space.
@@ -82,10 +94,10 @@ impl Prompts {
     }
 
     /// Which tokens of the prompt hold these words, counted as in what the text encoder
-    /// returns. `None` if they are not in it, or were cut off.
-    pub fn place(&self, prompt: &str, words: &str) -> Result<Option<Range<usize>>> {
+    /// returns. `None` if they are not in it, or were cut off. `seen` is as in `encode`.
+    pub fn place(&self, prompt: &str, seen: &[usize], words: &str) -> Result<Option<Range<usize>>> {
         let skip = Config::qwen3_vl_4b().skip;
-        Ok(self.find(&format!("{PREFIX}{prompt}"), prompt, words, MAX_LEN)?.map(|p| p.start - skip..p.end - skip))
+        Ok(self.find(&asked_of_krea(prompt, seen), prompt, words, most_for_krea(seen))?.map(|p| p.start - skip..p.end - skip))
     }
 
     /// The same for Qwen Image 2.1.
@@ -107,11 +119,13 @@ impl Prompts {
         Ok(Some(first..last + 1))
     }
 
-    /// The tokens, and whether the prompt was too long and lost its end.
-    pub fn encode(&self, prompt: &str) -> Result<(Vec<u32>, bool)> {
-        let mut ids = self.ids(&format!("{PREFIX}{prompt}"))?;
-        let cut = ids.len() > MAX_LEN;
-        ids.truncate(MAX_LEN);
+    /// The tokens, and whether the prompt was too long and lost its end. Each picture to
+    /// edit gets as many tokens as `seen` says, all of them PICTURE.
+    pub fn encode(&self, prompt: &str, seen: &[usize]) -> Result<(Vec<u32>, bool)> {
+        let mut ids = self.ids(&asked_of_krea(prompt, seen))?;
+        let most = most_for_krea(seen);
+        let cut = ids.len() > most;
+        ids.truncate(most);
         ids.extend(self.ids(SUFFIX)?);
         Ok((ids, cut))
     }

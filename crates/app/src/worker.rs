@@ -10,12 +10,12 @@ use std::time::Instant;
 use candle_core::quantized::GgmlDType;
 use candle_core::Device;
 use eframe::egui;
-use image::RgbImage;
+use image::{RgbImage, RgbaImage};
 use krea2::gpu;
 use krea2::moss_pipeline::MossImage;
 use krea2::klein_pipeline::KleinPipeline;
-use krea2::qwen21_pipeline::{rename, QwenImage21, ToEdit};
-use krea2::pipeline::{Files, Krea2, Memory, Picture, Preview, Progress, ReadPrompt};
+use krea2::qwen21_pipeline::{rename, QwenImage21, ToEdit, EDIT_STEP};
+use krea2::pipeline::{Beside, Files, Krea2, Memory, Picture, Preview, Progress, ReadPrompt};
 use krea2::write::{First, Reference, REFERENCE_STEP};
 use krea2::zimage_pipeline::ZImagePipeline;
 use seedvr2::upscale::{self, Upscaler};
@@ -225,9 +225,8 @@ impl Partly {
         Ok(Some(Partly { picture, small, patch }))
     }
 
-    fn seen(&self) -> ToEdit {
-        let img = image::DynamicImage::ImageRgb8(self.patch.seen(&self.picture)).into_rgba8();
-        ToEdit { width: img.width() as usize, height: img.height() as usize, rgba: img.into_raw() }
+    fn seen(&self) -> RgbaImage {
+        image::DynamicImage::ImageRgb8(self.patch.seen(&self.picture)).into_rgba8()
     }
 
     fn preview(&self, new: Preview) -> Preview {
@@ -244,15 +243,49 @@ impl Partly {
     }
 }
 
+fn as_it_is(img: RgbaImage) -> ToEdit {
+    ToEdit { width: img.width() as usize, height: img.height() as usize, rgba: img.into_raw() }
+}
+
+fn to_open(file: &Path) -> Result<RgbaImage, String> {
+    Ok(gallery::open(file).map_err(|e| format!("the image to edit could not be opened: {e}"))?.into_rgba8())
+}
+
+/// How much the shape of a picture may differ from the new one's and still be cut to it.
+const NEARLY: f64 = 0.08;
+/// The longest side of what Krea 2's text encoder sees of a picture.
+const VIEW: f64 = 768.0;
+
+/// For the editing LoRAs of Krea 2, as they learned it: cut to the shape of the new picture
+/// if it is nearly the same, or else small enough to lie inside it. The text encoder sees
+/// all of it, but smaller.
+fn beside(img: &RgbaImage, new: Size, pull: usize) -> Beside {
+    use image::imageops::{crop_imm, resize, FilterType::CatmullRom};
+    let (w, h) = (img.width() as f64, img.height() as f64);
+    let (across, down) = (new.w as f64 / w, new.h as f64 / h);
+    let pixels = if (across / down - 1.0).abs() <= NEARLY {
+        let scale = across.max(down);
+        let (cw, ch) = (((new.w as f64 / scale).round() as u32).clamp(1, img.width()), ((new.h as f64 / scale).round() as u32).clamp(1, img.height()));
+        let part = crop_imm(img, (img.width() - cw) / 2, (img.height() - ch) / 2, cw, ch).to_image();
+        resize(&part, new.w, new.h, CatmullRom)
+    } else {
+        let side = |v: f64, most: u32| ((v * across.min(down) / 16.0).round() as u32 * 16).clamp(16, most);
+        resize(img, side(w, new.w), side(h, new.h), CatmullRom)
+    };
+    let scale = (VIEW / w.max(h)).min(1.0);
+    let step = EDIT_STEP as f64;
+    let side = |v: f64| ((v * scale / step).round().max(1.0) * step) as u32;
+    Beside { pixels: as_it_is(pixels), view: as_it_is(resize(img, side(w), side(h), CatmullRom)), pull }
+}
+
 /// In its own shape, with about as many pixels as the new picture. Those after the first
 /// have at most a megapixel: each one takes about 2 GB of main memory for that.
 fn to_edit(file: &Path, size: Size, number: usize) -> Result<ToEdit, String> {
     let pixels = size.w * size.h;
     let pixels = if number > 0 { pixels.min(1 << 20) } else { pixels };
-    let img = gallery::open(file).map_err(|e| format!("the image to edit could not be opened: {e}"))?.into_rgba8();
+    let img = to_open(file)?;
     let (w, h) = sizes::with_shape(img.width(), img.height(), pixels);
-    let img = image::imageops::resize(&img, w, h, image::imageops::FilterType::Lanczos3);
-    Ok(ToEdit { width: w as usize, height: h as usize, rgba: img.into_raw() })
+    Ok(as_it_is(image::imageops::resize(&img, w, h, image::imageops::FilterType::Lanczos3)))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -483,9 +516,6 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
         (Some(painted), Some(file)) => Partly::new(file, painted, size).map_err(candle_core::Error::msg)?,
         _ => None,
     };
-    let first = partly.as_ref().map(|p| Ok(p.seen()));
-    let others = edit.iter().enumerate().skip(first.is_some().into()).map(|(i, f)| to_edit(f, size, i));
-    let edited: Vec<ToEdit> = first.into_iter().chain(others).collect::<Result<_, _>>().map_err(candle_core::Error::msg)?;
     let renew = partly.as_ref().map(|p| p.patch.renew());
     if let (Some(p), Some(renew)) = (&partly, &renew) {
         let [x, y, w, h] = p.patch.crop;
@@ -494,6 +524,23 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
     }
     // What is made at once.
     let made = partly.as_ref().map_or(size, |p| p.patch.size);
+    let first = partly.as_ref().map(|p| Ok(p.seen()));
+    let others = edit.iter().skip(first.is_some().into());
+    let (mut edited, mut besides) = (Vec::new(), Vec::new());
+    if family == Family::Krea2 {
+        let pictures: Vec<RgbaImage> = first.into_iter().chain(others.map(|f| to_open(f))).collect::<Result<_, _>>().map_err(candle_core::Error::msg)?;
+        // The last one has the things to take over.
+        let pull = loras.iter().filter_map(|l| models::edits_with(&l.0)).max().unwrap_or(1);
+        besides = pictures.iter().enumerate().map(|(i, p)| beside(p, made, if i + 1 == pictures.len() { pull } else { 1 })).collect();
+    } else {
+        let count = edit.len() - others.len();
+        let others = others.enumerate().map(|(i, f)| to_edit(f, size, count + i));
+        edited = first.map(|f| f.map(as_it_is)).into_iter().chain(others).collect::<Result<_, _>>().map_err(candle_core::Error::msg)?;
+    }
+    for (i, b) in besides.iter().enumerate() {
+        let (p, v) = (&b.pixels, &b.view);
+        log(&format!("editing, image {} at {} x {}, seen at {} x {}, looked at {} times", i + 1, p.width, p.height, v.width, v.height, b.pull));
+    }
     for (i, e) in edited.iter().enumerate() {
         log(&format!("editing, image {} seen at {} x {}", i + 1, e.width, e.height));
     }
@@ -516,7 +563,9 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
             if let Some(r) = read {
                 k.remember(r);
             }
-            k.picture(&prompt, w, h, steps, seed, report, show)?
+            // It knows no signs for them, only words.
+            let prompt = if besides.is_empty() { prompt.clone() } else { rename(&prompt, |n| format!("image {n}")) };
+            k.picture(&prompt, &besides, renew.as_deref(), w, h, steps, seed, report, show)?
         }
         Model::Moss(m) => {
             m.set_loras(&loras)?;
@@ -604,4 +653,24 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
         }
     }
     Ok(done(p.rgb, size, prompt, &settings, remark))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pictures_beside_a_new_one() {
+        let sizes = |w, h, new| {
+            let b = beside(&RgbaImage::new(w, h), new, 1);
+            ((b.pixels.width, b.pixels.height), (b.view.width, b.view.height))
+        };
+        let wide = Size { w: 1248, h: 832 };
+        // The same shape, or nearly.
+        assert_eq!(sizes(3000, 2000, wide), ((1248, 832), (768, 512)));
+        assert_eq!(sizes(3100, 2000, wide), ((1248, 832), (768, 480)));
+        // Another shape lies inside, and small ones are not made larger for the text encoder.
+        assert_eq!(sizes(500, 1000, wide), ((416, 832), (384, 768)));
+        assert_eq!(sizes(300, 300, wide), ((832, 832), (288, 288)));
+    }
 }

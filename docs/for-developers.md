@@ -15,15 +15,14 @@ Run the checks with `cargo test`. The scripts in `tools` make the test data, and
 
 ## Build it yourself
 
-You need Visual Studio 2022's C++ tools, Rust and the CUDA 12 toolkit (12.6 and 12.8 are known to work). In a developer shell (x64), with `CUDA_PATH` set to the toolkit and its `bin` folder first in `Path`:
+You need Visual Studio 2022's C++ tools, Rust and the CUDA 12 toolkit (12.6 and 12.8 are known to work). In a developer shell (x64), with `CUDA_PATH` set to the toolkit:
 
 ```
-$env:CUDA_COMPUTE_CAP = "80"
-cargo build --release --locked -p app --features cuda
+powershell -ExecutionPolicy Bypass -File tools\build.ps1 -Cuda $env:CUDA_PATH
 powershell -ExecutionPolicy Bypass -File tools\pack.ps1 -Cuda $env:CUDA_PATH
 ```
 
-The last line puts the program, NVIDIA's libraries and all licences into `out\Artmancer`, and makes the zip.
+The first one keeps your own folders, and with them your user name, out of the program. While you work on the code, `cargo build --release --locked -p app --features cuda` is enough, with `CUDA_COMPUTE_CAP` set to `80` and the toolkit's `bin` folder first in `Path`. The last line puts the program, NVIDIA's libraries and all licences into `out\Artmancer`, and makes the zip.
 
 ## Adding another engine, for example for AMD cards
 

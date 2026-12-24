@@ -39,9 +39,14 @@ pub struct ToEdit {
 impl ToEdit {
     /// (1, 4, height, width) from -1 to 1.
     pub(crate) fn tensor(&self) -> Result<Tensor> {
+        self.in_steps(EDIT_STEP)
+    }
+
+    /// The same, where both sides are a multiple of `step`.
+    pub(crate) fn in_steps(&self, step: usize) -> Result<Tensor> {
         let (w, h) = (self.width, self.height);
-        if w == 0 || h == 0 || !w.is_multiple_of(EDIT_STEP) || !h.is_multiple_of(EDIT_STEP) {
-            candle_core::bail!("both sides of the image to edit must be a multiple of {EDIT_STEP}, not {w} x {h}")
+        if w == 0 || h == 0 || !w.is_multiple_of(step) || !h.is_multiple_of(step) {
+            candle_core::bail!("both sides of the image to edit must be a multiple of {step}, not {w} x {h}")
         }
         let x = Tensor::from_slice(&self.rgba, (h, w, 4), &Device::Cpu)?.permute((2, 0, 1))?.to_dtype(DType::F32)?;
         ((x * (2.0 / 255.0))? - 1.0)?.unsqueeze(0)?.contiguous()

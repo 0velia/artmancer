@@ -12,6 +12,7 @@ mod mask;
 mod models;
 mod painter;
 mod person;
+mod quips;
 mod sizes;
 mod store;
 mod styles;
