@@ -166,9 +166,30 @@ The original is never changed. The result is a new image. Saying what should sta
 
 **If the image looks funky, roll again.** Editing is harder than making a new image, and the first try isn't always right. Press Generate once more: the next one is often fine.
 
-**With several images,** up to 10 with Qwen Image 2.1 and FLUX.2 Klein, each gets a number. Call them by it in your prompt, or click an image to put its name there: `The woman from <image_1> in the dress from <image_2>`. The new image gets the shape of the first one.
-
 While you edit, your words go to the model exactly as you write them, without Enhance prompt.
+
+## Combining several images
+
+Put a person into another place, or dress someone in the clothes from another image.
+
+| Model | Images in one edit |
+|---|---|
+| Qwen Image 2.1 | Up to 10. The best one for this |
+| FLUX.2 Klein | Up to 10 |
+| Krea 2 with an editing LoRA | One |
+| MOSS-Image and Z-Image | None |
+
+1. Load the first image. It decides the shape of the new one, so start with the place or the main image.
+2. Click **Add image** for each of the others. They get the numbers 2, 3 and so on.
+3. Call them by their names in your prompt. Click an image to put its name there:
+
+   `Put the woman from <image_2> into <image_1>, standing in the middle of the room, warm evening light`
+
+4. Press Generate.
+
+- **Say what comes from which image.** `The dress from <image_2>` works better than "use both images".
+- **Every image should have a job.** Leave out those you don't mention.
+- **Fewer is easier.** With two or three images the details survive best.
 
 ## Changing only a part
 

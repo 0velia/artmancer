@@ -7,6 +7,7 @@ Every version that is sent out for testing gets its own number. It is in the win
 - Krea 2 edits images when you choose a LoRA made for that, such as Identity Edit by conradlocke: one image at a time, or only a painted part of it. The app knows such a LoRA by the word "edit" in its name
 - An open drawer closes when an image starts, so the image gets the room
 - While a model loads, there is something to read. Settings, About has a switch for it
+- With several images to edit, the app counts them, and says how to name them in the prompt
 - The Styles panel says where to get Krea's moodboards, for 3,500 more styles
 - When a model file has parts the app does not know, it says so after the first block, and not after the whole file was read
 - With more than 250 words in the prompt box, a line suggests trying them without Enhance prompt, which would shorten them

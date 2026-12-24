@@ -1784,6 +1784,10 @@ impl App {
             };
             ui.horizontal(|ui| {
                 self.load_image(ui);
+                let most = self.family().most_pictures();
+                if self.edits() && most > 1 {
+                    ui.label(theme::muted(format!("{} of {most}", self.references.len()))).on_hover_text(format!("This model can use up to {most} images in one edit"));
+                }
                 if icon_button(ui, if self.references.len() > 1 { "Leave all images out" } else { "Leave the image out" }, &icons::CLOSE).clicked() {
                     self.references.clear();
                     self.enhanced = None;
@@ -2162,7 +2166,16 @@ impl App {
         if self.edits() {
             ui.horizontal(|ui| {
                 ui.set_min_height(30.0);
-                ui.label(theme::muted("Editing: your words go to the model as you write them"));
+                let mut named = false;
+                rename(&self.prompt, |_| {
+                    named = true;
+                    String::new()
+                });
+                if self.references.len() > 1 && !named {
+                    ui.label(RichText::new("Click an image to add its name here").color(theme::YELLOW));
+                } else {
+                    ui.label(theme::muted("Your words go to the model as they are"));
+                }
             });
             return;
         }
