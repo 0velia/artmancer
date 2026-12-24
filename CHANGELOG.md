@@ -12,6 +12,7 @@ Every version that is sent out for testing gets its own number. It is in the win
 - The Styles panel says where to get Krea's moodboards, for 3,500 more styles
 - When a model file has parts the app does not know, it says so after the first block, and not after the whole file was read
 - With more than 250 words in the prompt box, a line suggests trying them without Enhance prompt, which would shorten them
+- With a painted part, Upscale shows the size that really comes out, and says how to keep that of your image
 - About begins with where Artmancer comes from, and what its logo stands for
 
 ## 0.25.1 (2026-12-24)

@@ -558,6 +558,16 @@ impl App {
         if self.upscales() { self.upscale_by(self.times()) } else { None }
     }
 
+    /// Before the upscaler. With a painted part, the picture keeps its own size.
+    fn result_size(&self) -> Size {
+        self.painting().map_or(self.size, |r| r.size)
+    }
+
+    /// The picture of which only a painted part changes.
+    fn painting(&self) -> Option<&Reference> {
+        self.references.first().filter(|r| self.edits() && r.painted.is_some())
+    }
+
     fn times(&self) -> u32 {
         self.settings.times.clamp(2, 8)
     }
@@ -1547,8 +1557,9 @@ impl App {
             return false;
         }
         let times = self.times();
+        let size = self.result_size();
         let row = |n: u32| {
-            let s = self.size.times(n);
+            let s = size.times(n);
             (format!("{n}×"), format!("{} × {}", s.w, s.h))
         };
         let button = dropdown(ui, &format!("{}, {}", row(times).0, row(times).1), theme::TEXT);
@@ -1604,7 +1615,10 @@ impl App {
             self.remembered.insert(Part::Upscaler, f);
             self.save_settings();
         }
-        if times > LARGE_TIMES || self.size.times(times).megapixels() > LARGE_PICTURE {
+        if self.painting().is_some() {
+            ui.label(theme::muted("Switch it off to keep the size of your image"));
+        }
+        if times > LARGE_TIMES || self.result_size().times(times).megapixels() > LARGE_PICTURE {
             let warning = "This is very large. It takes long, and may be too much for your graphics card. If it fails, you keep the normal image.";
             ui.label(RichText::new(warning).size(13.5).color(theme::WARN));
         }
