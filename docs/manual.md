@@ -211,6 +211,15 @@ When everything else has to stay exactly the same, paint over the part that shou
 
 The result has the same size as your image, and outside the paint and its soft edge nothing changes.
 
+### In two steps
+
+One sentence rarely gets everything right. Do the large change first and the details after it:
+
+1. Combine the images: `The woman from <image_1> is hugging the plushie from <image_2>`. Roll again until you like it.
+2. Right-click the result, choose **Change a part…**, paint over the plushie's belly and write `The plushie has a red heart on its belly`.
+
+The second step can't spoil the first one, and you can add as many steps as you like. Keep **Upscale** off until the last one, because it works on the whole image and makes it larger each time.
+
 ## Upscaling
 
 Switch on **Upscale** to make every new image larger and sharper. It needs SeedVR2 7B, which is on the Downloads page.
