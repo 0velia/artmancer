@@ -1,6 +1,10 @@
+[![Artmancer. Type a prompt. Get an image. On your own PC. No Python. No setup.](docs/pictures/banner.jpg)](https://artmancer.app)
+
 # Artmancer
 
 **Unzip, start, type a prompt, get an image. No Python. No setup.**
+
+[artmancer.app](https://artmancer.app) · [Download](https://github.com/0velia/artmancer/releases) · [Help](docs/manual.md)
 
 Artmancer makes and edits images on your own Windows PC. It's a native program written in Rust, down to the code that runs the models: no Python, no ComfyUI running behind it, no nodes, no terminal, no CUDA toolkit to install. Everything it needs is in the zip, and the models are a click away inside the app. No account, no cloud: once you have your models it works offline, and nothing you type or make leaves your PC.
 
