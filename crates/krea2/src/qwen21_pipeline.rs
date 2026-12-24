@@ -10,7 +10,7 @@ use crate::laps::note;
 use crate::pipeline::{fitting, is_full, shrink, Files, Picture, Preview, Progress};
 use crate::qwen21::{Edited, Qwen21};
 use crate::qwen21_vae::{self, Decoder, Encoder};
-use crate::sampling::{self, Kept, Pace, QWEN21_COMPRESSION};
+use crate::sampling::{self, Pace, Redo, QWEN21_COMPRESSION};
 use crate::text::{Config, Prompts, TextEncoder, PICTURE};
 use crate::vision::{self, Eyes, Sight};
 use crate::weights::Weights;
@@ -231,9 +231,8 @@ impl QwenImage21 {
     /// `edit` has pictures to change or to take things from, instead of a new one from
     /// nothing. The prompt can call them <image1>, <image2> and so on.
     ///
-    /// With `renew`, only a part of the first one is made new, which must have the size of
-    /// the new picture. It says so for each square of 16 x 16 pixels, row by row. The rest
-    /// is nearly as before: whoever needs it exact puts the old pixels back.
+    /// `redo` makes only a part of an older picture new, or starts from one. What stays is
+    /// only nearly as before: whoever needs it exact puts the old pixels back.
     ///
     /// `guidance` is how hard it steers away from a picture of nothing, which takes
     /// twice the time: 1 is off, as the model is meant to be used. `None` when `tell`
@@ -243,7 +242,7 @@ impl QwenImage21 {
         &mut self,
         prompt: &str,
         edit: &[ToEdit],
-        renew: Option<&[bool]>,
+        redo: Redo,
         width: usize,
         height: usize,
         steps: usize,
@@ -257,9 +256,7 @@ impl QwenImage21 {
             candle_core::bail!("both sides must be a multiple of 16, not {width} x {height}")
         }
         let (h, w) = (height / QWEN21_COMPRESSION, width / QWEN21_COMPRESSION);
-        if renew.is_some_and(|r| r.len() != h * w || edit.first().is_none_or(|e| (e.width, e.height) != (width, height))) {
-            candle_core::bail!("the part to make new does not fit the image")
-        }
+        redo.check(edit.first().map(|e| (e.width, e.height)), width, height)?;
         if !tell(Progress::Reading) {
             return Ok(None);
         }
@@ -277,19 +274,14 @@ impl QwenImage21 {
             wanted.push(self.prompts.for_qwen21("", &seen)?.0);
         }
         let pictures = edit.iter().zip(starts).map(|(e, at)| Ok((e.tensor()?, e.key(), at))).collect::<Result<Vec<_>>>()?;
-        self.edited.retain(|(key, _)| pictures.iter().any(|p| p.1 == *key));
+        let over = redo.over.map(|(p, _)| Ok::<_, Error>((p.in_steps(16)?, p.key()))).transpose()?;
+        self.edited.retain(|(key, _)| pictures.iter().any(|p| p.1 == *key) || over.as_ref().is_some_and(|o| o.1 == *key));
         let mut edited = Vec::with_capacity(pictures.len());
         for (picture, key, at) in &pictures {
             edited.push(Edited { latent: self.encode(picture, *key)?, at: at - skip });
         }
-        let kept = match renew {
-            Some(renew) => {
-                let places: Vec<f32> = renew.iter().map(|new| if *new { 0.0 } else { 1.0 }).collect();
-                let latent = edited[0].latent.to_dtype(DType::F32)?;
-                Some(Kept { latent, places: Tensor::from_vec(places, (1, 1, h, w), &self.device)? })
-            }
-            None => None,
-        };
+        let over = over.map(|(picture, key)| self.encode(&picture, key)).transpose()?;
+        let kept = redo.kept(over.as_ref().or(edited.first().map(|e| &e.latent)), 1)?;
         let texts = self.read(wanted, skip, &pictures)?;
 
         let start = Tensor::from_vec(noise::torch_randn(seed, CHANNELS * h * w), (1, CHANNELS, h, w), &self.device)?;

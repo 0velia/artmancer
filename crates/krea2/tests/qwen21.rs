@@ -211,7 +211,7 @@ fn makes_only_a_part_new() -> Result<()> {
     let (_, _, h, w) = noise.dims4()?;
     let latent = (noise * 0.3)?.roll(1, 3)?;
     let mut run = |places: Vec<f32>| {
-        let kept = Kept { latent: latent.clone(), places: Tensor::from_vec(places, (1, 1, h, w), &Device::Cpu)? };
+        let kept = Kept { latent: latent.clone(), places: Tensor::from_vec(places, (1, 1, h, w), &Device::Cpu)?, strength: 1.0 };
         Ok::<_, candle_core::Error>(sample_qwen21(&mut m, noise, text, None, None, &[], Some(&kept), 3, Pace::Turbo, false, |_, _| true)?.expect("not stopped"))
     };
     // The left half stays.

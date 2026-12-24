@@ -6,11 +6,12 @@ use std::time::Instant;
 use candle_core::{Device, Error, Result, Tensor};
 
 use crate::flux2_vae::Decoder;
+use crate::klein_pipeline::read_picture;
 use crate::laps::note;
 use crate::moss::Moss;
 use crate::pipeline::{fitting, is_full, shrink, Files, Picture, Preview, Progress};
 use crate::qwen35::{Config, Qwen35};
-use crate::sampling::{self, MOSS_COMPRESSION};
+use crate::sampling::{self, Redo, MOSS_COMPRESSION};
 use crate::text::Prompts;
 use crate::weights::Weights;
 use crate::{conv, lora, noise, vae};
@@ -39,12 +40,14 @@ pub struct MossImage {
     loras: Vec<(PathBuf, f64)>,
     /// The last prompt and what was unwanted, already read.
     read: Vec<(Vec<u32>, Tensor)>,
+    /// The latent of the last picture to start from.
+    began: Option<(u64, Tensor)>,
 }
 
 impl MossImage {
     pub fn load(files: Files, device: &Device, tell: impl FnMut(f32)) -> Result<Self> {
         let moss = Moss::load(Weights::open(&[&files.image_model])?, 0, device, tell)?;
-        Ok(Self { files, prompts: Prompts::qwen35()?, moss, device: device.clone(), loras: Vec::new(), read: Vec::new() })
+        Ok(Self { files, prompts: Prompts::qwen35()?, moss, device: device.clone(), loras: Vec::new(), read: Vec::new(), began: None })
     }
 
     pub fn files(&self) -> &Files {
@@ -93,6 +96,8 @@ impl MossImage {
         Ok(found)
     }
 
+    /// `redo` starts from an older picture, or makes a part of it new.
+    ///
     /// `guidance` is how hard it steers away from a picture of nothing, which takes
     /// twice the time: 1 is off, for the LoRAs that need few steps. `None` when `tell`
     /// returned false. `show` gets a preview after some of the steps.
@@ -100,6 +105,7 @@ impl MossImage {
     pub fn picture(
         &mut self,
         prompt: &str,
+        redo: Redo,
         width: usize,
         height: usize,
         steps: usize,
@@ -111,6 +117,7 @@ impl MossImage {
         if !width.is_multiple_of(16) || !height.is_multiple_of(16) {
             candle_core::bail!("both sides must be a multiple of 16, not {width} x {height}")
         }
+        redo.check(None, width, height)?;
         if !tell(Progress::Reading) {
             return Ok(None);
         }
@@ -119,6 +126,11 @@ impl MossImage {
         if guidance != 1.0 {
             wanted.push(ids(&self.prompts, "")?.0);
         }
+        if let Some((picture, key)) = redo.over.map(|(p, _)| (p, p.key())).filter(|(_, key)| self.began.as_ref().is_none_or(|b| b.0 != *key)) {
+            self.moss.sleep()?;
+            self.began = Some((key, read_picture(&self.files.decoder, picture, &self.device)?));
+        }
+        let kept = redo.kept(self.began.as_ref().map(|b| &b.1), 1)?;
         let texts = self.read(wanted)?;
 
         let (h, w) = (height / MOSS_COMPRESSION, width / MOSS_COMPRESSION);
@@ -133,7 +145,7 @@ impl MossImage {
         // Fifty of them would cost more time than they are worth.
         let every = steps.div_ceil(12);
         let unwanted = texts.get(1).map(|t| (t, guidance));
-        let latent = sampling::sample_moss(&mut self.moss, &start, &texts[0], unwanted, steps, true, |n, guess| {
+        let latent = sampling::sample_moss(&mut self.moss, &start, &texts[0], unwanted, kept.as_ref(), steps, true, |n, guess| {
             let go_on = tell(Progress::Step(n));
             if let (true, true, Some(d), Some(guess)) = (go_on, n < steps && n % every == 0, &decoder, guess) {
                 let time = Instant::now();

@@ -89,7 +89,7 @@ fn steers_away_from_the_unwanted() -> Result<()> {
         x = (&x + ((&no + ((yes - &no)? * 3.0)?)? * (t[1] - t[0]))?)?;
     }
     let mut seen = Vec::new();
-    let ours = krea2::sampling::sample_moss(&mut m, &e["noise"], &e["text"], Some((&other, 3.0)), 3, true, |n, _| {
+    let ours = krea2::sampling::sample_moss(&mut m, &e["noise"], &e["text"], Some((&other, 3.0)), None, 3, true, |n, _| {
         seen.push(n);
         true
     })?;

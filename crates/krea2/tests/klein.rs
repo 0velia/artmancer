@@ -61,7 +61,7 @@ fn makes_only_a_part_new() -> Result<()> {
     let (_, _, h, w) = noise.dims4()?;
     let mut run = |kept: Option<&Kept>| Ok::<_, candle_core::Error>(sample_klein(&mut m, noise, text, Some((&(text * 0.5)?, 2.0)), &pictures, kept, 3, true, |_, _| true)?.expect("not stopped"));
     let places: Vec<f32> = (0..h * w).map(|i| if i % w < 2 { 1.0 } else { 0.0 }).collect();
-    let part = run(Some(&Kept { latent: pictures[0].clone(), places: Tensor::from_vec(places, (1, 1, h, w), &Device::Cpu)? }))?;
+    let part = run(Some(&Kept { latent: pictures[0].clone(), places: Tensor::from_vec(places, (1, 1, h, w), &Device::Cpu)?, strength: 1.0 }))?;
     let all = run(None)?;
     assert_eq!(largest_difference(&part.narrow(3, 0, 2)?, &pictures[0].narrow(3, 0, 2)?)?, 0.0);
     assert!(largest_difference(&part.narrow(3, 2, 2)?, &pictures[0].narrow(3, 2, 2)?)? > 0.1);

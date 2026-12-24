@@ -1,7 +1,7 @@
 //! A prompt in, a picture out, with FLUX.2 Klein, which also edits pictures. Its three
 //! models take turns on the GPU.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use candle_core::{DType, Device, Error, Result, Tensor};
@@ -11,7 +11,7 @@ use crate::klein::Klein;
 use crate::laps::note;
 use crate::pipeline::{fitting, is_full, shrink, Files, Picture, Preview, Progress};
 use crate::qwen21_pipeline::{images, over_white, ToEdit};
-use crate::sampling::{self, Kept};
+use crate::sampling::{self, Redo};
 use crate::text::{Config, Prompts, TextEncoder};
 use crate::weights::Weights;
 use crate::{conv, lora, noise, vae};
@@ -42,6 +42,36 @@ fn ids(prompts: &Prompts, prompt: &str) -> Result<(Vec<u32>, bool)> {
 /// the larger one.
 fn reader(width: usize) -> Config {
     Config { hidden: width / LAYERS.len(), select: LAYERS.to_vec(), ..Config::qwen3_4b() }
+}
+
+/// The latent of a picture, made by the encoder in this file of a FLUX VAE, with less at a
+/// time when the GPU is full.
+pub(crate) fn read_picture(vae: &Path, picture: &ToEdit, device: &Device) -> Result<Tensor> {
+    let time = Instant::now();
+    let picture = picture.in_steps(16)?;
+    let solid = ((picture.narrow(1, 3, 1)? + 1.0)? * 0.5)?;
+    let picture = over_white(&picture, &solid)?;
+    let encoded = |strip, device: &Device| Encoder::load(&mut Weights::open(&[vae])?, strip, device)?.encode(&picture.to_device(device)?);
+    let mut latent = None;
+    for strip in STRIPS {
+        match encoded(strip, device) {
+            Err(e) if is_full(&e) => {
+                device.synchronize()?;
+                note(format!("the GPU is too full to read the image with {strip} values at a time"));
+            }
+            done => {
+                latent = Some(done?);
+                break;
+            }
+        }
+    }
+    let latent = match latent {
+        Some(l) => l,
+        None => encoded(STRIPS[0], &Device::Cpu)?.to_device(device)?,
+    };
+    device.synchronize()?;
+    note(format!("the VAE read the image in {:.1} s", time.elapsed().as_secs_f32()));
+    Ok(latent)
 }
 
 pub struct KleinPipeline {
@@ -106,44 +136,20 @@ impl KleinPipeline {
         Ok(found)
     }
 
-    /// The latent of a picture to edit, with less at a time when the GPU is full.
+    /// The latent of a picture to edit.
     fn encode(&mut self, picture: &ToEdit) -> Result<Tensor> {
         let key = picture.key();
         if let Some((_, latent)) = self.edited.iter().find(|(k, _)| *k == key) {
             return Ok(latent.clone());
         }
         self.model.sleep()?;
-        let time = Instant::now();
-        let picture = picture.tensor()?;
-        let solid = ((picture.narrow(1, 3, 1)? + 1.0)? * 0.5)?;
-        let picture = over_white(&picture, &solid)?;
-        let encoded = |strip, device: &Device| Encoder::load(&mut Weights::open(&[&self.files.decoder])?, strip, device)?.encode(&picture.to_device(device)?);
-        let mut latent = None;
-        for strip in STRIPS {
-            match encoded(strip, &self.device) {
-                Err(e) if is_full(&e) => {
-                    self.device.synchronize()?;
-                    note(format!("the GPU is too full to read the image with {strip} values at a time"));
-                }
-                done => {
-                    latent = Some(done?);
-                    break;
-                }
-            }
-        }
-        let latent = match latent {
-            Some(l) => l,
-            None => encoded(STRIPS[0], &Device::Cpu)?.to_device(&self.device)?,
-        };
-        self.device.synchronize()?;
-        note(format!("the VAE read the image in {:.1} s", time.elapsed().as_secs_f32()));
+        let latent = read_picture(&self.files.decoder, picture, &self.device)?;
         self.edited.push((key, latent.clone()));
         Ok(latent)
     }
 
     /// `edit` has pictures to change or to take things from, instead of a new one from
-    /// nothing. With `renew`, only a part of the first one is made new, as with
-    /// `QwenImage21::picture`.
+    /// nothing. `redo` is as with `QwenImage21::picture`.
     ///
     /// `guidance` is how hard it steers away from a picture of nothing, which takes
     /// twice the time: 1 is off, as the usual Klein needs it. `None` when `tell`
@@ -153,7 +159,7 @@ impl KleinPipeline {
         &mut self,
         prompt: &str,
         edit: &[ToEdit],
-        renew: Option<&[bool]>,
+        redo: Redo,
         width: usize,
         height: usize,
         steps: usize,
@@ -166,9 +172,7 @@ impl KleinPipeline {
             candle_core::bail!("both sides must be a multiple of 16, not {width} x {height}")
         }
         let (h, w) = (height / COMPRESSION, width / COMPRESSION);
-        if renew.is_some_and(|r| r.len() != h * w || edit.first().is_none_or(|e| (e.width, e.height) != (width, height))) {
-            candle_core::bail!("the part to make new does not fit the image")
-        }
+        redo.check(edit.first().map(|e| (e.width, e.height)), width, height)?;
         if !tell(Progress::Reading) {
             return Ok(None);
         }
@@ -177,19 +181,14 @@ impl KleinPipeline {
         if guidance != 1.0 {
             wanted.push(ids(&self.prompts, "")?.0);
         }
-        let keys: Vec<u64> = edit.iter().map(ToEdit::key).collect();
+        let keys: Vec<u64> = edit.iter().chain(redo.over.map(|o| o.0)).map(ToEdit::key).collect();
         self.edited.retain(|(key, _)| keys.contains(key));
         let edited = edit.iter().map(|e| self.encode(e)).collect::<Result<Vec<_>>>()?;
         if !edit.is_empty() {
             note(format!("editing {}", images(edit.len())));
         }
-        let kept = match renew {
-            Some(renew) => {
-                let places: Vec<f32> = renew.iter().map(|new| if *new { 0.0 } else { 1.0 }).collect();
-                Some(Kept { latent: edited[0].to_dtype(DType::F32)?, places: Tensor::from_vec(places, (1, 1, h, w), &self.device)? })
-            }
-            None => None,
-        };
+        let over = redo.over.map(|(p, _)| self.encode(p)).transpose()?;
+        let kept = redo.kept(over.as_ref().or(edited.first()), 1)?;
         let texts = self.read(wanted)?;
 
         let start = Tensor::from_vec(noise::torch_randn(seed, CHANNELS * h * w), (1, CHANNELS, h, w), &self.device)?;

@@ -16,6 +16,7 @@ use krea2::moss_pipeline::MossImage;
 use krea2::klein_pipeline::KleinPipeline;
 use krea2::qwen21_pipeline::{rename, QwenImage21, ToEdit, EDIT_STEP};
 use krea2::pipeline::{Beside, Files, Krea2, Memory, Picture, Preview, Progress, ReadPrompt};
+use krea2::sampling::Redo;
 use krea2::write::{First, Reference, REFERENCE_STEP};
 use krea2::zimage_pipeline::ZImagePipeline;
 use seedvr2::upscale::{self, Upscaler};
@@ -78,7 +79,9 @@ pub struct Order {
     pub variety: f64,
     /// Pictures to change or to take things from, instead of a new one.
     pub edit: Vec<PathBuf>,
-    /// The part of the first one that is made new. The rest stays as it is.
+    /// A picture that the new one starts from, and how much of it may change, up to 1.
+    pub over: Option<(PathBuf, f64)>,
+    /// The part of either's first one that is made new. The rest stays as it is.
     pub painted: Option<Painted>,
     /// More pictures to take things from, after those in `edit`.
     pub refmod: Option<refmods::Use>,
@@ -263,6 +266,16 @@ fn as_it_is(img: RgbaImage) -> ToEdit {
 
 fn to_open(file: &Path) -> Result<RgbaImage, String> {
     Ok(gallery::open(file).map_err(|e| format!("the image to edit could not be opened: {e}"))?.into_rgba8())
+}
+
+/// In exactly this size. What sticks out of its shape is cut off, on both sides.
+fn covering(img: &RgbaImage, new: Size) -> RgbaImage {
+    use image::imageops::{crop_imm, resize, FilterType::Lanczos3};
+    let (w, h) = (img.width() as f64, img.height() as f64);
+    let scale = (new.w as f64 / w).max(new.h as f64 / h);
+    let (cw, ch) = (((new.w as f64 / scale).round() as u32).clamp(1, img.width()), ((new.h as f64 / scale).round() as u32).clamp(1, img.height()));
+    let part = crop_imm(img, (img.width() - cw) / 2, (img.height() - ch) / 2, cw, ch).to_image();
+    resize(&part, new.w, new.h, Lanczos3)
 }
 
 /// How much the shape of a picture may differ from the new one's and still be cut to it.
@@ -507,7 +520,7 @@ fn keep_reading(q: &QwenImage21, mut album: Album, pictures: &[ToEdit], file: &P
 }
 
 fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPrompt>, order: Order, stop: &AtomicBool, tell: &dyn Fn(News)) -> candle_core::Result<News> {
-    let Order { family, files, loras, prompt, style, look, character, size, steps, guidance, seed, boost, variety, edit, painted, refmod, upscale } = order;
+    let Order { family, files, loras, prompt, style, look, character, size, steps, guidance, seed, boost, variety, edit, over, painted, refmod, upscale } = order;
     let start = Instant::now();
     let time = |what: &str| log(&format!("{:7.1}s {what}", start.elapsed().as_secs_f32()));
     log(&format!("\n{} x {}, {steps} steps, seed {seed}", size.w, size.h));
@@ -546,7 +559,7 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
     if family != Family::Krea2 {
         log(&format!("guidance {guidance:.1}"));
     }
-    let partly = match (&painted, edit.first()) {
+    let partly = match (&painted, over.as_ref().map(|o| &o.0).or(edit.first())) {
         (Some(painted), Some(file)) => Partly::new(file, painted, size).map_err(candle_core::Error::msg)?,
         _ => None,
     };
@@ -558,7 +571,19 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
     }
     // What is made at once.
     let made = partly.as_ref().map_or(size, |p| p.patch.size);
-    let first = partly.as_ref().map(|p| Ok(p.seen()));
+    let begin = match &over {
+        Some((file, strength)) => {
+            let picture = match &partly {
+                Some(p) => p.seen(),
+                None => covering(&to_open(file).map_err(candle_core::Error::msg)?, made),
+            };
+            log(&format!("starting from an image, {strength:.2} of it may change"));
+            Some((as_it_is(picture), *strength))
+        }
+        None => None,
+    };
+    let redo = Redo { renew: renew.as_deref(), over: begin.as_ref().map(|(p, strength)| (p, *strength)) };
+    let first = partly.as_ref().filter(|_| over.is_none()).map(|p| Ok(p.seen()));
     let others = edit.iter().skip(first.is_some().into());
     let (mut edited, mut besides) = (Vec::new(), Vec::new());
     if family == Family::Krea2 {
@@ -615,29 +640,29 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
             }
             // It knows no signs for them, only words.
             let prompt = if besides.is_empty() { prompt.clone() } else { rename(&prompt, |n| format!("image {n}")) };
-            k.picture(&prompt, &besides, renew.as_deref(), w, h, steps, seed, report, show)?
+            k.picture(&prompt, &besides, redo, w, h, steps, seed, report, show)?
         }
         Model::Moss(m) => {
             m.set_loras(&loras)?;
-            m.picture(&prompt, w, h, steps, guidance, seed, report, show)?
+            m.picture(&prompt, redo, w, h, steps, guidance, seed, report, show)?
         }
         Model::ZImage(z) => {
             z.set_loras(&loras)?;
             z.set_variety(variety);
-            z.picture(&prompt, w, h, steps, guidance, seed, report, show)?
+            z.picture(&prompt, redo, w, h, steps, guidance, seed, report, show)?
         }
         Model::Klein(k) => {
             k.set_loras(&loras)?;
             // It knows no signs for them, only words.
             let prompt = if edited.is_empty() { prompt.clone() } else { rename(&prompt, |n| format!("image {n}")) };
-            k.picture(&prompt, &edited, renew.as_deref(), w, h, steps, guidance, seed, report, show)?
+            k.picture(&prompt, &edited, redo, w, h, steps, guidance, seed, report, show)?
         }
         Model::Qwen21(q) => {
             q.set_loras(&loras)?;
             q.set_stress(look);
             let pace = models::pace([files.image_model.as_path()].into_iter().chain(loras.iter().map(|l| l.0.as_path())));
             let prompt = if edited.is_empty() { prompt.clone() } else { rename(&prompt, |n| format!("<image{n}>")) };
-            let made = q.picture(&prompt, &edited, renew.as_deref(), w, h, steps, pace, guidance, seed, report, show)?;
+            let made = q.picture(&prompt, &edited, redo, w, h, steps, pace, guidance, seed, report, show)?;
             if let (Some(r), Some(album), true) = (&refmod, album, made.is_some()) {
                 match keep_reading(q, album, &edited[loaded..], &r.file) {
                     Ok(false) => {}
@@ -665,6 +690,9 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
     if !edit.is_empty() {
         let names: Vec<_> = edit.iter().map(|f| f.file_name().unwrap_or_default().to_string_lossy()).collect();
         settings += &format!(", edited from {}", names.join(" + "));
+    }
+    if let Some((file, strength)) = &over {
+        settings += &format!(", remixed from {} at {strength:.2}", file.file_name().unwrap_or_default().to_string_lossy());
     }
     if let Some(r) = refmod.filter(|_| family.edits()) {
         settings += &format!(", RefMod {}", r.name);
@@ -721,6 +749,15 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_to_start_from_is_cut_to_the_new_shape() {
+        // Red in the middle third, across.
+        let img = RgbaImage::from_fn(300, 100, |x, _| image::Rgba([if (100..200).contains(&x) { 255 } else { 0 }, 0, 0, 255]));
+        let new = covering(&img, Size { w: 512, h: 512 });
+        assert_eq!(new.dimensions(), (512, 512));
+        assert!(new.pixels().all(|p| p.0[0] > 200), "only the middle is left");
+    }
 
     #[test]
     fn pictures_beside_a_new_one() {

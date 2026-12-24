@@ -266,7 +266,13 @@ impl Picker {
         self.pictures.get(style.id.as_str())
     }
 
-    /// Forgets the ones that are far away: the models need the graphics card.
+    /// The panel is closed. It opens at the same place again, but the models need the
+    /// graphics card, so the examples go.
+    pub fn rest(&mut self) {
+        self.pictures.clear();
+    }
+
+    /// Forgets the ones that are far away, for the same reason.
     pub fn tidy(&mut self, shown: &[&'static Style]) {
         const MOST: usize = 150;
         self.spent = Duration::ZERO;

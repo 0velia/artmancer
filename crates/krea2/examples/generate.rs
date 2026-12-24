@@ -24,7 +24,7 @@ fn main() -> Result<()> {
         println!("{:6.1}s {p:?}", start.elapsed().as_secs_f32());
         true
     };
-    let picture = krea.picture(prompt, &[], None, number(w)?, number(h)?, sampling::TURBO_STEPS, number(seed)? as u64, tell, |_| ())?;
+    let picture = krea.picture(prompt, &[], sampling::Redo::default(), number(w)?, number(h)?, sampling::TURBO_STEPS, number(seed)? as u64, tell, |_| ())?;
     let p = picture.expect("never stopped");
     image::save_buffer(out, &p.rgb, p.width as u32, p.height as u32, image::ColorType::Rgb8).map_err(Error::wrap)?;
     println!("{:6.1}s saved {out}, {} blocks stayed on the GPU", start.elapsed().as_secs_f32(), krea.resident());

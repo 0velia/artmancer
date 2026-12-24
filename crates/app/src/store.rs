@@ -152,6 +152,10 @@ pub struct Settings {
     pub picture_first: bool,
     /// Only takes the prompt from it, even where the model could edit it.
     pub only_describe: bool,
+    /// Starts from it instead, with every kind of model.
+    pub remix: bool,
+    /// How much of it may change then, from 0 to 1.
+    pub denoise: Option<f64>,
     /// No quips while a model loads.
     pub serious: bool,
     /// The user's own instructions for it, before each had a file.
