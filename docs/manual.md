@@ -151,7 +151,7 @@ The text at the bottom shows what the model will read. The same description give
 
 ![The RefMods panel: a wall of cards, each with a picture, a name and how many pictures are in it](pictures/manual/refmods.jpg)
 
-A RefMod keeps the same person, animal, thing or look across your images. It is a small collection of reference pictures in one file, with nothing to train, and it is ready at once. The idea and the file format come from [Nougan_Nodes](https://github.com/Winnougan/Nougan_Nodes) by Winnougan.
+A RefMod keeps the same person, animal, thing, hairstyle, outfit or look across your images. It is a small collection of reference pictures in one file, with nothing to train, and it is ready at once. The idea and the file format come from [Nougan_Nodes](https://github.com/Winnougan/Nougan_Nodes) by Winnougan.
 
 RefMods work with **Qwen Image 2.1** and **FLUX.2 Klein**. With another model, the app offers to change.
 
@@ -159,19 +159,22 @@ RefMods work with **Qwen Image 2.1** and **FLUX.2 Klein**. With another model, t
 
 1. Pull out **RefMods** on the right edge, or press Ctrl+R, and click **New RefMod**.
 2. Choose 1 to 10 pictures. You can also drop them on the open panel.
-3. Give it a name, choose **Character** or **Style**, and click **Save**.
+3. Give it a name, choose what it's for, **Character**, **Hairstyle**, **Clothing** or **Style**, and click **Save**.
 
 **Use one**
 
 1. Click its card. A second click takes it off again.
-2. Write your prompt. For a character, use the name: `Old Knight eats noodles at a street stall`. For a style, write only what the image should show.
+2. Write your prompt. For a character, use the name: `Old Knight eats noodles at a street stall`. For a hairstyle or clothes, say who has them: `a woman reading on a train`. For a style, write only what the image should show.
 3. Press Generate.
 
 - **The slider** sets how long the RefMod is looked at while the image is made. 1 is until the end, for the most likeness. At 0.6, the last part of the way follows only your prompt, which gives more freedom.
 - **Good pictures matter most:** 5 good ones are better than 10 bad ones. Take sharp ones of about 1000 × 1000 pixels or more, where the face is easy to see. The app marks those that are small.
-- **Four or five are right for most**, for example the face from the front and from the side, and the whole figure. More than seven don't make it better, only slower.
+- **Three angles make a good character:** from the front, in profile, and a close-up of the face. The other pictures are up to you.
+- **For clothes, vary them.** Four or five different clothes in the same style teach more than the same ones five times. For one exact outfit, load its picture and use [Combining several images](#combining-several-images) instead.
+- **Four or five pictures are right for most.** More than seven don't make it better, only slower.
 - **Mind the light.** It's what a RefMod passes on most strongly. Four or five overly bright pictures make every image look as if it was taken with a direct flash. For a style, choose pictures with the light you want. For a character, choose even, soft light, or different light in each picture, and say in your prompt what light the image should have. If it's still too much, tune it down with the slider.
 - **Different clothes?** Say so in the prompt: `wearing a red raincoat`.
+- **New hair or clothes for someone you have already?** Load their image, choose **Edit**, and click the card of the hairstyle or the clothes.
 - **Together with your own images.** You can load images to edit as well. They come first, and together there can be 10.
 - **Change or delete one** with the pencil that appears on its card.
 - While you use one, your words go to the model without Enhance prompt.

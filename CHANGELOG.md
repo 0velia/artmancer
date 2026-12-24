@@ -4,7 +4,7 @@ Every version that is sent out for testing gets its own number. It is in the win
 
 ## 0.27.0
 
-- RefMods, in a panel of their own on the right edge (Ctrl+R): keep a person, an animal, a thing or a look across your images, from 1 to 10 pictures and without any training. Works with Qwen Image 2.1 and FLUX.2 Klein
+- RefMods, in a panel of their own on the right edge (Ctrl+R): keep a person, an animal, a thing, a hairstyle, clothes or a look across your images, from 1 to 10 pictures and without any training. Works with Qwen Image 2.1 and FLUX.2 Klein
 - Opens RefMod files made with Nougan_Nodes for ComfyUI when their pictures are inside. After its first image with Qwen Image 2.1, your own RefMod can be opened there too
 - Remix, or image to image, with every model: your image is the start, and the Denoise slider sets how much of it may change. Painting over a part works with it too, so MOSS-Image, Z-Image and Krea 2 without an editing LoRA can now change only a part
 - The style slider is there for every model, and each remembers its own value

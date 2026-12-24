@@ -36,6 +36,8 @@ const CARD: u32 = 400;
 pub enum Kind {
     #[default]
     Character,
+    Hairstyle,
+    Clothing,
     Style,
 }
 
@@ -43,6 +45,8 @@ impl Kind {
     pub fn name(self) -> &'static str {
         match self {
             Self::Character => "Character",
+            Self::Hairstyle => "Hairstyle",
+            Self::Clothing => "Clothing",
             Self::Style => "Style",
         }
     }
@@ -371,6 +375,8 @@ pub fn told(prompt: &str, name: &str, kind: Kind, first: usize, count: usize) ->
     };
     let line = match kind {
         Kind::Character => format!("The main character of the new image is {}, exactly the one shown in {all}. Keep the same identity and face.", name.trim()),
+        Kind::Hairstyle => format!("Give the main character of the new image the hairstyle shown in {all}: the same cut, length, colour and texture. Take only the hair from there, not the face, clothes, light or place."),
+        Kind::Clothing => format!("Dress the main character of the new image in the clothing style shown in {all}: the same kind of cut, materials, colours and details. Take only the clothes from there, not the person, light or place."),
         Kind::Style => format!("Make the new image in the visual style of {all}: the same technique, colours and light. Take only the style from there, not the people, things or places."),
     };
     format!("{line} {}", prompt.trim())
@@ -465,6 +471,8 @@ mod tests {
     fn says_what_the_pictures_are_for() {
         let who = told("he eats noodles", "Old Knight", Kind::Character, 2, 3);
         assert_eq!(who, "The main character of the new image is Old Knight, exactly the one shown in <image_2>, <image_3> and <image_4>. Keep the same identity and face. he eats noodles");
+        assert!(told("a woman", "Braids", Kind::Hairstyle, 1, 2).contains("hairstyle shown in <image_1> and <image_2>: "));
+        assert!(told("a woman", "Raincoats", Kind::Clothing, 1, 1).contains("clothing style shown in <image_1>: "));
         assert!(told("a cat", "Rain", Kind::Style, 1, 1).contains("style of <image_1>: "));
         let own = "the knight from <image_3> eats noodles";
         assert_eq!(told(own, "Old Knight", Kind::Character, 2, 3), own);

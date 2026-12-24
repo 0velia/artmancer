@@ -164,7 +164,7 @@ impl RefModPanel {
         let matching = self.shelf.matching();
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            let all = [(None, "All", "Everything you have"), (Some(Kind::Character), "Characters", "Someone or something that stays the same"), (Some(Kind::Style), "Styles", "Only the look is taken from these")];
+            let all = [(None, "All", "Everything you have"), (Some(Kind::Character), "Characters", "Someone or something that stays the same"), (Some(Kind::Hairstyle), "Hair", "Only the hair is taken from these"), (Some(Kind::Clothing), "Clothes", "Only the clothes are taken from these"), (Some(Kind::Style), "Styles", "Only the look is taken from these")];
             if let Some(only) = choices(ui, self.shelf.only, &all) {
                 self.shelf.only = only;
             }
@@ -249,12 +249,14 @@ impl RefModPanel {
                 name.request_focus();
             }
             ui.add_space(8.0);
-            let kinds = [(Kind::Character, "Character", "A person, an animal or a thing that stays the same"), (Kind::Style, "Style", "Only the look is taken: technique, colours and light")];
+            let kinds = [(Kind::Character, "Character", "A person, an animal or a thing that stays the same"), (Kind::Hairstyle, "Hairstyle", "Only the hair is taken"), (Kind::Clothing, "Clothing", "Only the clothes are taken"), (Kind::Style, "Style", "Only the look is taken: technique, colours and light")];
             if let Some(kind) = choices(ui, form.kind, &kinds) {
                 form.kind = kind;
             }
             ui.label(theme::muted(match form.kind {
-                Kind::Character => "For someone or something that stays the same. Use the name in your prompt.",
+                Kind::Character => "For someone or something that stays the same. Best from three angles: the front, the profile and a close-up of the face. Use the name in your prompt.",
+                Kind::Hairstyle => "For hair that anyone can wear. Show it from the front, the side and the back. Your prompt says who has it.",
+                Kind::Clothing => "For a way of dressing. Take 4 or 5 different clothes in the same style, not the same ones 5 times. Your prompt says who wears them.",
                 Kind::Style => "For a look. Only technique, colours and light are taken.",
             }));
             ui.add_space(10.0);
