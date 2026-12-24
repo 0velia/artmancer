@@ -1,10 +1,11 @@
 //! One line to read while a model loads. They laugh about what everyone went through with
 //! nodes and packages, never about the people who made them.
 
-const QUIPS: [&str; 25] = [
-    // The first two are Ovelia's.
+const QUIPS: [&str; 26] = [
+    // The first three are Ovelia's.
     "Fixing one will break two. Not here.",
     "My heart still races before I type git pull.",
+    "You know what they say about seeds: you reap what you sow.",
     "No git pull was needed for this image.",
     "Requirements: you, and a graphics card.",
     "pip install patience: already satisfied.",
