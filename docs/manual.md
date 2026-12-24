@@ -121,7 +121,14 @@ Pull out **Styles** on the right edge, or press Ctrl+L. There are over 1,100, ea
 
 The style is added around your prompt, so write only what should be in the image. With Krea 2 and Qwen Image 2.1, a slider sets how much the style counts. Very high values can change what the image shows.
 
-Settings, **Styles** explains how to add Krea's moodboards, more than 3,500 further looks.
+### More styles: Krea's moodboards
+
+There are more than 3,500 further looks, made by Krea and its users. They aren't part of Artmancer, so you get them yourself, once:
+
+1. Open the page of [ComfyUI Krea Moodboards Local](https://github.com/ANe5s/ComfyUI-Krea-Moodboards-Local) by ANe5s. Click **Code**, then **Download ZIP**, and unpack it. You don't need ComfyUI for this. If you already have it as a ComfyUI node, skip this step.
+2. In Artmancer, open Settings, **Styles**, and choose that folder.
+
+They then show up in the Styles panel, in the list at its top.
 
 ## Characters
 
