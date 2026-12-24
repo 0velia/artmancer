@@ -209,7 +209,7 @@ When everything else has to stay exactly the same, paint over the part that shou
 - **Close-up** gives small things like hands, faces and text more detail. Switch it off when the change depends on something far away in the image.
 - **Soft edge** sets how far the new part fades into the old one.
 
-The result has the same size as your image, and outside the paint and its soft edge nothing changes.
+With **Upscale** off, the result has the same size as your image, and outside the paint and its soft edge nothing changes. With it on, the image gets larger, and new details in the paint get finer, too.
 
 ### In two steps
 
@@ -218,7 +218,7 @@ One sentence rarely gets everything right. Do the large change first and the det
 1. Combine the images: `The woman from <image_1> is hugging the plushie from <image_2>`. Roll again until you like it.
 2. Right-click the result, choose **Change a part…**, paint over the plushie's belly and write `The plushie has a red heart on its belly`.
 
-The second step can't spoil the first one, and you can add as many steps as you like. **Upscale** in the first step is worth it: a larger image has more pixels for small things, such as the stitches around the heart. Then switch it off, or every step makes the image larger again.
+The second step can't spoil the first one, and you can add as many steps as you like. **Upscale** in the first step is worth it: a larger image has more pixels for small things, such as the stitches around the heart. After that it is up to you: every step with Upscale on makes the image larger again.
 
 ## Upscaling
 
