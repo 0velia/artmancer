@@ -162,7 +162,9 @@ This works with **Qwen Image 2.1** and **FLUX.2 Klein**. **Krea 2** can edit too
 
 The original is never changed. The result is a new image. Saying what should stay helps.
 
-**Moving someone to another place?** Describe the pose too: `The same person sitting upright on a chair in a cafe, both hands around a cup`. What you don't mention stays as it was, so a hand that leaned on a fence may end up in the middle of a table. If an arm or a hand looks wrong, press Generate again: the next try is often fine.
+**Moving someone to another place?** Describe the pose too: `The same person sitting upright on a chair in a cafe, both hands around a cup`. What you don't mention stays as it was, so a hand that leaned on a fence may end up in the middle of a table.
+
+**If the image looks funky, roll again.** Editing is harder than making a new image, and the first try isn't always right. Press Generate once more: the next one is often fine.
 
 **With several images,** up to 10, each gets a number. Call them by it in your prompt, or click an image to put its name there: `The woman from <image_1> in the dress from <image_2>`. The new image gets the shape of the first one.
 
