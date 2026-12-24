@@ -173,6 +173,11 @@ impl RefModPanel {
         ui.add_space(6.0);
         if matching.is_empty() && !self.shelf.all.is_empty() {
             ui.label(theme::muted("No RefMod like that"));
+        } else if !matching.is_empty() {
+            ui.label(match used.and_then(|u| self.shelf.called(u)) {
+                Some(r) => theme::muted(format!("{} is in use. Its slider is on the left", r.name)),
+                None => theme::muted("Click a card to use it").color(theme::YELLOW),
+            });
         }
         ui.spacing_mut().item_spacing = Vec2::splat(GAP);
         let width = ui.available_width() - 14.0;
