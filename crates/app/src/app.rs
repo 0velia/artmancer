@@ -188,6 +188,12 @@ pub struct App {
     enhanced: Option<String>,
     /// Make the picture as soon as the prompt is written.
     then_generate: bool,
+    /// How many images one press of Generate makes, each with its own seed.
+    images: u32,
+    /// Which of how many the next one is.
+    turn: (u32, u32),
+    /// What is being made, for the ones after it.
+    order: Option<Box<Order>>,
     worker: Worker,
     pub settings: Settings,
     pub found: Found,
@@ -253,6 +259,9 @@ impl App {
             show_reference: false,
             pace: None,
             then_generate: false,
+            images: 1,
+            turn: (1, 1),
+            order: None,
             worker: Worker::start(cc.egui_ctx.clone()),
             settings,
             found: Found::default(),
@@ -315,6 +324,9 @@ impl App {
                 self.refer_to(ctx, f);
             }
             self.prompt = "blonde hair".into();
+        }
+        if mode == "images" {
+            (self.images, self.turn, self.stage) = (4, (2, 4), Stage::Working(Progress::Step(3)));
         }
         if mode == "remix" {
             self.settings.remix = true;
@@ -551,7 +563,7 @@ impl App {
         // The new image gets the room.
         self.drawer = None;
         let loras = self.loras().clone();
-        self.worker.start_job(Job::Picture(Box::new(Order {
+        let order = Box::new(Order {
             family,
             files,
             loras,
@@ -570,7 +582,29 @@ impl App {
             over: self.references.first().filter(|_| self.remixes()).map(|r| (r.file.clone(), self.denoise())),
             painted: self.references.first().filter(|_| self.edits() || self.remixes()).and_then(|r| Some(r.painted.as_ref()?.0.clone())),
             upscale: self.upscale(),
-        })));
+        });
+        self.order = (self.turn.0 < self.turn.1).then(|| order.clone());
+        self.worker.start_job(Job::Picture(order));
+    }
+
+    /// The next of several, if there is one. It is like the first, whatever was changed since.
+    fn next_image(&mut self) {
+        let Some(mut order) = self.order.take() else {
+            self.turn = (1, 1);
+            return;
+        };
+        self.turn.0 += 1;
+        if self.settings.character.on && self.settings.character.every {
+            // Someone new needs new words.
+            return self.go();
+        }
+        let seed = if self.keep_seed { (order.seed as u32).wrapping_add(1) } else { new_seed() };
+        order.seed = seed.into();
+        self.last_seed = Some(seed);
+        self.stage = Stage::Loading("the model", 0.0);
+        self.making = Some((order.size, order.steps));
+        self.order = (self.turn.0 < self.turn.1).then(|| order.clone());
+        self.worker.start_job(Job::Picture(order));
     }
 
     /// The other models make different images by themselves.
@@ -1011,6 +1045,7 @@ impl App {
                     self.gallery.add(file, prompt, size, self.last_seed.map(u64::from), texture, before);
                     self.preview = None;
                     self.stage = Stage::Idle;
+                    self.next_image();
                 }
                 News::Prompt(text, false) => self.prompt = text,
                 News::Prompt(text, true) => {
@@ -1030,6 +1065,8 @@ impl App {
                     }
                     self.preview = None;
                     self.stage = Stage::Idle;
+                    // Stop is for all of them.
+                    (self.order, self.turn) = (None, (1, 1));
                     if let News::Failed(e) = news {
                         self.notice = Some(e);
                     }
@@ -1483,6 +1520,7 @@ impl App {
             if working {
                 self.worker.stop();
             } else {
+                self.turn = (1, self.images);
                 self.go();
             }
         }
@@ -1573,6 +1611,7 @@ impl App {
                 self.refmod_line(ui);
                 self.lora_line(ui);
                 self.upscale_menu(ui);
+                self.images_line(ui);
                 self.reference_line(ui);
                 if self.advanced(ui) {
                     for (part, title) in files {
@@ -1719,6 +1758,20 @@ impl App {
             self.save_settings();
         }
         true
+    }
+
+    fn images_line(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(4.0);
+        line(ui, "Images", |ui| {
+            let hint = "How many images one press of Generate makes, one after another. Each has its own seed";
+            let kinds = [(1, "1", hint), (2, "2", hint), (4, "4", hint), (8, "8", hint), (20, "20", hint)];
+            if let Some(images) = choices(ui, self.images, &kinds) {
+                self.images = images;
+            }
+            if self.turn.1 > 1 && !matches!(self.stage, Stage::Idle) {
+                ui.label(theme::muted(format!("Making {} of {}. Stop ends them all", self.turn.0, self.turn.1)));
+            }
+        });
     }
 
     fn upscale_choices(&mut self, ui: &mut egui::Ui) {
@@ -2338,7 +2391,7 @@ impl App {
                     } else if self.settings.refmod_strength.unwrap_or(1.0) < 0.695 {
                         ui.label(theme::muted("Hardly shows below 0.7"));
                     } else if r.kind == refmods::Kind::Character {
-                        ui.label(theme::muted("Say who it is in your prompt"));
+                        ui.label(theme::muted("Say who it is, and what they wear"));
                     } else {
                         ui.label(theme::muted("Your prompt says what to show"));
                     }

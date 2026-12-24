@@ -56,6 +56,7 @@ pub struct Upscale {
     pub times: u32,
 }
 
+#[derive(Clone)]
 pub struct Order {
     pub family: Family,
     pub files: Files,

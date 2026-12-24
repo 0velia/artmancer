@@ -16,6 +16,7 @@ Everything the app can do, from the first start to fixing problems. You need onl
 - [Combining several images](#combining-several-images)
 - [Changing only a part](#changing-only-a-part)
 - [Upscaling](#upscaling)
+- [Several images at once](#several-images-at-once)
 - [Gallery and saved images](#gallery-and-saved-images)
 - [Advanced: steps, guidance, seed, variety](#advanced)
 - [Keyboard](#keyboard)
@@ -179,6 +180,8 @@ RefMods work with **Qwen Image 2.1** and **FLUX.2 Klein**. With another model, t
 - **Change or delete one** with the pencil that appears on its card.
 - While you use one, your words go to the model without Enhance prompt.
 
+**The same person several times?** If you see your evil clone, roll with it: some seeds put the same character in twice, and a new seed gets rid of them. It also helps to describe one person, with their hair and what they wear. When the prompt leaves that open, the model may take each of your pictures for someone else.
+
 **RefMods from ComfyUI.** Choose a RefMod file under New RefMod, or drop it on the window. The app makes a copy and leaves yours as it is. It opens all that have their pictures inside, such as those for Qwen Image 2.1. Those for Krea 2 only have tiny copies in them, so make a new one from the original pictures.
 
 **The other way round.** Yours are in `user\refmods`, one file for each, so you can copy and share them. After its first image with Qwen Image 2.1, a RefMod can be opened by Nougan's nodes for that model too. The pictures are inside the file, so whoever gets it can see them.
@@ -294,6 +297,10 @@ Switch on **Upscale** to make every new image larger and sharper. It needs SeedV
 - For an image you already have, right-click it and choose **Upscale**.
 
 To save time, look for a good image with Upscale off, then upscale only that one. **Preview**, then **Compare**, shows before and after of an image you have just upscaled.
+
+## Several images at once
+
+**Images** sets how many images one press of Generate makes: 1, 2, 4, 8 or 20. They are made one after another, so they need no more graphics memory than one. All of them use the prompt and settings from when you pressed the button, and each gets its own seed. With a **Fixed** seed, the number goes up by one each time. If the Character panel makes someone new for every image, that happens here too. **Stop** ends them all, and finished images are kept.
 
 ## Gallery and saved images
 
