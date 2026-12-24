@@ -180,7 +180,7 @@ Put a person into another place, or dress someone in the clothes from another im
 | MOSS-Image and Z-Image | None |
 
 1. Load the first image. It decides the shape of the new one, so start with the place or the main image.
-2. Click **Add image** for each of the others. They get the numbers 2, 3 and so on.
+2. Click the **plus** beside it for each of the others. They get the numbers 2, 3 and so on.
 3. Call them by their names in your prompt. Click an image to put its name there:
 
    `Put the woman from <image_2> into <image_1>, standing in the middle of the room, warm evening light`

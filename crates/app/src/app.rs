@@ -1782,14 +1782,17 @@ impl App {
                 return self.load_image(ui);
             };
             ui.horizontal(|ui| {
-                self.load_image(ui);
-                let most = self.family().most_pictures();
                 if self.edits() {
-                    ui.label(theme::muted(format!("{} of {most}", self.references.len()))).on_hover_text(if self.family() == Family::Krea2 {
+                    ui.set_min_height(30.0);
+                    let most = self.family().most_pictures();
+                    let count = format!("{} of {most} images", self.references.len());
+                    ui.label(count).on_hover_text(if self.family() == Family::Krea2 {
                         "Krea 2 can use two images: first the place, then who or what goes there".into()
                     } else {
                         format!("This model can use up to {most} images in one edit")
                     });
+                } else {
+                    self.load_image(ui);
                 }
                 if icon_button(ui, if self.references.len() > 1 { "Leave all images out" } else { "Leave the image out" }, &icons::CLOSE).clicked() {
                     self.references.clear();
@@ -1917,10 +1920,13 @@ impl App {
         }
     }
 
-    /// The pictures to edit, each with its number. A click puts its name in the prompt.
+    /// The pictures to edit, each with its number, and a place for the next one. A click puts
+    /// its name in the prompt.
     fn numbered(&mut self, ui: &mut egui::Ui, side: f32) {
         let (mut named, mut gone) = (None, None);
         let several = self.references.len() > 1;
+        let room = self.references.len() < self.family().most_pictures();
+        let mut add = false;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::splat(6.0);
             for (i, r) in self.references.iter().enumerate() {
@@ -1955,7 +1961,24 @@ impl App {
                     named = Some(i + 1);
                 }
             }
+            if room {
+                let next = self.references.len() + 1;
+                let (area, tile) = ui.allocate_exact_size(Vec2::splat(side), Sense::click());
+                let ink = if pointed(&tile) { theme::TEXT } else { theme::YELLOW };
+                ui.painter().rect_stroke(area, 0.0, Stroke::new(1.0, theme::LINE), StrokeKind::Inside);
+                for size in [Vec2::new(22.0, 4.0), Vec2::new(4.0, 22.0)] {
+                    ui.painter().rect_filled(Rect::from_center_size(area.center() - Vec2::new(0.0, 9.0), size), 0.0, ink);
+                }
+                let below = area.center_bottom() - Vec2::new(0.0, 17.0);
+                ui.painter().text(below, Align2::CENTER_CENTER, format!("Image {next}"), FontId::proportional(13.0), theme::TEXT);
+                tile.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Add image {next}")));
+                add = tile.on_hover_text(format!("Add another image to combine, as {}. You can also drop it on the window.", name_of(next))).clicked();
+            }
         });
+        if add {
+            self.pick_images(&ui.ctx().clone());
+            return;
+        }
         if let Some(n) = named {
             self.name_in_prompt(&ui.ctx().clone(), n);
         }
@@ -2188,14 +2211,16 @@ impl App {
         } else {
             "Writes the prompt from an image, with or without your words. You can also drop one on the window."
         };
-        let adds = self.edits();
-        let room = !adds || self.references.len() < self.family().most_pictures();
-        if action(ui, &icons::LOAD, if adds { "Add image" } else { "Load image" }, room).on_hover_text(hint).clicked() {
-            let kinds = ["png", "jpg", "jpeg"];
-            let dialog = rfd::FileDialog::new().set_title("Reference image").add_filter("Image", &kinds);
-            let files = if self.can_edit() { dialog.pick_files() } else { dialog.pick_file().map(|f| vec![f]) };
-            self.add_references(&ui.ctx().clone(), files.unwrap_or_default());
+        if action(ui, &icons::LOAD, "Load image", true).on_hover_text(hint).clicked() {
+            self.pick_images(ui.ctx());
         }
+    }
+
+    fn pick_images(&mut self, ctx: &egui::Context) {
+        let kinds = ["png", "jpg", "jpeg"];
+        let dialog = rfd::FileDialog::new().set_title("Reference image").add_filter("Image", &kinds);
+        let files = if self.can_edit() { dialog.pick_files() } else { dialog.pick_file().map(|f| vec![f]) };
+        self.add_references(ctx, files.unwrap_or_default());
     }
 
     fn enhance_row(&mut self, ui: &mut egui::Ui) {
