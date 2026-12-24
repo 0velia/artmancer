@@ -2046,7 +2046,8 @@ impl App {
                     d if d < 0.375 => "Keeps nearly everything",
                     d if d < 0.525 => "Same things, new look",
                     d if d < 0.675 => "Same composition, new things",
-                    d if d < 0.95 => "Keeps rough shapes",
+                    d if d < 0.775 => "Keeps rough shapes",
+                    d if d < 0.975 => "Hardly a trace of it",
                     _ => "Keeps nothing of it",
                 }));
             });

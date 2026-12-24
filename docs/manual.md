@@ -227,7 +227,8 @@ While you edit, your words go to the model exactly as you write them, without En
 | Up to 0.35 | As little as possible changes: texture, light, small details |
 | 0.4 to 0.5 | The same things in a new look: a photo turns into a painting |
 | 0.55 to 0.65 | The composition stays, but faces, people and things can become new ones. A good start is 0.6 |
-| 0.7 to 0.95 | The composition changes too, a lot from 0.8 on. Only rough shapes and colours stay |
+| 0.7 to 0.75 | The composition changes too. Rough shapes and colours stay |
+| 0.8 to 0.95 | Hardly a trace of the old composition: a new image with the same idea |
 | 1 | Nothing stays, as without the image |
 
 Every model reacts a little differently, so try two or three values with the same seed. The new image takes the shape of yours. A style, a LoRA and Upscale work here too.
