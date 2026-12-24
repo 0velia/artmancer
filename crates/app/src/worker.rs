@@ -1047,13 +1047,13 @@ mod tests {
     fn vulkan_headless_e2e() {
         let model_dir = std::env::var("ARTMANCER_VULKAN_MODEL_DIR")
             .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from(r"F:\Artmancer\models\z_image_turbo"));
+            .unwrap_or_else(|_| PathBuf::from("models/z_image_turbo"));
         let out_v02 = std::env::var("ARTMANCER_VULKAN_OUT")
             .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from(r"F:\Artmancer\amd-port\results\images\C04-rust-zimage.png"));
+            .unwrap_or_else(|_| std::env::temp_dir().join("artmancer-vulkan-e2e.png"));
         let out_repeat = std::env::var("ARTMANCER_VULKAN_OUT_REPEAT")
             .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from(r"F:\Artmancer\amd-port\results\images\C04-rust-repeat.png"));
+            .unwrap_or_else(|_| std::env::temp_dir().join("artmancer-vulkan-repeat.png"));
 
         let backend = BackendDevice::open(BackendKind::Vulkan).expect("open Vulkan device");
         println!("device_open: {}", backend.memory_note());
@@ -1161,5 +1161,76 @@ mod tests {
         }
         drop(model);
         println!("after_drop{}", backend.memory_note());
+    }
+
+    #[test]
+    #[ignore = "C06 controlled benchmark on RX 6800 Vulkan0"]
+    fn vulkan_c06_benchmark() {
+        let model_dir = std::env::var("ARTMANCER_VULKAN_MODEL_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from("models/z_image_turbo"));
+        let out_dir = std::env::var("ARTMANCER_BENCH_OUT_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| std::env::temp_dir().join("artmancer-vulkan-bench"));
+        let width: usize = std::env::var("ARTMANCER_BENCH_WIDTH")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(512);
+        let height: usize = std::env::var("ARTMANCER_BENCH_HEIGHT")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(512);
+        let runs: usize = std::env::var("ARTMANCER_BENCH_RUNS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1);
+        let tag = std::env::var("ARTMANCER_BENCH_TAG").unwrap_or_else(|_| "bench".to_string());
+
+        std::fs::create_dir_all(&out_dir).expect("create bench out dir");
+        let backend = BackendDevice::open(BackendKind::Vulkan).expect("open Vulkan device");
+
+        let files = Files {
+            image_model: model_dir.join("z_image_turbo_int8_convrot.safetensors"),
+            text_encoder: vec![model_dir.join("Qwen3-4B-Instruct-2507-Q4_K_M.gguf")],
+            decoder: model_dir.join("ae.safetensors"),
+        };
+        let t_load = Instant::now();
+        let mut model = Model::load(Family::ZImage, &files, &backend, |_| {}).expect("load Z-Image Turbo");
+        let load_s = t_load.elapsed().as_secs_f64();
+
+        let prompt = "A red ceramic teapot on a wooden table in warm morning sunlight, sharp focus, natural photo";
+        for i in 0..runs {
+            let t_gen = Instant::now();
+            let pic = model
+                .generate(
+                    PictureRequest {
+                        files: &files,
+                        loras: &[],
+                        prompt,
+                        edited: &[],
+                        renew: None,
+                        width,
+                        height,
+                        steps: 8,
+                        guidance: 1.0,
+                        seed: 42,
+                        boost: 0.0,
+                        variety: 0.0,
+                        look: None,
+                        read: None,
+                    },
+                    |_| true,
+                    |_| {},
+                )
+                .expect("generate benchmark image")
+                .expect("not cancelled");
+            let gen_s = t_gen.elapsed().as_secs_f64();
+            assert_eq!((pic.width, pic.height), (width, height));
+            assert_eq!(pic.rgb.len(), width * height * 3);
+            let out_path = out_dir.join(format!("{tag}_run{i}_{width}x{height}.png"));
+            let img = RgbImage::from_raw(pic.width as u32, pic.height as u32, pic.rgb).expect("valid RGB");
+            img.save(&out_path).expect("save benchmark image");
+            println!("BENCH_RUN idx={i} load_s={load_s:.3} gen_s={gen_s:.3} out={}", out_path.display());
+        }
     }
 }

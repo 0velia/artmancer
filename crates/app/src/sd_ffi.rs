@@ -518,10 +518,13 @@ mod tests {
 
     #[test]
     fn invalid_model_path_reports_error_cleanly() {
+        let model_dir = std::env::var("ARTMANCER_VULKAN_MODEL_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|_| std::env::temp_dir().join("artmancer-missing-models"));
         let files = Files {
-            image_model: Path::new(r"F:\Artmancer\models\z_image_turbo\NONEXISTENT.safetensors").to_path_buf(),
-            text_encoder: vec![Path::new(r"F:\Artmancer\models\z_image_turbo\Qwen3-4B-Instruct-2507-Q4_K_M.gguf").to_path_buf()],
-            decoder: Path::new(r"F:\Artmancer\models\z_image_turbo\ae.safetensors").to_path_buf(),
+            image_model: model_dir.join("NONEXISTENT.safetensors"),
+            text_encoder: vec![model_dir.join("Qwen3-4B-Instruct-2507-Q4_K_M.gguf")],
+            decoder: model_dir.join("ae.safetensors"),
         };
         let err = match SdVulkanModel::load(files, "vulkan0") {
             Ok(_) => panic!("missing diffusion model must fail"),

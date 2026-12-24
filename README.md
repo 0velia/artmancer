@@ -53,6 +53,7 @@ It uses the model files you already have, such as the ones for ComfyUI. Point it
 
 - Windows 10 or 11, 64-bit
 - An NVIDIA graphics card, RTX 30 series or newer, with a recent driver. Tested on an RTX 4070 Super with 12 GB and 64 GB of main memory. Reports from other cards are very welcome
+- **AMD / Vulkan (experimental portable build):** See [README_AMD.md](README_AMD.md) for the Windows-x64 Vulkan build targeting AMD RDNA2 (validated on Radeon RX 6800; no CUDA, Python, or ComfyUI required)
 - 6 to 19 GB of free space for each model
 
 ## Install
