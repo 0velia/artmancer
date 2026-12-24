@@ -24,7 +24,7 @@ use crate::gallery;
 use crate::mask::{Painted, Patch};
 use crate::models::{self, Family, Found, Known, Part};
 use crate::sizes::{self, Size};
-use crate::store::{self, log};
+use crate::store::{self, log, BackendChoice};
 
 /// Pixels of a picture that Upscale still makes larger by itself: the largest that a
 /// model makes, and a bit.
@@ -45,6 +45,10 @@ pub enum Job {
     },
     /// Makes a finished picture larger, as a new file.
     Upscale { picture: PathBuf, how: Upscale },
+    /// Probes available GPU backends for the selected preference.
+    ProbeBackend(BackendChoice),
+    /// Releases any cached model from GPU memory.
+    Unload,
 }
 
 #[derive(Clone)]
@@ -54,6 +58,7 @@ pub struct Upscale {
 }
 
 pub struct Order {
+    pub backend: BackendChoice,
     pub family: Family,
     pub files: Files,
     /// With the strength of each.
@@ -97,6 +102,8 @@ pub enum News {
     Prompt(String, bool),
     Stopped,
     Failed(String),
+    Backend(BackendStatus),
+    ModelLoaded(Option<String>),
 }
 
 pub struct Worker {
@@ -131,17 +138,35 @@ impl Worker {
                     Job::Enhance { text_encoder, task, words, idea, reference, seed } => {
                         let mut write = || enhance(&text_encoder, &mut read, task.as_deref(), words, &idea, reference.clone(), seed, &stopped, &tell);
                         let mut made = write();
-                        if made.as_ref().is_err_and(krea2::pipeline::is_full) && model.is_some() {
+                        if made.as_ref().is_err_and(BackendError::is_full) && model.is_some() {
                             log("the GPU is too full, again without the image model on it");
                             model = None;
+                            tell(News::ModelLoaded(None));
                             made = write();
                         }
                         (made, "Your prompt could not be enhanced")
                     }
                     Job::Upscale { picture, how } => (enlarge(&mut upscaler, picture, &how, &stopped, &tell), "The image could not be made larger"),
+                    Job::ProbeBackend(choice) => {
+                        tell(News::Backend(probe_backend_status(choice)));
+                        continue;
+                    }
+                    Job::Unload => {
+                        #[cfg(feature = "vulkan")]
+                        if let Some(Model::SdVulkan(ref mut sd)) = model {
+                            let _ = sd.unload();
+                        }
+                        model = None;
+                        read = None;
+                        upscaler = Upscaling::default();
+                        log("model unloaded");
+                        tell(News::ModelLoaded(None));
+                        continue;
+                    }
                 };
                 tell(made.unwrap_or_else(|e| {
                     model = None; // may be half way through something
+                    tell(News::ModelLoaded(None));
                     krea2::laps::take_notes().iter().for_each(|n| log(&format!("         {n}")));
                     log(&format!("failed: {e}"));
                     News::Failed(format!("{what}: {e}"))
@@ -184,6 +209,249 @@ impl Worker {
 
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BackendKind {
+    Cuda,
+    Vulkan,
+    None,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BackendCapabilities {
+    pub kind: BackendKind,
+    pub name: &'static str,
+    pub available: bool,
+    pub families: &'static [Family],
+    pub loras: bool,
+    pub edit: bool,
+    pub enhance: bool,
+    pub upscale: bool,
+    pub variety: bool,
+    pub progress: bool,
+    pub cancel: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BackendStatus {
+    pub choice: BackendChoice,
+    pub active: Option<BackendKind>,
+    pub device_label: Option<String>,
+    pub error: Option<String>,
+    pub cuda_available: bool,
+    pub vulkan_available: bool,
+}
+
+pub fn active_backend() -> BackendKind {
+    if cfg!(feature = "cuda") {
+        BackendKind::Cuda
+    } else if cfg!(feature = "vulkan") {
+        BackendKind::Vulkan
+    } else {
+        BackendKind::None
+    }
+}
+
+pub fn backend_capabilities(kind: BackendKind) -> BackendCapabilities {
+    match kind {
+        BackendKind::Cuda => BackendCapabilities {
+            kind,
+            name: "cuda",
+            available: true,
+            families: &Family::ALL,
+            loras: true,
+            edit: true,
+            enhance: true,
+            upscale: true,
+            variety: true,
+            progress: true,
+            cancel: true,
+        },
+        BackendKind::Vulkan => BackendCapabilities {
+            kind,
+            name: "vulkan",
+            available: true,
+            families: &[Family::ZImage],
+            loras: false,
+            edit: false,
+            enhance: false,
+            upscale: false,
+            variety: false,
+            progress: true,
+            cancel: true,
+        },
+        BackendKind::None => BackendCapabilities {
+            kind,
+            name: "none",
+            available: false,
+            families: &[],
+            loras: false,
+            edit: false,
+            enhance: false,
+            upscale: false,
+            variety: false,
+            progress: false,
+            cancel: false,
+        },
+    }
+}
+
+fn probe_cuda() -> Result<String, String> {
+    if cfg!(feature = "cuda") {
+        gpu::open()
+            .map(|_| "NVIDIA CUDA GPU".to_string())
+            .map_err(|e| e.to_string())
+    } else {
+        Err("this version of the app was built without CUDA support".to_string())
+    }
+}
+
+fn probe_vulkan() -> Result<String, String> {
+    #[cfg(feature = "vulkan")]
+    {
+        crate::sd_ffi::find_vulkan_device()
+            .map(|(name, desc)| if desc.is_empty() { name } else { format!("{name}: {desc}") })
+            .ok_or_else(|| "no Vulkan GPU device found".to_string())
+    }
+    #[cfg(not(feature = "vulkan"))]
+    {
+        Err("this version of the app was built without Vulkan support".to_string())
+    }
+}
+
+fn resolve_backend_with(
+    choice: BackendChoice,
+    cuda: Result<String, String>,
+    vulkan: Result<String, String>,
+) -> BackendStatus {
+    let cuda_available = cuda.is_ok();
+    let vulkan_available = vulkan.is_ok();
+    let (active, device_label, error) = match choice {
+        BackendChoice::Auto => match (cuda, vulkan) {
+            (Ok(dev), _) => (Some(BackendKind::Cuda), Some(dev), None),
+            (Err(_), Ok(dev)) => (Some(BackendKind::Vulkan), Some(dev), None),
+            (Err(ce), Err(ve)) => (
+                None,
+                None,
+                Some(format!("No supported GPU backend is available (CUDA: {ce}; Vulkan: {ve})")),
+            ),
+        },
+        BackendChoice::Cuda => match cuda {
+            Ok(dev) => (Some(BackendKind::Cuda), Some(dev), None),
+            Err(e) => (None, None, Some(format!("CUDA backend unavailable: {e}"))),
+        },
+        BackendChoice::Vulkan => match vulkan {
+            Ok(dev) => (Some(BackendKind::Vulkan), Some(dev), None),
+            Err(e) => (None, None, Some(format!("Vulkan backend unavailable: {e}"))),
+        },
+    };
+    BackendStatus {
+        choice,
+        active,
+        device_label,
+        error,
+        cuda_available,
+        vulkan_available,
+    }
+}
+
+pub fn probe_backend_status(choice: BackendChoice) -> BackendStatus {
+    resolve_backend_with(choice, probe_cuda(), probe_vulkan())
+}
+
+fn resolve_backend(choice: BackendChoice) -> Result<BackendKind, BackendError> {
+    let status = probe_backend_status(choice);
+    status.active.ok_or_else(|| {
+        BackendError::BackendMsg(status.error.unwrap_or_else(|| "No supported GPU backend is available".to_string()))
+    })
+}
+
+#[derive(Debug)]
+enum BackendError {
+    Unsupported(&'static str),
+    Candle(candle_core::Error),
+    BackendMsg(String),
+    #[cfg(feature = "vulkan")]
+    Backend(String),
+}
+
+impl BackendError {
+    fn is_full(&self) -> bool {
+        matches!(self, Self::Candle(e) if krea2::pipeline::is_full(e))
+    }
+
+    fn msg(message: impl std::fmt::Display) -> Self {
+        Self::Candle(candle_core::Error::msg(message))
+    }
+}
+
+impl std::fmt::Display for BackendError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unsupported(message) => f.write_str(message),
+            Self::Candle(err) => err.fmt(f),
+            Self::BackendMsg(message) => f.write_str(message),
+            #[cfg(feature = "vulkan")]
+            Self::Backend(message) => f.write_str(message),
+        }
+    }
+}
+
+impl From<candle_core::Error> for BackendError {
+    fn from(err: candle_core::Error) -> Self {
+        Self::Candle(err)
+    }
+}
+
+enum BackendDevice {
+    Cuda(Device),
+    #[cfg(feature = "vulkan")]
+    Vulkan { device_name: String },
+}
+
+impl BackendDevice {
+    fn open(kind: BackendKind) -> Result<Self, BackendError> {
+        let caps = backend_capabilities(kind);
+        match kind {
+            BackendKind::Cuda if caps.available => {
+                let device = gpu::open()?;
+                device.synchronize()?; // what the last job left is free only after this
+                Ok(Self::Cuda(device))
+            }
+            #[cfg(feature = "vulkan")]
+            BackendKind::Vulkan => {
+                let (device_name, _desc) = crate::sd_ffi::find_vulkan_device()
+                    .ok_or_else(|| BackendError::Unsupported("no Vulkan GPU device found"))?;
+                Ok(Self::Vulkan { device_name })
+            }
+            #[cfg(not(feature = "vulkan"))]
+            BackendKind::Vulkan => Err(BackendError::Unsupported("this version of the app was built without Vulkan support")),
+            BackendKind::None | BackendKind::Cuda => Err(BackendError::Unsupported("this version of the app was built without GPU backend support")),
+        }
+    }
+
+    fn try_as_cuda(&self) -> Option<&Device> {
+        match self {
+            Self::Cuda(d) => Some(d),
+            #[cfg(feature = "vulkan")]
+            Self::Vulkan { .. } => None,
+        }
+    }
+
+    fn as_cuda(&self) -> Result<&Device, BackendError> {
+        self.try_as_cuda().ok_or(BackendError::Unsupported("operation requires CUDA backend"))
+    }
+
+    fn memory_note(&self) -> String {
+        match self {
+            Self::Cuda(d) => gigabytes(d),
+            #[cfg(feature = "vulkan")]
+            Self::Vulkan { device_name } => crate::sd_ffi::device_memory(device_name)
+                .map_or(String::new(), |(free, all)| format!(", {:.1} of {:.1} GB free on the GPU", free as f64 / 1e9, all as f64 / 1e9)),
+        }
     }
 }
 
@@ -266,17 +534,17 @@ fn enhance(
     seed: u64,
     stop: &AtomicBool,
     tell: &dyn Fn(News),
-) -> candle_core::Result<News> {
+) -> Result<News, BackendError> {
     let start = Instant::now();
-    let device = gpu::open()?;
-    device.synchronize()?; // what the last job left is free only after this
-    log(&format!("\nenhancing a prompt with {}{}", text_encoder.display(), gigabytes(&device)));
-    let picture = picture.map(|(file, first)| reference(&file, first)).transpose().map_err(candle_core::Error::msg)?;
+    let backend = BackendDevice::open(active_backend())?;
+    let device = backend.as_cuda()?;
+    log(&format!("\nenhancing a prompt with {}{}", text_encoder.display(), backend.memory_note()));
+    let picture = picture.map(|(file, first)| reference(&file, first)).transpose().map_err(BackendError::msg)?;
     if let Some(r) = &picture {
         log(&format!("with a reference picture, seen at {} x {}, {:?} first", r.width, r.height, r.first));
     }
     let (mut words, mut first) = (0, 0.0);
-    let made = krea2::write::enhance(&[text_encoder.to_path_buf()], task, length, idea, picture.as_ref(), seed, &device, |text| {
+    let made = krea2::write::enhance(&[text_encoder.to_path_buf()], task, length, idea, picture.as_ref(), seed, device, |text| {
         words += 1;
         if words == 1 {
             first = start.elapsed().as_secs_f32();
@@ -344,20 +612,21 @@ impl Upscaling {
 }
 
 /// `None` when the user stopped it.
-fn upscaled(upscaler: &mut Upscaling, rgb: &[u8], size: Size, how: &Upscale, seed: u64, stop: &AtomicBool, tell: &dyn Fn(News)) -> candle_core::Result<Option<upscale::Picture>> {
+fn upscaled(upscaler: &mut Upscaling, rgb: &[u8], size: Size, how: &Upscale, seed: u64, stop: &AtomicBool, tell: &dyn Fn(News)) -> Result<Option<upscale::Picture>, BackendError> {
     let start = Instant::now();
     let time = |what: &str| log(&format!("{:7.1}s {what}", start.elapsed().as_secs_f32()));
     let notes = || krea2::laps::take_notes().iter().for_each(|n| log(&format!("         {n}")));
-    let device = gpu::open()?;
-    log(&format!("upscaling {} x {} by {} with {}{}", size.w, size.h, how.times, how.files.model.display(), gigabytes(&device)));
-    upscaler.prepare(&how.files, &device);
+    let backend = BackendDevice::open(active_backend())?;
+    let device = backend.as_cuda()?;
+    log(&format!("upscaling {} x {} by {} with {}{}", size.w, size.h, how.times, how.files.model.display(), backend.memory_note()));
+    upscaler.prepare(&how.files, device);
     let Some(ready) = upscaler.get(stop, tell)? else { return Ok(None) };
     time("upscaler loaded");
     let mut last = -1;
     let made = ready.picture(rgb, size.w as usize, size.h as usize, how.times as usize, seed, |done| {
         let tenth = (done * 10.0) as i32;
         if tenth != last {
-            time(&format!("{} %{}", tenth * 10, gigabytes(&device)));
+            time(&format!("{} %{}", tenth * 10, backend.memory_note()));
             last = tenth;
         }
         tell(News::Upscaling(done));
@@ -365,11 +634,11 @@ fn upscaled(upscaler: &mut Upscaling, rgb: &[u8], size: Size, how: &Upscale, see
     });
     notes();
     device.synchronize()?; // what it used is free only after this
-    time(&format!("{}{}", if matches!(made, Ok(Some(_))) { "upscaled" } else { "not upscaled" }, gigabytes(&device)));
-    made
+    time(&format!("{}{}", if matches!(made, Ok(Some(_))) { "upscaled" } else { "not upscaled" }, backend.memory_note()));
+    Ok(made?)
 }
 
-fn enlarge(upscaler: &mut Upscaling, picture: PathBuf, how: &Upscale, stop: &AtomicBool, tell: &dyn Fn(News)) -> candle_core::Result<News> {
+fn enlarge(upscaler: &mut Upscaling, picture: PathBuf, how: &Upscale, stop: &AtomicBool, tell: &dyn Fn(News)) -> Result<News, BackendError> {
     let img = image::open(&picture).map_err(candle_core::Error::wrap)?.into_rgb8();
     let size = Size { w: img.width(), h: img.height() };
     log("");
@@ -398,6 +667,23 @@ fn done_from(before: Vec<u8>, size: Size, mut news: News) -> News {
     news
 }
 
+struct PictureRequest<'a> {
+    files: &'a Files,
+    loras: &'a [(PathBuf, f64)],
+    prompt: &'a str,
+    edited: &'a [ToEdit],
+    renew: Option<&'a [bool]>,
+    width: usize,
+    height: usize,
+    steps: usize,
+    guidance: f64,
+    seed: u64,
+    boost: f64,
+    variety: f64,
+    look: Option<(String, f64)>,
+    read: Option<ReadPrompt>,
+}
+
 /// The image model in main memory, one at a time.
 enum Model {
     Krea2(Box<Krea2>),
@@ -405,10 +691,22 @@ enum Model {
     Qwen21(Box<QwenImage21>),
     ZImage(Box<ZImagePipeline>),
     Klein(Box<KleinPipeline>),
+    #[cfg(feature = "vulkan")]
+    SdVulkan(Box<crate::sd_ffi::SdVulkanModel>),
 }
 
 impl Model {
-    fn load(family: Family, files: &Files, device: &Device, tell: impl FnMut(f32)) -> candle_core::Result<Self> {
+    fn load(family: Family, files: &Files, backend: &BackendDevice, tell: impl FnMut(f32)) -> Result<Self, BackendError> {
+        #[cfg(feature = "vulkan")]
+        if let BackendDevice::Vulkan { device_name } = backend {
+            if family != Family::ZImage {
+                return Err(BackendError::Unsupported("only Z-Image is supported on Vulkan backend"));
+            }
+            let model = crate::sd_ffi::SdVulkanModel::load(files.clone(), device_name)
+                .map_err(BackendError::Backend)?;
+            return Ok(Model::SdVulkan(Box::new(model)));
+        }
+        let device = backend.as_cuda()?;
         Ok(match family {
             Family::Krea2 => Model::Krea2(Box::new(Krea2::load(files.clone(), Memory { squeeze: Some(GgmlDType::Q8_0), resident: None }, device, tell)?)),
             Family::Moss => Model::Moss(Box::new(MossImage::load(files.clone(), device, tell)?)),
@@ -425,6 +723,8 @@ impl Model {
             Model::Qwen21(q) => q.files(),
             Model::ZImage(z) => z.files(),
             Model::Klein(k) => k.files(),
+            #[cfg(feature = "vulkan")]
+            Model::SdVulkan(s) => s.files(),
         }
     }
 
@@ -435,30 +735,87 @@ impl Model {
             Model::Qwen21(q) => q.resident(),
             Model::ZImage(z) => z.resident(),
             Model::Klein(k) => k.resident(),
+            #[cfg(feature = "vulkan")]
+            Model::SdVulkan(_) => 0,
         }
+    }
+
+    fn generate(
+        &mut self,
+        req: PictureRequest<'_>,
+        report: impl FnMut(Progress) -> bool,
+        show: impl FnMut(Preview),
+    ) -> Result<Option<Picture>, BackendError> {
+        let picture = match self {
+            Model::Krea2(k) => {
+                k.set_loras(req.loras)?;
+                k.set_boost(req.boost);
+                k.set_stress(req.look);
+                k.set_variety(req.variety);
+                if let Some(r) = req.read {
+                    k.remember(r);
+                }
+                k.picture(req.prompt, req.width, req.height, req.steps, req.seed, report, show)?
+            }
+            Model::Moss(m) => {
+                m.set_loras(req.loras)?;
+                m.picture(req.prompt, req.width, req.height, req.steps, req.guidance, req.seed, report, show)?
+            }
+            Model::ZImage(z) => {
+                z.set_loras(req.loras)?;
+                z.set_variety(req.variety);
+                z.picture(req.prompt, req.width, req.height, req.steps, req.guidance, req.seed, report, show)?
+            }
+            Model::Klein(k) => {
+                k.set_loras(req.loras)?;
+                // It knows no signs for them, only words.
+                let prompt = if req.edited.is_empty() { req.prompt.to_string() } else { rename(req.prompt, |n| format!("image {n}")) };
+                k.picture(&prompt, req.edited, req.renew, req.width, req.height, req.steps, req.guidance, req.seed, report, show)?
+            }
+            Model::Qwen21(q) => {
+                q.set_loras(req.loras)?;
+                q.set_stress(req.look);
+                let pace = models::pace([req.files.image_model.as_path()].into_iter().chain(req.loras.iter().map(|l| l.0.as_path())));
+                let prompt = if req.edited.is_empty() { req.prompt.to_string() } else { rename(req.prompt, |n| format!("<image{n}>")) };
+                q.picture(&prompt, req.edited, req.renew, req.width, req.height, req.steps, pace, req.guidance, req.seed, report, show)?
+            }
+            #[cfg(feature = "vulkan")]
+            Model::SdVulkan(s) => {
+                if !req.loras.is_empty() {
+                    return Err(BackendError::Unsupported("LoRAs are not supported on Vulkan backend"));
+                }
+                if !req.edited.is_empty() {
+                    return Err(BackendError::Unsupported("image editing is not supported on Vulkan backend"));
+                }
+                let _ = show;
+                s.generate(req.prompt, req.width, req.height, req.steps, req.guidance, req.seed, report)
+                    .map_err(BackendError::Backend)?
+            }
+        };
+        Ok(picture)
     }
 }
 
-fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPrompt>, order: Order, stop: &AtomicBool, tell: &dyn Fn(News)) -> candle_core::Result<News> {
-    let Order { family, files, loras, prompt, style, look, character, size, steps, guidance, seed, boost, variety, edit, painted, upscale } = order;
+fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPrompt>, order: Order, stop: &AtomicBool, tell: &dyn Fn(News)) -> Result<News, BackendError> {
+    let Order { backend: backend_choice, family, files, loras, prompt, style, look, character, size, steps, guidance, seed, boost, variety, edit, painted, upscale } = order;
     let start = Instant::now();
     let time = |what: &str| log(&format!("{:7.1}s {what}", start.elapsed().as_secs_f32()));
     log(&format!("\n{} x {}, {steps} steps, seed {seed}", size.w, size.h));
-    let device = gpu::open()?;
-    device.synchronize()?; // what the last job left is free only after this
+    let backend = BackendDevice::open(resolve_backend(backend_choice)?)?;
     if model.as_ref().is_none_or(|m| *m.files() != files) {
         *model = None; // give its memory back before the next one is read
         tell(News::Loading("the model", 0.0));
         for f in [&files.image_model, &files.text_encoder[0], &files.decoder] {
             log(&format!("{} ({:.1} GB)", f.display(), f.metadata().map_or(0.0, |m| m.len() as f64 / 1e9)));
         }
-        *model = Some(Model::load(family, &files, &device, |part| tell(News::Loading("the model", part)))?);
-        time(&format!("model loaded{}", gigabytes(&device)));
+        *model = Some(Model::load(family, &files, &backend, |part| tell(News::Loading("the model", part)))?);
+        tell(News::ModelLoaded(Some(models::name(&files.image_model))));
+        time(&format!("model loaded{}", backend.memory_note()));
     }
     let model = model.as_mut().expect("just loaded");
-    if let Some(how) = &upscale {
+    if let (Some(how), Some(device)) = (&upscale, backend.try_as_cuda()) {
         // Meanwhile, so that nobody waits for it later.
-        upscaler.prepare(&how.files, &device);
+        upscaler.prepare(&how.files, device);
     }
     for (path, strength) in &loras {
         log(&format!("LoRA {} at {strength}", path.display()));
@@ -480,12 +837,12 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
         log(&format!("guidance {guidance:.1}"));
     }
     let partly = match (&painted, edit.first()) {
-        (Some(painted), Some(file)) => Partly::new(file, painted, size).map_err(candle_core::Error::msg)?,
+        (Some(painted), Some(file)) => Partly::new(file, painted, size).map_err(BackendError::msg)?,
         _ => None,
     };
     let first = partly.as_ref().map(|p| Ok(p.seen()));
     let others = edit.iter().enumerate().skip(first.is_some().into()).map(|(i, f)| to_edit(f, size, i));
-    let edited: Vec<ToEdit> = first.into_iter().chain(others).collect::<Result<_, _>>().map_err(candle_core::Error::msg)?;
+    let edited: Vec<ToEdit> = first.into_iter().chain(others).collect::<Result<_, _>>().map_err(BackendError::msg)?;
     let renew = partly.as_ref().map(|p| p.patch.renew());
     if let (Some(p), Some(renew)) = (&partly, &renew) {
         let [x, y, w, h] = p.patch.crop;
@@ -498,7 +855,7 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
         log(&format!("editing, image {} seen at {} x {}", i + 1, e.width, e.height));
     }
     let report = |p| {
-        time(&format!("{p:?}{}", gigabytes(&device)));
+        time(&format!("{p:?}{}", backend.memory_note()));
         krea2::laps::take_notes().iter().for_each(|n| log(&format!("         {n}")));
         tell(News::Progress(p));
         !stop.load(Ordering::Relaxed)
@@ -507,40 +864,26 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
         Some(all) => all.preview(p),
         None => p,
     })));
-    let picture = match model {
-        Model::Krea2(k) => {
-            k.set_loras(&loras)?;
-            k.set_boost(boost);
-            k.set_stress(look);
-            k.set_variety(variety);
-            if let Some(r) = read {
-                k.remember(r);
-            }
-            k.picture(&prompt, w, h, steps, seed, report, show)?
-        }
-        Model::Moss(m) => {
-            m.set_loras(&loras)?;
-            m.picture(&prompt, w, h, steps, guidance, seed, report, show)?
-        }
-        Model::ZImage(z) => {
-            z.set_loras(&loras)?;
-            z.set_variety(variety);
-            z.picture(&prompt, w, h, steps, guidance, seed, report, show)?
-        }
-        Model::Klein(k) => {
-            k.set_loras(&loras)?;
-            // It knows no signs for them, only words.
-            let prompt = if edited.is_empty() { prompt.clone() } else { rename(&prompt, |n| format!("image {n}")) };
-            k.picture(&prompt, &edited, renew.as_deref(), w, h, steps, guidance, seed, report, show)?
-        }
-        Model::Qwen21(q) => {
-            q.set_loras(&loras)?;
-            q.set_stress(look);
-            let pace = models::pace([files.image_model.as_path()].into_iter().chain(loras.iter().map(|l| l.0.as_path())));
-            let prompt = if edited.is_empty() { prompt.clone() } else { rename(&prompt, |n| format!("<image{n}>")) };
-            q.picture(&prompt, &edited, renew.as_deref(), w, h, steps, pace, guidance, seed, report, show)?
-        }
-    };
+    let picture = model.generate(
+        PictureRequest {
+            files: &files,
+            loras: &loras,
+            prompt: &prompt,
+            edited: &edited,
+            renew: renew.as_deref(),
+            width: w,
+            height: h,
+            steps,
+            guidance,
+            seed,
+            boost,
+            variety,
+            look: look.clone(),
+            read,
+        },
+        report,
+        show,
+    )?;
     let Some(p) = picture else {
         time("stopped");
         return Ok(News::Stopped);
@@ -598,10 +941,225 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
                 krea2::laps::take_notes().iter().for_each(|n| log(&format!("         {n}")));
                 log(&format!("failed: {e}"));
                 *upscaler = Upscaling::default();
-                let why = if krea2::pipeline::is_full(&e) { "Your graphics card ran out of memory. Try fewer times.".to_string() } else { e.to_string() };
+                let why = if e.is_full() { "Your graphics card ran out of memory. Try fewer times.".to_string() } else { e.to_string() };
                 remark = Some(format!("Not upscaled, this is the image in its normal size. {why}"));
             }
         }
     }
     Ok(done(p.rgb, size, prompt, &settings, remark))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn active_backend_matches_compile_features() {
+        let active = active_backend();
+        if cfg!(feature = "cuda") {
+            assert_eq!(active, BackendKind::Cuda);
+        } else if cfg!(feature = "vulkan") {
+            assert_eq!(active, BackendKind::Vulkan);
+        } else {
+            assert_eq!(active, BackendKind::None);
+        }
+    }
+
+    #[test]
+    fn capabilities_reflect_backend_contract() {
+        let cuda = backend_capabilities(BackendKind::Cuda);
+        assert!(cuda.available);
+        assert_eq!(cuda.name, "cuda");
+        assert_eq!(cuda.families, &Family::ALL);
+        assert!(cuda.loras && cuda.edit && cuda.enhance && cuda.upscale && cuda.variety && cuda.progress && cuda.cancel);
+
+        let vulkan = backend_capabilities(BackendKind::Vulkan);
+        assert!(vulkan.available);
+        assert_eq!(vulkan.name, "vulkan");
+        assert_eq!(vulkan.families, &[Family::ZImage]);
+        assert!(!vulkan.loras && !vulkan.edit && !vulkan.enhance && !vulkan.upscale && !vulkan.variety);
+        assert!(vulkan.progress && vulkan.cancel);
+
+        let none = backend_capabilities(BackendKind::None);
+        assert!(!none.available);
+        assert!(none.families.is_empty());
+        assert!(!none.progress && !none.cancel);
+    }
+
+    #[test]
+    fn auto_selection_is_deterministic_and_never_falls_back_to_cpu() {
+        let both = resolve_backend_with(BackendChoice::Auto, Ok("RTX".into()), Ok("RX 6800".into()));
+        assert_eq!(both.active, Some(BackendKind::Cuda));
+        assert_eq!(both.device_label.as_deref(), Some("RTX"));
+
+        let vulkan_only = resolve_backend_with(BackendChoice::Auto, Err("no cuda".into()), Ok("RX 6800".into()));
+        assert_eq!(vulkan_only.active, Some(BackendKind::Vulkan));
+        assert_eq!(vulkan_only.device_label.as_deref(), Some("RX 6800"));
+
+        let none = resolve_backend_with(BackendChoice::Auto, Err("no cuda".into()), Err("no vulkan".into()));
+        assert_eq!(none.active, None);
+        assert!(none.error.as_deref().is_some_and(|e| e.contains("No supported GPU backend")));
+
+        let forced_cuda = resolve_backend_with(BackendChoice::Cuda, Err("no cuda".into()), Ok("RX 6800".into()));
+        assert_eq!(forced_cuda.active, None);
+        assert!(forced_cuda.error.as_deref().is_some_and(|e| e.contains("CUDA backend unavailable")));
+    }
+
+    #[test]
+    fn none_reports_unsupported_instead_of_faking_inference() {
+        let none_err = match BackendDevice::open(BackendKind::None) {
+            Ok(_) => panic!("none backend must not succeed"),
+            Err(err) => err,
+        };
+        assert!(matches!(none_err, BackendError::Unsupported(_)));
+    }
+
+    #[cfg(not(feature = "vulkan"))]
+    #[test]
+    fn vulkan_without_feature_reports_unsupported() {
+        let vulkan_err = match BackendDevice::open(BackendKind::Vulkan) {
+            Ok(_) => panic!("vulkan without feature must not succeed"),
+            Err(err) => err,
+        };
+        assert!(matches!(vulkan_err, BackendError::Unsupported(_)));
+    }
+
+    #[cfg(feature = "vulkan")]
+    #[test]
+    fn vulkan_device_opens_and_rejects_unsupported_families() {
+        let backend = BackendDevice::open(BackendKind::Vulkan).expect("Vulkan0 should open on RX 6800");
+        assert!(!backend.memory_note().is_empty(), "expected Vulkan0 memory note");
+        let files = Files {
+            image_model: PathBuf::from("unused.safetensors"),
+            text_encoder: vec![PathBuf::from("unused.gguf")],
+            decoder: PathBuf::from("unused.safetensors"),
+        };
+        let err = match Model::load(Family::Krea2, &files, &backend, |_| {}) {
+            Ok(_) => panic!("Krea2 must be unsupported on Vulkan"),
+            Err(e) => e,
+        };
+        assert!(matches!(err, BackendError::Unsupported(_)));
+    }
+
+    #[cfg(feature = "vulkan")]
+    #[test]
+    #[ignore = "runs Z-Image Turbo inference on RX 6800 GPU"]
+    fn vulkan_headless_e2e() {
+        let model_dir = std::env::var("ARTMANCER_VULKAN_MODEL_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from(r"F:\Artmancer\models\z_image_turbo"));
+        let out_v02 = std::env::var("ARTMANCER_VULKAN_OUT")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from(r"F:\Artmancer\amd-port\results\images\C04-rust-zimage.png"));
+        let out_repeat = std::env::var("ARTMANCER_VULKAN_OUT_REPEAT")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from(r"F:\Artmancer\amd-port\results\images\C04-rust-repeat.png"));
+
+        let backend = BackendDevice::open(BackendKind::Vulkan).expect("open Vulkan device");
+        println!("device_open: {}", backend.memory_note());
+
+        // 1. Invalid model path error handling
+        let bad_files = Files {
+            image_model: model_dir.join("NONEXISTENT.safetensors"),
+            text_encoder: vec![model_dir.join("Qwen3-4B-Instruct-2507-Q4_K_M.gguf")],
+            decoder: model_dir.join("ae.safetensors"),
+        };
+        let bad_err = match Model::load(Family::ZImage, &bad_files, &backend, |_| {}) {
+            Ok(_) => panic!("invalid path must fail"),
+            Err(e) => e,
+        };
+        println!("invalid_path_error: {bad_err}");
+
+        // 2. Load Z-Image Turbo
+        let files = Files {
+            image_model: model_dir.join("z_image_turbo_int8_convrot.safetensors"),
+            text_encoder: vec![model_dir.join("Qwen3-4B-Instruct-2507-Q4_K_M.gguf")],
+            decoder: model_dir.join("ae.safetensors"),
+        };
+        let t_load = Instant::now();
+        let mut model = Model::load(Family::ZImage, &files, &backend, |_| {}).expect("load Z-Image Turbo");
+        println!("load_s={:.2}{}", t_load.elapsed().as_secs_f64(), backend.memory_note());
+
+        // 3. Reproduce V02 parameters (1024x1024, 8 steps, cfg 1.0, seed 42)
+        let prompt = "A red ceramic teapot on a wooden table in warm morning sunlight, sharp focus, natural photo";
+        let mut steps_seen = Vec::new();
+        let t_gen1 = Instant::now();
+        let pic1 = model
+            .generate(
+                PictureRequest {
+                    files: &files,
+                    loras: &[],
+                    prompt,
+                    edited: &[],
+                    renew: None,
+                    width: 1024,
+                    height: 1024,
+                    steps: 8,
+                    guidance: 1.0,
+                    seed: 42,
+                    boost: 0.0,
+                    variety: 0.0,
+                    look: None,
+                    read: None,
+                },
+                |p| {
+                    if let Progress::Step(s) = p {
+                        steps_seen.push(s);
+                    }
+                    true
+                },
+                |_| {},
+            )
+            .expect("generate 1024x1024")
+            .expect("not cancelled");
+        let gen1_s = t_gen1.elapsed().as_secs_f64();
+        assert_eq!((pic1.width, pic1.height), (1024, 1024));
+        assert_eq!(pic1.rgb.len(), 1024 * 1024 * 3);
+        assert!(!steps_seen.is_empty(), "expected sampling progress callbacks");
+        if let Some(parent) = out_v02.parent() {
+            std::fs::create_dir_all(parent).expect("create output dir");
+        }
+        let img1 = RgbImage::from_raw(pic1.width as u32, pic1.height as u32, pic1.rgb).expect("valid RGB");
+        img1.save(&out_v02).expect("save C04-rust-zimage.png");
+        println!("gen1_s={gen1_s:.2} steps={steps_seen:?} out={}{}", out_v02.display(), backend.memory_note());
+
+        // 4. Repeated generation on same loaded Model (in-process residency)
+        let t_gen2 = Instant::now();
+        let pic2 = model
+            .generate(
+                PictureRequest {
+                    files: &files,
+                    loras: &[],
+                    prompt: "A blue glass vase on a stone windowsill in morning light",
+                    edited: &[],
+                    renew: None,
+                    width: 512,
+                    height: 512,
+                    steps: 4,
+                    guidance: 1.0,
+                    seed: 43,
+                    boost: 0.0,
+                    variety: 0.0,
+                    look: None,
+                    read: None,
+                },
+                |_| true,
+                |_| {},
+            )
+            .expect("repeat generation 512x512")
+            .expect("not cancelled");
+        let gen2_s = t_gen2.elapsed().as_secs_f64();
+        assert_eq!((pic2.width, pic2.height), (512, 512));
+        assert_eq!(pic2.rgb.len(), 512 * 512 * 3);
+        let img2 = RgbImage::from_raw(pic2.width as u32, pic2.height as u32, pic2.rgb).expect("valid RGB");
+        img2.save(&out_repeat).expect("save C04-rust-repeat.png");
+        println!("gen2_s={gen2_s:.2} out={}{}", out_repeat.display(), backend.memory_note());
+
+        // 5. Model unload / release
+        if let Model::SdVulkan(ref mut sd) = model {
+            sd.unload().expect("unload DGL cached models");
+        }
+        drop(model);
+        println!("after_drop{}", backend.memory_note());
+    }
 }

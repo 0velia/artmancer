@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use eframe::egui::{self, Align, Align2, Color32, FontId, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, UiBuilder, Vec2};
@@ -16,7 +16,7 @@ use crate::icons::{self, Icon};
 use crate::models::{self, Family, Found, Part};
 use crate::person::Panel;
 use crate::sizes::{self, Size};
-use crate::store::{self, Length, Settings};
+use crate::store::{self, BackendChoice, Length, Settings};
 use crate::styles::{self, Library, Picker, Shelf, Style};
 use crate::tasks::{self, Tasks, BUILT_IN};
 use crate::painter::{self, Painter};
@@ -24,7 +24,7 @@ use crate::mask::Painted;
 use crate::viewer::Viewer;
 use crate::info::Info;
 use crate::theme;
-use crate::worker::{Job, News, Order, Upscale, Worker};
+use crate::worker::{self, backend_capabilities, BackendCapabilities, BackendKind, BackendStatus, Job, News, Order, Upscale, Worker};
 
 /// What Krea 2 Turbo was made for.
 /// The strength that Pixaroma's node starts with.
@@ -167,6 +167,8 @@ pub struct App {
     /// Make the picture as soon as the prompt is written.
     then_generate: bool,
     worker: Worker,
+    backend_status: BackendStatus,
+    loaded_model: Option<String>,
     pub settings: Settings,
     pub found: Found,
     /// During the search, how many files it has been through.
@@ -229,6 +231,8 @@ impl App {
             pace: None,
             then_generate: false,
             worker: Worker::start(cc.egui_ctx.clone()),
+            backend_status: BackendStatus { choice: settings.backend, ..Default::default() },
+            loaded_model: None,
             settings,
             found: Found::default(),
             looking: None,
@@ -241,6 +245,7 @@ impl App {
             waiting: false,
         };
         app.look();
+        app.worker.start_job(Job::ProbeBackend(app.settings.backend));
         #[cfg(debug_assertions)]
         app.demo(&cc.egui_ctx);
         app
@@ -382,20 +387,56 @@ impl App {
         self.worker.look(self.settings.folders.clone());
     }
 
+    fn active_backend_kind(&self) -> BackendKind {
+        self.backend_status.active.unwrap_or_else(worker::active_backend)
+    }
+
+    fn capabilities(&self) -> BackendCapabilities {
+        backend_capabilities(self.active_backend_kind())
+    }
+
+    fn is_supported_part_file(&self, part: Part, path: &Path) -> bool {
+        if part != Part::ZImageText {
+            return true;
+        }
+        let is_gguf = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("gguf"));
+        match self.active_backend_kind() {
+            BackendKind::Vulkan => is_gguf,
+            BackendKind::Cuda => !is_gguf,
+            BackendKind::None => true,
+        }
+    }
+
     /// The file to use for a part: the one picked last, if it is still there.
     fn chosen(&self, part: Part) -> Option<&PathBuf> {
         if let (Some(_), Some(f)) = (self.looking, self.remembered.get(&part)) {
-            return Some(f);
+            if self.is_supported_part_file(part, f) {
+                return Some(f);
+            }
         }
         let all = self.found.all(part);
-        all.iter().find(|f| Some(*f) == self.settings.files.get(&part)).or(all.first())
+        all.iter()
+            .filter(|f| self.is_supported_part_file(part, f))
+            .find(|f| Some(*f) == self.settings.files.get(&part))
+            .or_else(|| all.iter().find(|f| self.is_supported_part_file(part, f)))
     }
 
     /// The kind of image model in use. Another one steps in where it is missing.
     fn family(&self) -> Family {
-        let there = |f: Family| self.chosen(f.parts()[0]).is_some();
+        let caps = self.capabilities();
+        let allowed = |f: Family| caps.families.is_empty() || caps.families.contains(&f);
+        let there = |f: Family| allowed(f) && self.chosen(f.parts()[0]).is_some();
         let wanted = self.settings.family;
-        if there(wanted) { wanted } else { Family::ALL.into_iter().find(|f| there(*f)).unwrap_or(wanted) }
+        if there(wanted) {
+            wanted
+        } else {
+            caps.families
+                .iter()
+                .copied()
+                .find(|f| there(*f))
+                .or_else(|| caps.families.first().copied())
+                .unwrap_or_else(|| Family::ALL.into_iter().find(|f| there(*f)).unwrap_or(wanted))
+        }
     }
 
     fn loras(&mut self) -> &mut Vec<(PathBuf, f64)> {
@@ -423,7 +464,7 @@ impl App {
 
     /// Only Krea 2 has it.
     fn boosts(&self) -> bool {
-        self.settings.boosts() && self.family() == Family::Krea2
+        self.capabilities().families.contains(&Family::Krea2) && self.settings.boosts() && self.family() == Family::Krea2
     }
 
     pub fn save_settings(&mut self) {
@@ -444,6 +485,13 @@ impl App {
 
     fn generate(&mut self) {
         self.notice = None;
+        if self.backend_status.active.is_none() {
+            if let Some(err) = &self.backend_status.error {
+                self.notice = Some(err.clone());
+                return;
+            }
+        }
+        let caps = self.capabilities();
         if let Some(n) = self.unknown_picture() {
             self.notice = Some(match self.references.len() {
                 0 => format!("Your prompt names {}, but no image is loaded. Load one in the sidebar.", name_of(n)),
@@ -466,7 +514,7 @@ impl App {
             return;
         };
         let files = Files { image_model: model.clone(), text_encoder: vec![text.clone()], decoder: vae.clone() };
-        if self.upscales() && self.upscale().is_none() {
+        if caps.upscale && self.upscales() && self.upscale().is_none() {
             // Its files may still turn up, too.
             self.waiting = self.looking.is_some();
             if self.waiting {
@@ -492,8 +540,9 @@ impl App {
         self.stage = Stage::Loading("the model", 0.0);
         self.making = Some((self.size, self.steps));
         self.gallery.open = false;
-        let loras = self.loras().clone();
+        let loras = if caps.loras { self.loras().clone() } else { Vec::new() };
         self.worker.start_job(Job::Picture(Box::new(Order {
+            backend: self.settings.backend,
             family,
             files,
             loras,
@@ -515,7 +564,7 @@ impl App {
 
     /// The other models make different images by themselves.
     fn varies(&self) -> bool {
-        matches!(self.family(), Family::Krea2 | Family::ZImage)
+        self.capabilities().variety && matches!(self.family(), Family::Krea2 | Family::ZImage)
     }
 
     fn variety(&self) -> f64 {
@@ -525,6 +574,9 @@ impl App {
 
     /// Each kind of model remembers its own.
     fn upscales(&self) -> bool {
+        if !self.capabilities().upscale {
+            return false;
+        }
         match self.family() {
             Family::Krea2 => self.settings.upscale,
             Family::Moss => self.settings.moss_upscale,
@@ -681,13 +733,13 @@ impl App {
     }
 
     fn can_edit(&self) -> bool {
-        self.family().edits()
+        self.capabilities().edit && self.family().edits()
     }
 
     /// Whether Enhance prompt has a say. It would turn "make the hair red" into the
     /// description of a new picture.
     fn enhances(&self) -> bool {
-        self.settings.enhance && !self.edits()
+        self.capabilities().enhance && self.settings.enhance && !self.edits()
     }
 
     /// An edited picture keeps its shape, unless the user picks another one after that.
@@ -896,6 +948,12 @@ impl App {
                         self.notice = Some(e);
                     }
                 }
+                News::Backend(status) => {
+                    self.backend_status = status;
+                }
+                News::ModelLoaded(name) => {
+                    self.loaded_model = name;
+                }
             }
         }
     }
@@ -903,9 +961,24 @@ impl App {
     /// The files of one kind, from the folders in the settings.
     fn file_menu(&mut self, ui: &mut egui::Ui, part: Part, title: &str) {
         line(ui, title, |ui| {
-            // The image models of all kinds in one list.
+            // The image models of all kinds in one list, filtered to supported backend capabilities.
+            let caps = self.capabilities();
             let image = Family::ALL.map(|f| f.parts()[0]);
-            let all = if image.contains(&part) { image.iter().flat_map(|p| self.found.all(*p)).cloned().collect() } else { self.found.all(part).to_vec() };
+            let all: Vec<PathBuf> = if image.contains(&part) {
+                Family::ALL
+                    .into_iter()
+                    .filter(|f| caps.families.is_empty() || caps.families.contains(f))
+                    .flat_map(|f| self.found.all(f.parts()[0]))
+                    .cloned()
+                    .collect()
+            } else {
+                self.found
+                    .all(part)
+                    .iter()
+                    .filter(|f| self.is_supported_part_file(part, f))
+                    .cloned()
+                    .collect()
+            };
             let current = self.chosen(part).cloned();
             let text = match (self.looking, &current) {
                 (Some(_), None) => ("Looking…".into(), theme::MUTED),
@@ -1179,15 +1252,56 @@ impl App {
             }
             ui.label("Choose where your models are. One folder is enough when it is ComfyUI's models folder.");
             ui.label(theme::muted("The app only reads these folders, and never changes them."));
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.label("GPU Backend");
+                for choice in BackendChoice::ALL {
+                    let available = match choice {
+                        BackendChoice::Auto => true,
+                        BackendChoice::Cuda => self.backend_status.cuda_available,
+                        BackendChoice::Vulkan => self.backend_status.vulkan_available,
+                    };
+                    let selected = self.settings.backend == choice;
+                    let resp = ui.add_enabled(!working && available, egui::Button::new(choice.label()).selected(selected));
+                    let resp = if available {
+                        resp
+                    } else {
+                        resp.on_disabled_hover_text(match choice {
+                            BackendChoice::Cuda => "CUDA is not available in this build or on this system",
+                            BackendChoice::Vulkan => "Vulkan GPU is not available in this build or on this system",
+                            BackendChoice::Auto => "",
+                        })
+                    };
+                    if resp.clicked() && !selected {
+                        self.settings.backend = choice;
+                        self.save_settings();
+                        self.worker.start_job(Job::ProbeBackend(choice));
+                    }
+                }
+                if let Some(dev) = &self.backend_status.device_label {
+                    ui.label(theme::muted(dev));
+                } else if let Some(err) = &self.backend_status.error {
+                    ui.label(theme::muted(err).color(theme::WARN));
+                }
+            });
+            let caps = self.capabilities();
             let mut changed = false;
             egui::ScrollArea::vertical().id_salt("folders").max_height(list_height(ui)).show(ui, |ui| {
                 // One folder is enough for the upscaler and its VAE.
                 for (part, title, wanted) in models::KINDS.into_iter().filter(|k| k.0 != Part::UpscalerVae) {
+                    let supported = if part == Part::Upscaler {
+                        caps.upscale
+                    } else if part == Part::Writer {
+                        caps.enhance
+                    } else {
+                        caps.families.iter().any(|f| f.parts().contains(&part) || (caps.loras && f.lora() == part))
+                    };
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         ui.label(format!("{title} folder"));
                         match self.found.all(part).len() {
                             0 if self.looking.is_some() => ui.label(theme::muted("Looking…")),
+                            0 if !supported => ui.label(theme::muted(format!("Not supported on {}", caps.name))),
                             0 if !self.family().parts().contains(&part) => ui.label(theme::muted("None found, not needed")),
                             0 => ui.label(theme::muted(format!("Not found yet: {wanted}")).color(theme::WARN)),
                             n => ui.label(theme::muted(format!("{n} found"))),
@@ -1260,6 +1374,20 @@ impl App {
             ui.painter().galley(rect.left_center() - Vec2::new(0.0, name.size().y / 2.0), name, theme::TEXT);
             ui.add_space(4.0);
             ui.label(theme::muted(store::VERSION).size(12.5));
+            ui.add_space(8.0);
+            match (&self.backend_status.active, &self.backend_status.device_label, &self.backend_status.error) {
+                (Some(kind), Some(dev), _) => {
+                    let name = backend_capabilities(*kind).name.to_uppercase();
+                    ui.label(theme::muted(format!("{name} · {dev}")).size(12.0));
+                }
+                (_, _, Some(err)) => {
+                    ui.label(RichText::new("GPU unavailable").size(12.0).color(theme::WARN))
+                        .on_hover_text(err);
+                }
+                _ => {
+                    ui.label(theme::muted("Checking GPU…").size(12.0));
+                }
+            }
             ui.add_space(20.0);
             let hidden = self.settings.hide_sidebar;
             let (hint, icon) = if hidden { ("Show the choices (Ctrl+B)", &icons::RIGHT) } else { ("Hide the choices (Ctrl+B)", &icons::LEFT) };
@@ -1300,7 +1428,9 @@ impl App {
     /// Generate, or Stop while a picture is being made.
     fn go_button(&mut self, ui: &mut egui::Ui, area: Rect) {
         let working = !matches!(self.stage, Stage::Idle);
-        let ready = working || self.has_words();
+        let caps = self.capabilities();
+        let can_stop = working && caps.cancel;
+        let ready = if working { can_stop } else { self.has_words() };
         let label = if working { "STOP" } else { "GENERATE" };
         let r = ui.interact(area, egui::Id::unique("generate"), if ready { Sense::click() } else { Sense::hover() });
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ready, label));
@@ -1323,11 +1453,17 @@ impl App {
         if r.has_focus() {
             p.rect_stroke(area, 0.0, Stroke::new(2.0, theme::TEXT), StrokeKind::Outside);
         }
-        let hint = if working { "Stop" } else { "Generate (Ctrl+Enter)" };
+        let hint = if working {
+            if can_stop { "Stop" } else { "Cancellation is not supported on this backend" }
+        } else {
+            "Generate (Ctrl+Enter)"
+        };
         let keys = ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
         if r.on_hover_text(hint).clicked() || (ready && !working && keys) {
             if working {
-                self.worker.stop();
+                if can_stop {
+                    self.worker.stop();
+                }
             } else {
                 self.go();
             }
@@ -1431,6 +1567,19 @@ impl App {
                         }
                     }
                     self.steps_and_seed(ui);
+                    if let Some(loaded) = self.loaded_model.clone() {
+                        let idle = matches!(self.stage, Stage::Idle);
+                        line(ui, "Memory", |ui| {
+                            ui.horizontal(|ui| {
+                                if ui.add_enabled(idle, egui::Button::new("Unload model"))
+                                    .on_hover_text(format!("Release {loaded} from GPU memory"))
+                                    .clicked()
+                                {
+                                    self.worker.start_job(Job::Unload);
+                                }
+                            });
+                        });
+                    }
                 }
             });
         });
@@ -1467,8 +1616,15 @@ impl App {
 
     /// Only there when the user has LoRAs for this kind of model.
     fn lora_line(&mut self, ui: &mut egui::Ui) {
+        let caps = self.capabilities();
         let all = self.found.all(self.family().lora()).to_vec();
         if all.is_empty() && self.loras().is_empty() {
+            return;
+        }
+        if !caps.loras {
+            line(ui, "LoRA", |ui| {
+                ui.label(theme::muted(format!("Not supported on {}", caps.name)));
+            });
             return;
         }
         line(ui, "LoRA", |ui| {
@@ -1558,6 +1714,14 @@ impl App {
     }
 
     fn upscale_choices(&mut self, ui: &mut egui::Ui) {
+        let caps = self.capabilities();
+        if !caps.upscale {
+            let mut off = false;
+            switch(ui, &mut off, false, "Upscale", "Off")
+                .on_disabled_hover_text(format!("Upscaling is not supported on {}", caps.name));
+            ui.label(theme::muted(format!("Not supported on {}", caps.name)));
+            return;
+        }
         let row = ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let mut on = self.upscales();
@@ -1682,6 +1846,12 @@ impl App {
             });
         });
         if !self.varies() {
+            if matches!(self.family(), Family::Krea2 | Family::ZImage) {
+                let caps = self.capabilities();
+                line(ui, "Variety", |ui| {
+                    ui.label(theme::muted(format!("Not supported on {}", caps.name)));
+                });
+            }
             return;
         }
         line(ui, "Variety", |ui| {
@@ -2144,9 +2314,18 @@ impl App {
             return;
         }
         ui.horizontal(|ui| {
+            let caps = self.capabilities();
             let names = if ui.available_width() > 400.0 { ("Enhance prompt", "Prompt boost") } else { ("Enhance", "Boost") };
-            let hint = "Turns a few words into a full description before the image is made.";
-            if switch(ui, &mut on, !writing, "Enhance prompt", names.0).on_hover_text(hint).changed() {
+            let hint = if caps.enhance {
+                "Turns a few words into a full description before the image is made.".to_string()
+            } else {
+                format!("Enhance prompt is not supported on {}", caps.name)
+            };
+            if switch(ui, &mut on, !writing && caps.enhance, "Enhance prompt", names.0)
+                .on_hover_text(&hint)
+                .on_disabled_hover_text(&hint)
+                .changed()
+            {
                 self.settings.enhance = on;
                 self.save_settings();
             }

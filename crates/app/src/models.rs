@@ -204,7 +204,7 @@ pub struct Known {
     files: HashMap<PathBuf, (u64, u64, Option<Part>)>,
 }
 
-const KNOWN_KINDS: u32 = 7;
+const KNOWN_KINDS: u32 = 8;
 
 impl Default for Known {
     fn default() -> Self {
@@ -227,7 +227,11 @@ impl Known {
         }
         // Broken and unrelated files are simply not offered. One that could not
         // be read may be on its way, so it is tried again next time.
-        let kind = recognise(file).ok()?;
+        let kind = if file.extension().is_some_and(|e| e.eq_ignore_ascii_case("gguf")) {
+            recognise_gguf(file)
+        } else {
+            recognise(file).ok()?
+        };
         self.files.insert(file.to_path_buf(), (about.len(), time, kind));
         kind
     }
@@ -294,14 +298,14 @@ fn skipped(name: &OsStr) -> bool {
     name.starts_with(['.', '$']) || ["venv", "python_embeded", "python_embedded", "site-packages", "node_modules", "__pycache__", "windows"].contains(&&*name)
 }
 
-/// Shows every safetensors file to `visit`, until it returns false.
+/// Shows every safetensors or supported GGUF file to `visit`, until it returns false.
 fn walk(folder: &Path, depth: usize, visit: &mut dyn FnMut(PathBuf, &Metadata) -> bool) -> bool {
     let Ok(list) = std::fs::read_dir(folder) else { return true };
     for entry in list.flatten() {
         // Only links need another look at the disk to know what they are.
         let Ok(kind) = entry.file_type() else { continue };
         let path = entry.path();
-        let model = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("safetensors"));
+        let model = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("safetensors") || e.eq_ignore_ascii_case("gguf"));
         if kind.is_dir() || (kind.is_symlink() && path.is_dir()) {
             if depth < DEEPEST && !skipped(&entry.file_name()) && !walk(&path, depth + 1, visit) {
                 return false;
@@ -314,6 +318,12 @@ fn walk(folder: &Path, depth: usize, visit: &mut dyn FnMut(PathBuf, &Metadata) -
         }
     }
     true
+}
+
+/// Recognizes Qwen3 4B GGUF text encoders used by Z-Image on Vulkan.
+fn recognise_gguf(path: &Path) -> Option<Part> {
+    let lower = name(path).to_lowercase();
+    (lower.contains("qwen") && lower.contains('3') && lower.contains("4b")).then_some(Part::ZImageText)
 }
 
 /// A file name to show, without its ending.
@@ -500,6 +510,21 @@ mod tests {
         write(&dir.join("vae/qwen_image_vae.safetensors"), krea);
         assert_eq!(look(&none, &picked, &mut known, |_| true).unwrap().all(Part::ImageModel).len(), 1, "only what changed");
         assert!(look(&none, &picked, &mut known, |_| false).is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn gguf_zimage_text_recognition() {
+        let dir = std::env::temp_dir().join(format!("artmancer-gguf-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let qwen = dir.join("Qwen3-4B-Instruct-2507-Q4_K_M.gguf");
+        let other = dir.join("unrelated-model.gguf");
+        std::fs::write(&qwen, b"GGUF").unwrap();
+        std::fs::write(&other, b"GGUF").unwrap();
+
+        let mut known = Known::default();
+        let found = look(&dir, &BTreeMap::new(), &mut known, |_| true).unwrap();
+        assert_eq!(found.all(Part::ZImageText), &[qwen]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

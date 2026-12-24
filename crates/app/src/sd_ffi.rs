@@ -1,0 +1,535 @@
+//! Minimal, safe Rust FFI wrapper around `stable-diffusion.h` (`stable-diffusion.cpp` @ `43c763e`).
+
+#![allow(non_camel_case_types, dead_code)]
+
+use std::ffi::{c_char, c_int, c_void, CStr, CString};
+use std::path::Path;
+use std::ptr::{self, NonNull};
+
+use krea2::pipeline::{Files, Picture, Progress};
+
+#[repr(C)]
+pub struct sd_ctx_t {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+pub struct sd_result_t {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+pub struct sd_opt_t {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+pub struct sd_tensor_t {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+pub struct sd_dgl_ctx_t {
+    _private: [u8; 0],
+}
+
+pub type sd_status_t = c_int;
+pub const SD_STATUS_OK: sd_status_t = 0;
+pub const SD_STATUS_CANCELLED: sd_status_t = 10;
+
+pub type sd_tensor_type_t = i32;
+pub const SD_TENSOR_U8: sd_tensor_type_t = 1;
+
+pub type sd_result_kind_t = c_int;
+pub const SD_RESULT_IMAGE: sd_result_kind_t = 1;
+
+pub type sd_cancel_mode_t = c_int;
+pub const SD_CANCEL_ALL: sd_cancel_mode_t = 0;
+pub const SD_CANCEL_RESET: sd_cancel_mode_t = 2;
+
+#[repr(C)]
+pub struct sd_progress_frames_t {
+    pub frame_count: c_int,
+    pub frames: *const *const sd_tensor_t,
+}
+
+#[repr(C)]
+pub struct sd_sampling_progress_t {
+    pub sample_pass: c_int,
+    pub step_seconds: f32,
+    pub denoised: sd_progress_frames_t,
+    pub noisy: sd_progress_frames_t,
+}
+
+#[repr(C)]
+pub struct sd_loading_progress_t {
+    pub bytes_processed: u64,
+    pub elapsed_seconds: f32,
+}
+
+#[repr(C)]
+pub struct sd_generation_progress_t {
+    pub stage: *const c_char,
+    pub detail: *const c_char,
+    pub unit: *const c_char,
+    pub completed: i64,
+    pub total: i64,
+    pub stage_data: *const c_void,
+}
+
+pub type sd_generation_progress_cb_t =
+    Option<unsafe extern "C" fn(progress: *const sd_generation_progress_t, data: *mut c_void)>;
+
+#[repr(C)]
+pub struct sd_preview_options_t {
+    pub mode: *const c_char,
+    pub interval: c_int,
+    pub denoised: bool,
+    pub noisy: bool,
+}
+
+#[repr(C)]
+pub struct sd_progress_options_t {
+    pub console_progress: bool,
+    pub preview: sd_preview_options_t,
+}
+
+unsafe extern "C" {
+    fn sd_get_last_error() -> *const c_char;
+
+    fn sd_ctx_opt_create() -> *mut sd_opt_t;
+    fn sd_img_gen_opt_create() -> *mut sd_opt_t;
+    fn sd_opt_free(params: *mut sd_opt_t);
+
+    fn sd_opt_set_int(params: *mut sd_opt_t, key: *const c_char, value: i64) -> sd_status_t;
+    fn sd_opt_set_float(params: *mut sd_opt_t, key: *const c_char, value: f64) -> sd_status_t;
+    fn sd_opt_set_string(params: *mut sd_opt_t, key: *const c_char, value: *const c_char) -> sd_status_t;
+
+    fn sd_ctx_create(params: *const sd_opt_t, ctx_out: *mut *mut sd_ctx_t) -> sd_status_t;
+    fn sd_ctx_free(ctx: *mut sd_ctx_t);
+    fn sd_ctx_preload_models(ctx: *mut sd_ctx_t) -> sd_status_t;
+    fn sd_ctx_get_dgl_ctx(ctx: *mut sd_ctx_t) -> *mut sd_dgl_ctx_t;
+    fn sd_dgl_ctx_unload_models(ctx: *mut sd_dgl_ctx_t) -> sd_status_t;
+    fn sd_ctx_supports_image_generation(sd_ctx: *const sd_ctx_t) -> bool;
+
+    fn sd_ctx_set_progress_callback(
+        ctx: *mut sd_ctx_t,
+        callback: sd_generation_progress_cb_t,
+        userdata: *mut c_void,
+        options: *const sd_progress_options_t,
+    ) -> sd_status_t;
+
+    fn sd_generate_image(
+        ctx: *mut sd_ctx_t,
+        params: *const sd_opt_t,
+        result_out: *mut *mut sd_result_t,
+    ) -> sd_status_t;
+    fn sd_cancel_generation(sd_ctx: *mut sd_ctx_t, mode: sd_cancel_mode_t);
+
+    fn sd_result_get_kind(result: *const sd_result_t) -> sd_result_kind_t;
+    fn sd_result_get_image_count(result: *const sd_result_t) -> usize;
+    fn sd_result_get_image(result: *const sd_result_t, index: usize) -> *const sd_tensor_t;
+    fn sd_result_free(result: *mut sd_result_t);
+
+    fn sd_tensor_type(tensor: *const sd_tensor_t) -> sd_tensor_type_t;
+    fn sd_tensor_rank(tensor: *const sd_tensor_t) -> usize;
+    fn sd_tensor_dim(tensor: *const sd_tensor_t, axis: usize) -> i64;
+    fn sd_tensor_byte_size(tensor: *const sd_tensor_t) -> usize;
+    fn sd_tensor_data(tensor: *const sd_tensor_t) -> *const c_void;
+
+    fn sd_list_devices(buffer: *mut c_char, buffer_size: usize) -> usize;
+    fn sd_device_memory(device: *const c_char, free_bytes: *mut usize, total_bytes: *mut usize) -> bool;
+    fn sd_commit() -> *const c_char;
+}
+
+fn last_error_message(status: sd_status_t, context: &str) -> String {
+    let ptr = unsafe { sd_get_last_error() };
+    let detail = if ptr.is_null() {
+        String::new()
+    } else {
+        unsafe { CStr::from_ptr(ptr) }.to_string_lossy().trim().to_string()
+    };
+    if detail.is_empty() {
+        format!("{context} (status {status})")
+    } else {
+        format!("{context}: {detail} (status {status})")
+    }
+}
+
+fn check_status(status: sd_status_t, context: &str) -> Result<(), String> {
+    if status == SD_STATUS_OK {
+        Ok(())
+    } else {
+        Err(last_error_message(status, context))
+    }
+}
+
+fn to_cstring(s: &str, label: &str) -> Result<CString, String> {
+    CString::new(s).map_err(|_| format!("{label} contains an interior NUL byte"))
+}
+
+fn path_to_cstring(p: &Path, label: &str) -> Result<CString, String> {
+    let s = p.to_str().ok_or_else(|| format!("{label} is not valid UTF-8: {}", p.display()))?;
+    to_cstring(s, label)
+}
+
+struct SdOpt(NonNull<sd_opt_t>);
+
+impl SdOpt {
+    fn new_ctx() -> Result<Self, String> {
+        NonNull::new(unsafe { sd_ctx_opt_create() })
+            .map(Self)
+            .ok_or_else(|| "sd_ctx_opt_create returned NULL".to_string())
+    }
+
+    fn new_img_gen() -> Result<Self, String> {
+        NonNull::new(unsafe { sd_img_gen_opt_create() })
+            .map(Self)
+            .ok_or_else(|| "sd_img_gen_opt_create returned NULL".to_string())
+    }
+
+    fn set_string(&mut self, key: &str, value: &str) -> Result<(), String> {
+        let k = to_cstring(key, "option key")?;
+        let v = to_cstring(value, key)?;
+        let st = unsafe { sd_opt_set_string(self.0.as_ptr(), k.as_ptr(), v.as_ptr()) };
+        check_status(st, &format!("sd_opt_set_string({key})"))
+    }
+
+    fn set_path(&mut self, key: &str, path: &Path) -> Result<(), String> {
+        let k = to_cstring(key, "option key")?;
+        let v = path_to_cstring(path, key)?;
+        let st = unsafe { sd_opt_set_string(self.0.as_ptr(), k.as_ptr(), v.as_ptr()) };
+        check_status(st, &format!("sd_opt_set_string({key})"))
+    }
+
+    fn set_int(&mut self, key: &str, value: i64) -> Result<(), String> {
+        let k = to_cstring(key, "option key")?;
+        let st = unsafe { sd_opt_set_int(self.0.as_ptr(), k.as_ptr(), value) };
+        check_status(st, &format!("sd_opt_set_int({key})"))
+    }
+
+    fn set_float(&mut self, key: &str, value: f64) -> Result<(), String> {
+        let k = to_cstring(key, "option key")?;
+        let st = unsafe { sd_opt_set_float(self.0.as_ptr(), k.as_ptr(), value) };
+        check_status(st, &format!("sd_opt_set_float({key})"))
+    }
+}
+
+impl Drop for SdOpt {
+    fn drop(&mut self) {
+        unsafe { sd_opt_free(self.0.as_ptr()) };
+    }
+}
+
+struct SdResult(NonNull<sd_result_t>);
+
+impl Drop for SdResult {
+    fn drop(&mut self) {
+        unsafe { sd_result_free(self.0.as_ptr()) };
+    }
+}
+
+pub fn sd_commit_hash() -> String {
+    let ptr = unsafe { sd_commit() };
+    if ptr.is_null() {
+        return String::new();
+    }
+    unsafe { CStr::from_ptr(ptr) }.to_string_lossy().into_owned()
+}
+
+/// Lists available ggml backend devices as `(name, description)` pairs.
+pub fn list_devices() -> Vec<(String, String)> {
+    let needed = unsafe { sd_list_devices(ptr::null_mut(), 0) };
+    if needed == 0 {
+        return Vec::new();
+    }
+    let mut buf = vec![0u8; needed + 1];
+    let written = unsafe { sd_list_devices(buf.as_mut_ptr().cast::<c_char>(), buf.len()) };
+    let len = written.min(needed);
+    let text = String::from_utf8_lossy(&buf[..len]);
+    text.lines()
+        .filter_map(|line| {
+            let (name, desc) = line.split_once('\t')?;
+            Some((name.trim().to_string(), desc.trim().to_string()))
+        })
+        .collect()
+}
+
+pub fn find_vulkan_device() -> Option<(String, String)> {
+    list_devices()
+        .into_iter()
+        .find(|(name, _)| name.starts_with("Vulkan"))
+}
+
+pub fn device_memory(device: &str) -> Option<(usize, usize)> {
+    let c_dev = CString::new(device).ok()?;
+    let (mut free, mut total) = (0usize, 0usize);
+    let ok = unsafe { sd_device_memory(c_dev.as_ptr(), &mut free, &mut total) };
+    ok.then_some((free, total))
+}
+
+struct ProgressState<'a> {
+    ctx: *mut sd_ctx_t,
+    report: &'a mut dyn FnMut(Progress) -> bool,
+    cancelled: bool,
+    last_stage: &'static str,
+}
+
+unsafe extern "C" fn progress_trampoline(progress: *const sd_generation_progress_t, data: *mut c_void) {
+    if progress.is_null() || data.is_null() {
+        return;
+    }
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let state = unsafe { &mut *(data as *mut ProgressState<'_>) };
+        let ev = unsafe { &*progress };
+        let stage = if ev.stage.is_null() {
+            ""
+        } else {
+            unsafe { CStr::from_ptr(ev.stage) }.to_str().unwrap_or("")
+        };
+        let mapped = match stage {
+            "loading" => (state.last_stage != "loading").then(|| {
+                state.last_stage = "loading";
+                Progress::Reading
+            }),
+            "sampling" if ev.completed > 0 => {
+                state.last_stage = "sampling";
+                Some(Progress::Step(ev.completed as usize))
+            }
+            "vae_decode" | "decoding" => (state.last_stage != "decoding").then(|| {
+                state.last_stage = "decoding";
+                Progress::Decoding
+            }),
+            _ => None,
+        };
+        if let Some(p) = mapped {
+            if !(state.report)(p) && !state.cancelled {
+                state.cancelled = true;
+                unsafe { sd_cancel_generation(state.ctx, SD_CANCEL_ALL) };
+            }
+        }
+    }));
+}
+
+struct ProgressGuard {
+    ctx: *mut sd_ctx_t,
+}
+
+impl Drop for ProgressGuard {
+    fn drop(&mut self) {
+        unsafe {
+            sd_ctx_set_progress_callback(self.ctx, None, ptr::null_mut(), ptr::null());
+        }
+    }
+}
+
+pub struct SdVulkanModel {
+    ctx: NonNull<sd_ctx_t>,
+    files: Files,
+}
+
+// `SdVulkanModel` is moved to and owned by the single worker thread; never shared across threads.
+unsafe impl Send for SdVulkanModel {}
+
+impl Drop for SdVulkanModel {
+    fn drop(&mut self) {
+        unsafe { sd_ctx_free(self.ctx.as_ptr()) };
+    }
+}
+
+impl SdVulkanModel {
+    pub fn load(files: Files, backend_device: &str) -> Result<Self, String> {
+        let text_encoder = files
+            .text_encoder
+            .first()
+            .ok_or_else(|| "Z-Image requires a text encoder (LLM) path".to_string())?;
+
+        let mut opt = SdOpt::new_ctx()?;
+        opt.set_path("diffusion_model_path", &files.image_model)?;
+        opt.set_path("vae_path", &files.decoder)?;
+        opt.set_path("llm_path", text_encoder)?;
+        opt.set_string("backend", &backend_device.to_ascii_lowercase())?;
+
+        let mut raw_ctx: *mut sd_ctx_t = ptr::null_mut();
+        let st = unsafe { sd_ctx_create(opt.0.as_ptr(), &mut raw_ctx) };
+        if st != SD_STATUS_OK {
+            return Err(last_error_message(st, "sd_ctx_create"));
+        }
+        let ctx = NonNull::new(raw_ctx).ok_or_else(|| "sd_ctx_create returned NULL context".to_string())?;
+        let model = Self { ctx, files };
+
+        let preload = unsafe { sd_ctx_preload_models(model.ctx.as_ptr()) };
+        check_status(preload, "sd_ctx_preload_models")?;
+
+        if !unsafe { sd_ctx_supports_image_generation(model.ctx.as_ptr()) } {
+            return Err("loaded model does not support image generation".to_string());
+        }
+
+        Ok(model)
+    }
+
+    pub fn files(&self) -> &Files {
+        &self.files
+    }
+
+    pub fn unload(&mut self) -> Result<(), String> {
+        let dgl = unsafe { sd_ctx_get_dgl_ctx(self.ctx.as_ptr()) };
+        if dgl.is_null() {
+            return Err("sd_ctx_get_dgl_ctx returned NULL".to_string());
+        }
+        let st = unsafe { sd_dgl_ctx_unload_models(dgl) };
+        check_status(st, "sd_dgl_ctx_unload_models")
+    }
+
+    pub fn generate(
+        &mut self,
+        prompt: &str,
+        width: usize,
+        height: usize,
+        steps: usize,
+        guidance: f64,
+        seed: u64,
+        mut report: impl FnMut(Progress) -> bool,
+    ) -> Result<Option<Picture>, String> {
+        let mut opt = SdOpt::new_img_gen()?;
+        opt.set_string("prompt", prompt)?;
+        opt.set_int("width", width as i64)?;
+        opt.set_int("height", height as i64)?;
+        opt.set_int("seed", seed as i64)?;
+        opt.set_int("sample.steps", steps as i64)?;
+        opt.set_float("sample.guidance.txt_cfg", guidance)?;
+        opt.set_string("sample.method", "euler")?;
+
+        unsafe { sd_cancel_generation(self.ctx.as_ptr(), SD_CANCEL_RESET) };
+
+        let mut state = ProgressState {
+            ctx: self.ctx.as_ptr(),
+            report: &mut report,
+            cancelled: false,
+            last_stage: "",
+        };
+        let progress_opts = sd_progress_options_t {
+            console_progress: false,
+            preview: sd_preview_options_t {
+                mode: ptr::null(),
+                interval: 0,
+                denoised: false,
+                noisy: false,
+            },
+        };
+        let cb_status = unsafe {
+            sd_ctx_set_progress_callback(
+                self.ctx.as_ptr(),
+                Some(progress_trampoline),
+                (&mut state as *mut ProgressState<'_>).cast::<c_void>(),
+                &progress_opts,
+            )
+        };
+        check_status(cb_status, "sd_ctx_set_progress_callback")?;
+        let _guard = ProgressGuard { ctx: self.ctx.as_ptr() };
+
+        let mut raw_result: *mut sd_result_t = ptr::null_mut();
+        let gen_status = unsafe { sd_generate_image(self.ctx.as_ptr(), opt.0.as_ptr(), &mut raw_result) };
+        if gen_status == SD_STATUS_CANCELLED {
+            return Ok(None);
+        }
+        check_status(gen_status, "sd_generate_image")?;
+
+        let result = SdResult(
+            NonNull::new(raw_result).ok_or_else(|| "sd_generate_image returned NULL result".to_string())?,
+        );
+        if unsafe { sd_result_get_kind(result.0.as_ptr()) } != SD_RESULT_IMAGE {
+            return Err("sd_generate_image did not return an image result".to_string());
+        }
+        let count = unsafe { sd_result_get_image_count(result.0.as_ptr()) };
+        if count == 0 {
+            return Err("sd_generate_image returned 0 images".to_string());
+        }
+        let tensor = unsafe { sd_result_get_image(result.0.as_ptr(), 0) };
+        if tensor.is_null() {
+            return Err("sd_result_get_image(0) returned NULL".to_string());
+        }
+        let t_type = unsafe { sd_tensor_type(tensor) };
+        let rank = unsafe { sd_tensor_rank(tensor) };
+        if t_type != SD_TENSOR_U8 || rank != 3 {
+            return Err(format!("unexpected output tensor format: type={t_type}, rank={rank}"));
+        }
+        let c = unsafe { sd_tensor_dim(tensor, 0) };
+        let out_w = unsafe { sd_tensor_dim(tensor, 1) };
+        let out_h = unsafe { sd_tensor_dim(tensor, 2) };
+        if c != 3 || out_w <= 0 || out_h <= 0 {
+            return Err(format!("unexpected output tensor dims: [{c}, {out_w}, {out_h}]"));
+        }
+        let expected_bytes = (c as usize) * (out_w as usize) * (out_h as usize);
+        let byte_size = unsafe { sd_tensor_byte_size(tensor) };
+        let data_ptr = unsafe { sd_tensor_data(tensor) };
+        if data_ptr.is_null() || byte_size != expected_bytes {
+            return Err(format!(
+                "invalid output tensor buffer: ptr_null={}, bytes={byte_size}, expected={expected_bytes}",
+                data_ptr.is_null()
+            ));
+        }
+        let rgb = unsafe { std::slice::from_raw_parts(data_ptr.cast::<u8>(), byte_size) }.to_vec();
+
+        Ok(Some(Picture {
+            width: out_w as usize,
+            height: out_h as usize,
+            rgb,
+            prompt_was_cut: false,
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn abi_layout_matches_c_header() {
+        assert_eq!(std::mem::size_of::<sd_loading_progress_t>(), 16);
+        assert_eq!(std::mem::align_of::<sd_loading_progress_t>(), 8);
+        assert_eq!(std::mem::size_of::<sd_progress_frames_t>(), 16);
+        assert_eq!(std::mem::size_of::<sd_sampling_progress_t>(), 40);
+        assert_eq!(std::mem::size_of::<sd_generation_progress_t>(), 48);
+        assert_eq!(std::mem::size_of::<sd_preview_options_t>(), 16);
+        assert_eq!(std::mem::size_of::<sd_progress_options_t>(), 24);
+    }
+
+    #[test]
+    fn sd_commit_and_device_listing_work() {
+        let commit = sd_commit_hash();
+        assert!(commit.starts_with("43c763e"), "unexpected sd.cpp commit: {commit}");
+        let devices = list_devices();
+        assert!(!devices.is_empty(), "expected at least one ggml backend device");
+    }
+
+    #[test]
+    fn option_rejects_wrong_purpose_and_unknown_key() {
+        let mut ctx_opt = SdOpt::new_ctx().expect("create ctx opt");
+        let err = ctx_opt.set_string("prompt", "hello").expect_err("ctx opt must reject prompt");
+        assert!(err.contains("status"), "unexpected error: {err}");
+
+        let mut img_opt = SdOpt::new_img_gen().expect("create img opt");
+        let err = img_opt
+            .set_string("nonexistent_key", "x")
+            .expect_err("img opt must reject unknown key");
+        assert!(err.contains("status"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn invalid_model_path_reports_error_cleanly() {
+        let files = Files {
+            image_model: Path::new(r"F:\Artmancer\models\z_image_turbo\NONEXISTENT.safetensors").to_path_buf(),
+            text_encoder: vec![Path::new(r"F:\Artmancer\models\z_image_turbo\Qwen3-4B-Instruct-2507-Q4_K_M.gguf").to_path_buf()],
+            decoder: Path::new(r"F:\Artmancer\models\z_image_turbo\ae.safetensors").to_path_buf(),
+        };
+        let err = match SdVulkanModel::load(files, "vulkan0") {
+            Ok(_) => panic!("missing diffusion model must fail"),
+            Err(e) => e,
+        };
+        assert!(
+            err.contains("sd_ctx_preload_models") || err.contains("sd_ctx_create"),
+            "unexpected error: {err}"
+        );
+    }
+}

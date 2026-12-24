@@ -110,9 +110,32 @@ impl Length {
     }
 }
 
+/// User-selected GPU backend preference.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BackendChoice {
+    #[default]
+    Auto,
+    Cuda,
+    Vulkan,
+}
+
+impl BackendChoice {
+    pub const ALL: [Self; 3] = [Self::Auto, Self::Cuda, Self::Vulkan];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Cuda => "CUDA",
+            Self::Vulkan => "Vulkan",
+        }
+    }
+}
+
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// Preferred GPU backend (`Auto`, `Cuda`, or `Vulkan`).
+    pub backend: BackendChoice,
     /// Where each kind of file is, beside the app's own folder. Only read, never
     /// changed.
     pub folders: BTreeMap<Part, PathBuf>,

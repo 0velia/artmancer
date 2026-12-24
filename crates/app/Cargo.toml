@@ -13,6 +13,7 @@ path = "src/main.rs"
 [features]
 default = []
 cuda = ["krea2/cuda", "seedvr2/cuda"]
+vulkan = []
 
 [dependencies]
 candle-core = "0.11"
