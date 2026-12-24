@@ -218,7 +218,7 @@ One sentence rarely gets everything right. Do the large change first and the det
 1. Combine the images: `The woman from <image_1> is hugging the plushie from <image_2>`. Roll again until you like it.
 2. Right-click the result, choose **Change a part…**, paint over the plushie's belly and write `The plushie has a red heart on its belly`.
 
-The second step can't spoil the first one, and you can add as many steps as you like. Keep **Upscale** off until the last one, because it works on the whole image and makes it larger each time.
+The second step can't spoil the first one, and you can add as many steps as you like. **Upscale** in the first step is worth it: a larger image has more pixels for small things, such as the stitches around the heart. Then switch it off, or every step makes the image larger again.
 
 ## Upscaling
 
