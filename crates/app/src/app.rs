@@ -1136,7 +1136,7 @@ impl App {
         }
         match &self.moodboards_problem {
             Some(e) => drop(ui.colored_label(theme::WARN, e)),
-            None if self.library.moodboards > 0 => drop(ui.label(theme::muted(format!("{} moodboards found", self.library.moodboards)))),
+            None if self.library.moodboards > 0 => drop(ui.label(theme::muted(format!("{} moodboards found. For newer ones, download the page's copy again and choose that folder.", self.library.moodboards)))),
             None => {}
         }
         ui.add_space(12.0);
@@ -2067,6 +2067,9 @@ impl App {
                 });
             });
         });
+        if library.moodboards == 0 {
+            more |= action(ui, &icons::DOWN, "Add 3,500 more: Krea's moodboards", true).on_hover_text("Shows where to get them. They are not part of the app.").clicked();
+        }
         ui.add_space(4.0);
         if matching.is_empty() {
             let text = if searching { "No style like that" } else { "None yet. The star on a style keeps it here." };
