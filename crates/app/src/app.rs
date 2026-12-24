@@ -1952,7 +1952,7 @@ impl App {
                 let picture = picture.on_hover_ui(|ui| {
                     ui.add(egui::Image::from_texture(&r.texture).max_size(Vec2::splat(256.0)));
                     if i == 0 && several {
-                        ui.label("The new image gets the shape of this one.");
+                        ui.label("The new image gets the shape of this one, until you choose another.");
                     }
                     ui.label(format!("Click to put {name} in your prompt."));
                 });

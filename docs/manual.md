@@ -179,7 +179,7 @@ Put a person into another place, or dress someone in the clothes from another im
 | Krea 2 with an editing LoRA | Two: first the place, then the person |
 | MOSS-Image and Z-Image | None |
 
-1. Load the first image. It decides the shape of the new one, so start with the place or the main image.
+1. Load the first image. The new one starts out with its shape, so begin with the place or the main image. You can pick another shape afterwards: click the large yellow size.
 2. Click the **plus** beside it for each of the others. They get the numbers 2, 3 and so on.
 3. Call them by their names in your prompt. Click an image to put its name there:
 
@@ -191,6 +191,7 @@ Put a person into another place, or dress someone in the clothes from another im
 - **Every image should have a job.** Leave out those you don't mention.
 - **Fewer is easier.** With two or three images the details survive best.
 - **Give people a real spot.** "Sitting" needs a seat that is in the image: `sitting on the chair at the left table`. Otherwise they sit on air. If someone comes out too large for the room, add `seen from head to toe`.
+- **No room? Go wide.** If someone barely fits into an upright image, pick a wide shape after loading it. The model then adds the rest of the room by itself.
 
 ## Changing only a part
 
