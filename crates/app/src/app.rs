@@ -1805,6 +1805,9 @@ impl App {
                     self.save_settings();
                 }
             }
+            if !self.can_edit() {
+                self.way_to_edit(ui);
+            }
             let edits = self.edits();
             if !edits && !self.settings.enhance {
                 ui.label(theme::muted("Not used, because Enhance prompt is off"));
@@ -1834,6 +1837,28 @@ impl App {
         // A new picture may land below what is in view.
         if std::mem::take(&mut self.show_reference) {
             ui.scroll_to_rect(Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.cursor().top()), None);
+        }
+    }
+
+    /// For a picture that this model cannot change: what would help.
+    fn way_to_edit(&mut self, ui: &mut egui::Ui) {
+        if self.family() != Family::Krea2 {
+            ui.label(theme::muted("This model can't change images. Qwen Image 2.1 can."));
+            return;
+        }
+        let Some(lora) = self.found.all(Part::Lora).iter().find(|l| models::edits_with(l).is_some()).cloned() else {
+            ui.label(theme::muted("To change it, get an editing LoRA for Krea 2"))
+                .on_hover_text("Such as Identity Edit by conradlocke. Put it into your folder for LoRAs.");
+            return;
+        };
+        let hint = format!("Krea 2 needs a LoRA for that. This adds {}.", models::name(&lora));
+        if action(ui, &icons::WRITE, "Edit it with the editing LoRA", true).on_hover_text(hint).clicked() {
+            let loras = self.loras();
+            loras.retain(|(l, _)| *l != lora); // it may be there with a strength of 0
+            loras.push((lora, 1.0));
+            self.settings.only_describe = false;
+            self.enhanced = None;
+            self.save_settings();
         }
     }
 

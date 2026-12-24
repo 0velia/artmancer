@@ -7,6 +7,7 @@ Every version that is sent out for testing gets its own number. It is in the win
 - Krea 2 edits images when you choose a LoRA made for that, such as Identity Edit by conradlocke: one image, two at once (first the place, then who or what goes there), or only a painted part. The app knows such a LoRA by the word "edit" in its name
 - An open drawer closes when an image starts, so the image gets the room
 - While a model loads, there is something to read. Settings, About has a switch for it
+- An image loaded for Krea 2 without an editing LoRA has a button that adds the LoRA, if you have one, and other models say that they cannot change images
 - With several images to edit, the app counts them, and says how to name them in the prompt
 - The Styles panel says where to get Krea's moodboards, for 3,500 more styles
 - When a model file has parts the app does not know, it says so after the first block, and not after the whole file was read
