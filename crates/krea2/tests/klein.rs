@@ -144,16 +144,15 @@ fn goes_without_some_pictures() -> Result<()> {
     let mut m = load(data("tiny-klein"), 2)?;
     let (noise, text, pictures) = (&e["noise"], &e["text"], seen(&e));
     let (_, _, h, w) = noise.dims4()?;
-    let without = |below, until| Without { prompt: String::new(), pictures: 0, below, until };
+    let without = |until| Without { prompt: String::new(), pictures: 0, until };
     let asked = Asked { edited: &pictures, ..Asked::new(text) };
-    let ours = sample_klein(&mut m, noise, asked, Some((Asked::new(text), &without(1.0, 0.5))), None, 2, false, |_, _| true)?.expect("not stopped");
+    let ours = sample_klein(&mut m, noise, asked, Some((Asked::new(text), &without(0.5))), None, 2, false, |_, _| true)?.expect("not stopped");
     let t = klein_timesteps(2, h * w);
     m.wake()?;
     let half = (noise + (m.velocity(noise, &m.read(text, &pictures)?, t[0])? * (t[1] - t[0]))?)?;
     let end = (&half + (m.velocity(&half, &m.read(text, &[])?, t[1])? * (t[2] - t[1]))?)?;
     assert!(largest_difference(&ours, &end)? < 1e-5);
-    let times = [1.0, 0.95, 0.9, 0.7, 0.0];
-    assert_eq!([(1.0, 0.01), (1.0, 0.5), (0.9, 1.0), (0.9, 0.5), (0.1, 1.0)].map(|(below, until)| without(below, until).seen(&times)), [0..1, 0..2, 2..4, 2..3, 2..4]);
-    assert!(!without(1.0, 1.0).is_needed());
+    assert_eq!([0.01, 0.5, 0.7, 1.0].map(|until| without(until).seen(4)), [1, 2, 3, 4]);
+    assert!(!without(1.0).is_needed());
     Ok(())
 }

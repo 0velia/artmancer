@@ -144,9 +144,6 @@ pub struct Settings {
     pub refmod: Option<String>,
     /// How much of the way to an image it is seen, from 0 to 1.
     pub refmod_strength: Option<f64>,
-    /// Light and composition come from the prompt alone: it is seen only once there is less
-    /// noise than this.
-    pub refmod_below: Option<f64>,
     /// Who is in the images.
     pub character: Character,
     /// These two are not remembered: every start shows both panels.

@@ -606,8 +606,7 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
         let all = Album::open(&r.file).map_err(candle_core::Error::msg)?;
         let room = family.most_pictures().saturating_sub(loaded);
         edited.extend(all.pages.iter().take(room).map(|p| as_it_is(image::DynamicImage::ImageRgb8(p.picture.clone()).into_rgba8())));
-        let light = if r.below < 1.0 { "the prompt" } else { "its pictures" };
-        log(&format!("RefMod {}, {} of {} pictures, strength {:.2}, light from {light}", r.name, edited.len() - loaded, all.pages.len(), r.strength));
+        log(&format!("RefMod {}, {} of {} pictures, strength {:.2}", r.name, edited.len() - loaded, all.pages.len(), r.strength));
         album = Some(all);
     }
     for (i, b) in besides.iter().enumerate() {
@@ -633,8 +632,8 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
     let look = look.map(|(words, times)| (words::plain(&words), times));
     let mut without = None;
     if let Some(r) = refmod.as_ref().filter(|_| album.is_some()) {
-        // Some steps go by the words and the images alone.
-        without = Some(Without { prompt: prompt.clone(), pictures: loaded, below: r.below, until: r.strength });
+        // The last steps go by the words and the images alone.
+        without = Some(Without { prompt: prompt.clone(), pictures: loaded, until: r.strength });
         prompt = refmods::told(&prompt, &r.name, r.kind, loaded + 1, edited.len() - loaded);
     }
     let picture = match model {
@@ -713,9 +712,6 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
         settings += &format!(", RefMod {}", r.name);
         if r.strength < 1.0 {
             settings += &format!(" at {:.2}", r.strength);
-        }
-        if r.below < 1.0 {
-            settings += " without its light";
         }
     }
     if partly.is_some() {

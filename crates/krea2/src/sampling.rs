@@ -1,6 +1,5 @@
 //! From noise to latent, in plain Euler steps.
 
-use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use candle_core::{DType, Device, Result, Tensor};
@@ -419,28 +418,24 @@ impl<'a, E> Asked<'a, E> {
     }
 }
 
-/// Another prompt with only the first few pictures, for the steps that go without the others.
+/// Another prompt with only the first few pictures, for the last steps: the others give
+/// their likeness early on, and leave the rest to the words.
 #[derive(Clone, Debug)]
 pub struct Without {
     pub prompt: String,
     pub pictures: usize,
-    /// All pictures are seen only once the noise is down to this. The steps before decide on
-    /// light and composition. 1 is from the start.
-    pub below: f64,
-    /// And only for this much of all steps. 1 is until the end.
+    /// All pictures are seen for this much of all steps. 1 is until the end.
     pub until: f64,
 }
 
 impl Without {
     pub fn is_needed(&self) -> bool {
-        self.below < 1.0 || self.until < 1.0
+        self.until < 1.0
     }
 
-    /// The steps that see all pictures: at least one, and they start in the first half.
-    pub fn seen(&self, times: &[f64]) -> Range<usize> {
-        let steps = times.len() - 1;
-        let first = times.iter().position(|t| *t <= self.below).unwrap_or(steps).min(steps / 2);
-        first..((self.until * steps as f64).round() as usize).clamp(first + 1, steps)
+    /// How many steps see all pictures, at least one.
+    pub fn seen(&self, steps: usize) -> usize {
+        ((self.until * steps as f64).round() as usize).clamp(1, steps)
     }
 }
 
@@ -479,7 +474,7 @@ pub fn sample_qwen21(
         Ok::<_, candle_core::Error>((text, asked.unwanted.map(|(t, guidance)| Ok::<_, candle_core::Error>((read(t)?, guidance))).transpose()?))
     };
     let first = read(asked)?;
-    let without = without.map(|(asked, w)| Ok::<_, candle_core::Error>((read(asked)?, w.seen(&times)))).transpose()?;
+    let without = without.map(|(asked, w)| Ok::<_, candle_core::Error>((read(asked)?, w.seen(steps)))).transpose()?;
     if model.blocks().resident() < usual {
         note(format!("{} blocks were on the GPU for reading, now {usual}", model.blocks().resident()));
         model.blocks().set_resident(usual);
@@ -487,7 +482,7 @@ pub fn sample_qwen21(
     // How full it was for that says nothing about the steps.
     model.blocks().adapt(true)?;
     let look = |m: &Qwen21, i: usize, x: &Tensor, t| {
-        let (text, unwanted) = without.as_ref().filter(|(_, seen)| !seen.contains(&i)).map_or(&first, |(w, _)| w);
+        let (text, unwanted) = without.as_ref().filter(|(_, seen)| i >= *seen).map_or(&first, |(w, _)| w);
         let v = m.velocity(x, text, t)?.to_dtype(DType::F32)?;
         let Some((text, guidance)) = unwanted else { return Ok(v) };
         let not = m.velocity(x, text, t)?.to_dtype(DType::F32)?;
@@ -539,9 +534,9 @@ pub fn sample_klein(
         Ok::<_, candle_core::Error>((text, asked.unwanted.map(|(t, guidance)| Ok::<_, candle_core::Error>((read(t)?, guidance))).transpose()?))
     };
     let first = read(asked)?;
-    let without = without.map(|(asked, w)| Ok::<_, candle_core::Error>((read(asked)?, w.seen(&times)))).transpose()?;
+    let without = without.map(|(asked, w)| Ok::<_, candle_core::Error>((read(asked)?, w.seen(steps)))).transpose()?;
     let look = |m: &Klein, i: usize, x: &Tensor, t| {
-        let (text, unwanted) = without.as_ref().filter(|(_, seen)| !seen.contains(&i)).map_or(&first, |(w, _)| w);
+        let (text, unwanted) = without.as_ref().filter(|(_, seen)| i >= *seen).map_or(&first, |(w, _)| w);
         let v = m.velocity(x, text, t)?.to_dtype(DType::F32)?;
         let Some((text, guidance)) = unwanted else { return Ok(v) };
         let not = m.velocity(x, text, t)?.to_dtype(DType::F32)?;

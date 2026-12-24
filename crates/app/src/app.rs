@@ -578,7 +578,7 @@ impl App {
             variety: self.variety(),
             seed: self.seed.into(),
             edit: if self.edits() { self.references.iter().map(|r| r.file.clone()).collect() } else { Vec::new() },
-            refmod: self.refmod().map(|r| refmods::Use { file: r.file.clone(), name: r.name.clone(), kind: r.kind, strength: self.settings.refmod_strength.unwrap_or(1.0), below: self.settings.refmod_below.unwrap_or(1.0) }),
+            refmod: self.refmod().map(|r| refmods::Use { file: r.file.clone(), name: r.name.clone(), kind: r.kind, strength: self.settings.refmod_strength.unwrap_or(1.0) }),
             over: self.references.first().filter(|_| self.remixes()).map(|r| (r.file.clone(), self.denoise())),
             painted: self.references.first().filter(|_| self.edits() || self.remixes()).and_then(|r| Some(r.painted.as_ref()?.0.clone())),
             upscale: self.upscale(),
@@ -2364,9 +2364,6 @@ impl App {
                     }
                     if used > 0 {
                         self.refmod_strength(ui);
-                        if r.kind != refmods::Kind::Style {
-                            self.refmod_light(ui);
-                        }
                     }
                     if used == 0 && !self.family().edits() {
                         ui.label(theme::muted("This model can't use it").color(theme::WARN));
@@ -2399,17 +2396,6 @@ impl App {
             });
             ui.add_space(6.0);
         });
-    }
-
-    /// For a RefMod that lights every image like its own pictures.
-    fn refmod_light(&mut self, ui: &mut egui::Ui) {
-        const BELOW: f64 = 0.9;
-        let hint = "On, your prompt decides on light and composition in the first steps, and the RefMod joins in after that. Turn it on when every image looks lit like the RefMod's own pictures. It can cost some likeness.";
-        let mut on = self.settings.refmod_below.is_some();
-        if switch(ui, &mut on, ui.is_enabled(), "Light from the prompt", "Light from the prompt").on_hover_text(hint).changed() {
-            self.settings.refmod_below = on.then_some(BELOW);
-            self.save_settings();
-        }
     }
 
     fn refmod_strength(&mut self, ui: &mut egui::Ui) {

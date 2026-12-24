@@ -173,7 +173,7 @@ RefMods work with **Qwen Image 2.1** and **FLUX.2 Klein**. With another model, t
 - **Three angles make a good character:** from the front, in profile, and a close-up of the face. The other pictures are up to you.
 - **For clothes, vary them.** Four or five different clothes in the same style teach more than the same ones five times. For one exact outfit, load its picture and use [Combining several images](#combining-several-images) instead.
 - **Four or five pictures are right for most.** More than seven don't make it better, only slower.
-- **Mind the light.** It's what a RefMod passes on most strongly. Four or five overly bright pictures make every image look as if it was taken with a direct flash. For a style, choose pictures with the light you want. For a character, choose even, soft light, or different light in each picture, and say in your prompt what light the image should have. If it's still too much, switch on **Light from the prompt** in the RefMod line: your prompt then decides on light and composition, and the RefMod joins in after that.
+- **Mind the light.** It's what a RefMod passes on most strongly. Four or five overly bright pictures make every image look as if it was taken with a direct flash. For a style, choose pictures with the light you want. For a character, choose even, soft light, or different light in each picture, and say in your prompt what light the image should have.
 - **Different clothes?** Say so in the prompt: `wearing a red raincoat`.
 - **New hair or clothes for someone you have already?** Load their image, choose **Edit**, and click the card of the hairstyle or the clothes.
 - **Together with your own images.** You can load images to edit as well. They come first, and together there can be 10.
