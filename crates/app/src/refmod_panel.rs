@@ -263,7 +263,7 @@ impl RefModPanel {
                 let which = if small == 1 { "One picture is small and will look soft.".into() } else { format!("{small} pictures are small and will look soft.") };
                 ui.label(theme::muted(format!("{which} Pictures of about 1000 × 1000 or more work best.")).color(theme::WARN));
             }
-            ui.label(theme::muted("One to four sharp pictures are often enough. Each one makes the image slower."));
+            ui.label(theme::muted("Best with 4 or 5 sharp pictures. Each one makes the image slower."));
             if let Some(p) = &form.problem {
                 ui.label(theme::muted(p.as_str()).color(theme::WARN));
             }

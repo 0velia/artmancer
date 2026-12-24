@@ -169,7 +169,7 @@ RefMods work with **Qwen Image 2.1** and **FLUX.2 Klein**. With another model, t
 
 - **The slider** sets how long the RefMod is looked at while the image is made. 1 is until the end, for the most likeness. At 0.6, the last part of the way follows only your prompt, which gives more freedom.
 - **Good pictures matter most.** Take sharp ones of about 1000 × 1000 pixels or more, where the face is easy to see. The app marks those that are small.
-- **Fewer is fine.** One to four pictures are often enough. Each one makes the image slower, and needs more memory.
+- **Four or five pictures work best**, for example the face from the front and from the side, and the whole figure. Fewer often lose the likeness, and each one more makes the image slower and needs more memory.
 - **Different clothes?** Say so in the prompt: `wearing a red raincoat`.
 - **Together with your own images.** You can load images to edit as well. They come first, and together there can be 10.
 - **Change or delete one** with the pencil that appears on its card.
