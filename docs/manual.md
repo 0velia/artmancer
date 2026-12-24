@@ -68,7 +68,7 @@ Change it under **Advanced, Model**. The list has a search box, and a star keeps
 
 | Model | Good for | Edits images |
 |---|---|---|
-| Krea 2 Turbo | Most things, best at people | No |
+| Krea 2 Turbo | Most things, best at people | Not yet |
 | Qwen Image 2.1 | Editing, posters, writing in images | Yes, the best one here |
 | Z-Image Turbo | Quick, natural photos | No |
 | FLUX.2 Klein 4B | Weaker graphics cards | Simple edits |
@@ -146,7 +146,7 @@ Some LoRAs are there for speed, with names like "turbo" or "8 steps". When the n
 
 ## Editing an image
 
-This works with **Qwen Image 2.1** and **FLUX.2 Klein**.
+This works with **Qwen Image 2.1** and **FLUX.2 Klein**. Krea 2 can edit too, with LoRAs that others made for it, but Artmancer can't use those for editing yet.
 
 1. Click **Load image** beside Reference, or drop an image on the window. For one you made here, right-click it and choose **Use as reference**.
 2. Leave **Edit this image** on.
