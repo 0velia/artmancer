@@ -152,7 +152,7 @@ The text at the bottom shows what the model will read. The same description give
 
 ![The RefMods panel: a wall of cards, each with a picture, a name and how many pictures are in it](pictures/manual/refmods.jpg)
 
-A RefMod keeps the same person, animal, thing, hairstyle, outfit or look across your images. It is a small collection of reference pictures in one file, with nothing to train, and it is ready at once. The idea and the file format come from [Nougan_Nodes](https://github.com/Winnougan/Nougan_Nodes) by Winnougan.
+A RefMod keeps the same person, animal, thing, hairstyle, outfit, light or look across your images. It is a small collection of reference pictures in one file, with nothing to train, and it is ready at once. The idea and the file format come from [Nougan_Nodes](https://github.com/Winnougan/Nougan_Nodes) by Winnougan.
 
 RefMods work with **Qwen Image 2.1** and **FLUX.2 Klein**. With another model, the app offers to change.
 
@@ -160,12 +160,12 @@ RefMods work with **Qwen Image 2.1** and **FLUX.2 Klein**. With another model, t
 
 1. Pull out **RefMods** on the right edge, or press Ctrl+R, and click **New RefMod**.
 2. Choose 1 to 10 pictures. You can also drop them on the open panel.
-3. Give it a name, choose what it's for, **Character**, **Hairstyle**, **Clothing** or **Style**, and click **Save**.
+3. Give it a name, choose what it's for, **Character**, **Hairstyle**, **Clothing**, **Light** or **Style**, and click **Save**.
 
 **Use one**
 
 1. Click its card. A second click takes it off again.
-2. Write your prompt. For a character, use the name: `Old Knight eats noodles at a street stall`. For a hairstyle or clothes, say who has them: `a woman reading on a train`. For a style, write only what the image should show.
+2. Write your prompt. For a character, use the name: `Old Knight eats noodles at a street stall`. For a hairstyle or clothes, say who has them: `a woman reading on a train`. For light or a style, write only what the image should show.
 3. Press Generate.
 
 - **The slider** sets how long the RefMod is looked at while the image is made. 1 is until the end, and right for most. At 0.8, the last part of the way follows only your prompt, which gives more freedom. Below 0.7, little of the RefMod is left.
@@ -174,6 +174,8 @@ RefMods work with **Qwen Image 2.1** and **FLUX.2 Klein**. With another model, t
 - **For clothes, vary them.** Four or five different clothes in the same style teach more than the same ones five times. For one exact outfit, load its picture and use [Combining several images](#combining-several-images) instead.
 - **Four or five pictures are right for most.** More than seven don't make it better, only slower.
 - **Mind the light.** It's what a RefMod passes on most strongly. Four or five overly bright pictures make every image look as if it was taken with a direct flash. For a style, choose pictures with the light you want. For a character, choose even, soft light, or different light in each picture, and say in your prompt what light the image should have.
+- **A light slider of your own.** What a RefMod passes on most strongly is light, so make one just for that: put in four or five different overexposed pictures, choose **Light**, and its slider sets how much of that light your image gets. Below 1, every step takes twice as long. The same works for candlelight, neon or fog.
+- **Alternate look.** This switch in the RefMod line, for characters, keeps the face, more or less, and changes the rest: hair, clothes and pose. So every seed holds two images: flip the switch to see the other one, and flip it back for the first. Leave it off when the character should stay the same.
 - **Different clothes?** Say so in the prompt: `wearing a red raincoat`.
 - **New hair or clothes for someone you have already?** Load their image, choose **Edit**, and click the card of the hairstyle or the clothes.
 - **Together with your own images.** You can load images to edit as well. They come first, and together there can be 10.

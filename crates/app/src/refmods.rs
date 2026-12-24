@@ -38,6 +38,7 @@ pub enum Kind {
     Character,
     Hairstyle,
     Clothing,
+    Light,
     Style,
 }
 
@@ -47,6 +48,7 @@ impl Kind {
             Self::Character => "Character",
             Self::Hairstyle => "Hairstyle",
             Self::Clothing => "Clothing",
+            Self::Light => "Light",
             Self::Style => "Style",
         }
     }
@@ -352,8 +354,10 @@ pub struct Use {
     pub file: PathBuf,
     pub name: String,
     pub kind: Kind,
-    /// How much of the way to the image it is seen, from 0 to 1.
+    /// How much of the way to the image it is seen, from 0 to 1. For light, how much of it.
     pub strength: f64,
+    /// Joins in late, so the face stays, more or less, and the rest is new.
+    pub alternate: bool,
 }
 
 /// The prompt with a line in front that says what the pictures of a RefMod are for. They
@@ -379,6 +383,7 @@ pub fn told(prompt: &str, name: &str, kind: Kind, first: usize, count: usize) ->
         Kind::Character => format!("The main character of the new image is {}, exactly the one shown in {all}. Keep the same identity and face.", name.trim()),
         Kind::Hairstyle => format!("Give the main character of the new image the hairstyle shown in {all}: the same cut, length, colour and texture. Take only the hair from there, not the face, clothes, light or place."),
         Kind::Clothing => format!("Dress the main character of the new image in the clothing style shown in {all}: the same kind of cut, materials, colours and details. Take only the clothes from there, not the person, light or place."),
+        Kind::Light => format!("Light the new image exactly like {all}: the same exposure, brightness, contrast, hardness and direction of light, and colour of light. Take only the light from there, not the people, clothes, things or places."),
         Kind::Style => format!("Make the new image in the visual style of {all}: the same technique, colours and light. Take only the style from there, not the people, things or places."),
     };
     format!("{line} {}", prompt.trim())
@@ -475,6 +480,7 @@ mod tests {
         assert_eq!(who, "The main character of the new image is Old Knight. <image_2>, <image_3> and <image_4> are different views of this one character, not different characters. Keep the same identity and face, and show Old Knight only once. he eats noodles");
         assert!(told("a woman", "Braids", Kind::Hairstyle, 1, 2).contains("hairstyle shown in <image_1> and <image_2>: "));
         assert!(told("a woman", "Raincoats", Kind::Clothing, 1, 1).contains("clothing style shown in <image_1>: "));
+        assert!(told("a cat", "Flash", Kind::Light, 1, 1).contains("exactly like <image_1>: "));
         assert!(told("a cat", "Rain", Kind::Style, 1, 1).contains("style of <image_1>: "));
         let own = "the knight from <image_3> eats noodles";
         assert_eq!(told(own, "Old Knight", Kind::Character, 2, 3), own);

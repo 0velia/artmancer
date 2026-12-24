@@ -159,17 +159,19 @@ impl RefModPanel {
     }
 
     fn show_cards(&mut self, ui: &mut egui::Ui, used: Option<&str>, open: bool) -> Vec<Act> {
-        let edit = egui::TextEdit::singleline(&mut self.shelf.search).hint_text("Search your RefMods").desired_width(f32::INFINITY).margin(Margin::symmetric(10, 8)).background_color(theme::RAISED);
+        let hint = match self.shelf.all.len() {
+            0 | 1 => "Search your RefMods".into(),
+            n => format!("Search your {n} RefMods"),
+        };
+        let edit = egui::TextEdit::singleline(&mut self.shelf.search).hint_text(hint).desired_width(f32::INFINITY).margin(Margin::symmetric(10, 8)).background_color(theme::RAISED);
         ui.add(edit);
         let matching = self.shelf.matching();
         ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            let all = [(None, "All", "Everything you have"), (Some(Kind::Character), "Characters", "Someone or something that stays the same"), (Some(Kind::Hairstyle), "Hair", "Only the hair is taken from these"), (Some(Kind::Clothing), "Clothes", "Only the clothes are taken from these"), (Some(Kind::Style), "Styles", "Only the look is taken from these")];
-            if let Some(only) = choices(ui, self.shelf.only, &all) {
-                self.shelf.only = only;
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(theme::muted(matching.len().to_string())));
-        });
+        ui.spacing_mut().button_padding.x = 8.0;
+        let all = [(None, "All", "Everything you have"), (Some(Kind::Character), "Character", "Someone or something that stays the same"), (Some(Kind::Hairstyle), "Hair", "Only the hair is taken from these"), (Some(Kind::Clothing), "Clothes", "Only the clothes are taken from these"), (Some(Kind::Light), "Light", "Only the light"), (Some(Kind::Style), "Style", "Only the look is taken from these")];
+        if let Some(only) = choices(ui, self.shelf.only, &all) {
+            self.shelf.only = only;
+        }
         ui.add_space(6.0);
         if matching.is_empty() && !self.shelf.all.is_empty() {
             ui.label(theme::muted("No RefMod like that"));
@@ -254,7 +256,7 @@ impl RefModPanel {
                 name.request_focus();
             }
             ui.add_space(8.0);
-            let kinds = [(Kind::Character, "Character", "A person, an animal or a thing that stays the same"), (Kind::Hairstyle, "Hairstyle", "Only the hair is taken"), (Kind::Clothing, "Clothing", "Only the clothes are taken"), (Kind::Style, "Style", "Only the look is taken: technique, colours and light")];
+            let kinds = [(Kind::Character, "Character", "A person, an animal or a thing that stays the same"), (Kind::Hairstyle, "Hairstyle", "Only the hair is taken"), (Kind::Clothing, "Clothing", "Only the clothes are taken"), (Kind::Light, "Light", "Only the light is taken"), (Kind::Style, "Style", "Only the look is taken: technique, colours and light")];
             if let Some(kind) = choices(ui, form.kind, &kinds) {
                 form.kind = kind;
             }
@@ -262,6 +264,7 @@ impl RefModPanel {
                 Kind::Character => "For someone or something that stays the same. Best from three angles: the front, the profile and a close-up of the face. Use the name in your prompt.",
                 Kind::Hairstyle => "For hair that anyone can wear. Show it from the front, the side and the back. Your prompt says who has it.",
                 Kind::Clothing => "For a way of dressing. Take 4 or 5 different clothes in the same style, not the same ones 5 times. Your prompt says who wears them.",
+                Kind::Light => "For light alone. Take 4 or 5 different pictures with the same strong light, such as overexposed ones. The slider on the left is then your light slider.",
                 Kind::Style => "For a look. Only technique, colours and light are taken.",
             }));
             ui.add_space(10.0);

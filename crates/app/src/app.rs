@@ -578,7 +578,7 @@ impl App {
             variety: self.variety(),
             seed: self.seed.into(),
             edit: if self.edits() { self.references.iter().map(|r| r.file.clone()).collect() } else { Vec::new() },
-            refmod: self.refmod().map(|r| refmods::Use { file: r.file.clone(), name: r.name.clone(), kind: r.kind, strength: self.settings.refmod_strength.unwrap_or(1.0) }),
+            refmod: self.refmod().map(|r| refmods::Use { file: r.file.clone(), name: r.name.clone(), kind: r.kind, strength: self.settings.refmod_strength.unwrap_or(1.0), alternate: self.settings.refmod_alternate && r.kind == refmods::Kind::Character }),
             over: self.references.first().filter(|_| self.remixes()).map(|r| (r.file.clone(), self.denoise())),
             painted: self.references.first().filter(|_| self.edits() || self.remixes()).and_then(|r| Some(r.painted.as_ref()?.0.clone())),
             upscale: self.upscale(),
@@ -2363,7 +2363,10 @@ impl App {
                         about.on_hover_text(format!("In your prompt they are {numbers}, but you don't need to name them."));
                     }
                     if used > 0 {
-                        self.refmod_strength(ui);
+                        self.refmod_strength(ui, r.kind);
+                        if r.kind == refmods::Kind::Character {
+                            self.refmod_alternate(ui);
+                        }
                     }
                     if used == 0 && !self.family().edits() {
                         ui.label(theme::muted("This model can't use it").color(theme::WARN));
@@ -2398,12 +2401,23 @@ impl App {
         });
     }
 
-    fn refmod_strength(&mut self, ui: &mut egui::Ui) {
+    fn refmod_alternate(&mut self, ui: &mut egui::Ui) {
+        let hint = "Nearly the same face with another look: hair, clothes and pose change, even with the same seed. Off, the character stays the same.";
+        if switch(ui, &mut self.settings.refmod_alternate, ui.is_enabled(), "Alternate look", "Alternate look").on_hover_text(hint).changed() {
+            self.save_settings();
+        }
+    }
+
+    fn refmod_strength(&mut self, ui: &mut egui::Ui, kind: refmods::Kind) {
         ui.horizontal(|ui| {
             let mut strength = self.settings.refmod_strength.unwrap_or(1.0);
             ui.spacing_mut().slider_width = 128.0;
             ui.spacing_mut().interact_size.y = 28.0;
-            let hint = "How long the RefMod is looked at while the image is made. 1 is until the end, and right for most. Lower values leave the last steps to your prompt. Below 0.7, little of the RefMod is left.";
+            let hint = if kind == refmods::Kind::Light {
+                "How much of this light the image gets. 1 is all of it. Below 1, every step takes twice as long."
+            } else {
+                "How long the RefMod is looked at while the image is made. 1 is until the end, and right for most. Lower values leave the last steps to your prompt. Below 0.7, little of the RefMod is left."
+            };
             let slider = rail(ui, egui::Slider::new(&mut strength, 0.1..=1.0).step_by(0.05).fixed_decimals(2)).on_hover_text(hint);
             if slider.changed() {
                 self.settings.refmod_strength = Some(strength);

@@ -418,24 +418,55 @@ impl<'a, E> Asked<'a, E> {
     }
 }
 
-/// Another prompt with only the first few pictures, for the last steps: the others give
-/// their likeness early on, and leave the rest to the words.
+/// Another prompt with only the first few pictures, for when the others are not to have
+/// their full effect.
 #[derive(Clone, Debug)]
 pub struct Without {
     pub prompt: String,
     pub pictures: usize,
-    /// All pictures are seen for this much of all steps. 1 is until the end.
-    pub until: f64,
+    pub share: Share,
+}
+
+/// How much the other pictures have to say.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Share {
+    /// All of it, but only in some steps, and at least in one.
+    Steps {
+        /// Only once the noise is down to this. What the steps before decide is left to the
+        /// words: who is there, in what clothes and light. 1 is from the start.
+        below: f64,
+        /// Only for this much of all steps. The last ones are left to the words. 1 is until
+        /// the end.
+        until: f64,
+    },
+    /// This much of it in every step, for what is decided in the first ones, such as light.
+    /// Every step takes twice as long.
+    Mixed(f64),
 }
 
 impl Without {
     pub fn is_needed(&self) -> bool {
-        self.until < 1.0
+        match self.share {
+            Share::Steps { below, until } => below < 1.0 || until < 1.0,
+            Share::Mixed(much) => much < 1.0,
+        }
     }
+}
 
-    /// How many steps see all pictures, at least one.
-    pub fn seen(&self, steps: usize) -> usize {
-        ((self.until * steps as f64).round() as usize).clamp(1, steps)
+/// The step `i` through `times`, with all pictures, without some, or between the two.
+fn shared<T>(first: &T, without: Option<&(T, Share)>, i: usize, times: &[f64], step: impl Fn(&T) -> Result<Tensor>) -> Result<Tensor> {
+    match without {
+        None => step(first),
+        Some((without, Share::Steps { below, until })) => {
+            let steps = times.len() - 1;
+            let start = times.iter().position(|t| t <= below).unwrap_or(steps).min(steps / 2);
+            let end = ((until * steps as f64).round() as usize).max(start + 1);
+            step(if (start..end).contains(&i) { first } else { without })
+        }
+        Some((without, Share::Mixed(much))) => {
+            let not = step(without)?;
+            &not + ((step(first)? - &not)? * *much)?
+        }
     }
 }
 
@@ -474,7 +505,7 @@ pub fn sample_qwen21(
         Ok::<_, candle_core::Error>((text, asked.unwanted.map(|(t, guidance)| Ok::<_, candle_core::Error>((read(t)?, guidance))).transpose()?))
     };
     let first = read(asked)?;
-    let without = without.map(|(asked, w)| Ok::<_, candle_core::Error>((read(asked)?, w.seen(steps)))).transpose()?;
+    let without = without.map(|(asked, w)| Ok::<_, candle_core::Error>((read(asked)?, w.share))).transpose()?;
     if model.blocks().resident() < usual {
         note(format!("{} blocks were on the GPU for reading, now {usual}", model.blocks().resident()));
         model.blocks().set_resident(usual);
@@ -482,11 +513,12 @@ pub fn sample_qwen21(
     // How full it was for that says nothing about the steps.
     model.blocks().adapt(true)?;
     let look = |m: &Qwen21, i: usize, x: &Tensor, t| {
-        let (text, unwanted) = without.as_ref().filter(|(_, seen)| i >= *seen).map_or(&first, |(w, _)| w);
-        let v = m.velocity(x, text, t)?.to_dtype(DType::F32)?;
-        let Some((text, guidance)) = unwanted else { return Ok(v) };
-        let not = m.velocity(x, text, t)?.to_dtype(DType::F32)?;
-        &not + ((v - &not)? * *guidance)?
+        shared(&first, without.as_ref(), i, &times, |(text, unwanted)| {
+            let v = m.velocity(x, text, t)?.to_dtype(DType::F32)?;
+            let Some((text, guidance)) = unwanted else { return Ok(v) };
+            let not = m.velocity(x, text, t)?.to_dtype(DType::F32)?;
+            &not + ((v - &not)? * *guidance)?
+        })
     };
     walk(model, noise.clone(), &times, kept, adapt, look, on_step)
 }
@@ -534,13 +566,14 @@ pub fn sample_klein(
         Ok::<_, candle_core::Error>((text, asked.unwanted.map(|(t, guidance)| Ok::<_, candle_core::Error>((read(t)?, guidance))).transpose()?))
     };
     let first = read(asked)?;
-    let without = without.map(|(asked, w)| Ok::<_, candle_core::Error>((read(asked)?, w.seen(steps)))).transpose()?;
+    let without = without.map(|(asked, w)| Ok::<_, candle_core::Error>((read(asked)?, w.share))).transpose()?;
     let look = |m: &Klein, i: usize, x: &Tensor, t| {
-        let (text, unwanted) = without.as_ref().filter(|(_, seen)| i >= *seen).map_or(&first, |(w, _)| w);
-        let v = m.velocity(x, text, t)?.to_dtype(DType::F32)?;
-        let Some((text, guidance)) = unwanted else { return Ok(v) };
-        let not = m.velocity(x, text, t)?.to_dtype(DType::F32)?;
-        &not + ((v - &not)? * *guidance)?
+        shared(&first, without.as_ref(), i, &times, |(text, unwanted)| {
+            let v = m.velocity(x, text, t)?.to_dtype(DType::F32)?;
+            let Some((text, guidance)) = unwanted else { return Ok(v) };
+            let not = m.velocity(x, text, t)?.to_dtype(DType::F32)?;
+            &not + ((v - &not)? * *guidance)?
+        })
     };
     walk(model, noise.clone(), &times, kept, adapt, look, on_step)
 }

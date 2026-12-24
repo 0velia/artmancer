@@ -6,7 +6,7 @@ use candle_core::{DType, Device, Result, Tensor};
 use krea2::klein::Klein;
 use krea2::linear::Change;
 use krea2::lora::Layer;
-use krea2::sampling::{klein_timesteps, sample_klein, Asked, Kept, Without};
+use krea2::sampling::{klein_timesteps, sample_klein, Asked, Kept, Share, Without};
 use krea2::text::{Config, TextEncoder};
 
 fn data(name: &str) -> HashMap<String, Tensor> {
@@ -144,15 +144,24 @@ fn goes_without_some_pictures() -> Result<()> {
     let mut m = load(data("tiny-klein"), 2)?;
     let (noise, text, pictures) = (&e["noise"], &e["text"], seen(&e));
     let (_, _, h, w) = noise.dims4()?;
-    let without = |until| Without { prompt: String::new(), pictures: 0, until };
-    let asked = Asked { edited: &pictures, ..Asked::new(text) };
-    let ours = sample_klein(&mut m, noise, asked, Some((Asked::new(text), &without(0.5))), None, 2, false, |_, _| true)?.expect("not stopped");
+    let without = |share| Without { prompt: String::new(), pictures: 0, share };
+    let mut made = |share| Ok::<_, candle_core::Error>(sample_klein(&mut m, noise, Asked { edited: &pictures, ..Asked::new(text) }, Some((Asked::new(text), &without(share))), None, 2, false, |_, _| true)?.expect("not stopped"));
+    let late = made(Share::Steps { below: 0.0, until: 1.0 })?;
+    let (until, least, mixed) = (made(Share::Steps { below: 1.0, until: 0.5 })?, made(Share::Steps { below: 1.0, until: 0.01 })?, made(Share::Mixed(0.3))?);
     let t = klein_timesteps(2, h * w);
     m.wake()?;
-    let half = (noise + (m.velocity(noise, &m.read(text, &pictures)?, t[0])? * (t[1] - t[0]))?)?;
-    let end = (&half + (m.velocity(&half, &m.read(text, &[])?, t[1])? * (t[2] - t[1]))?)?;
-    assert!(largest_difference(&ours, &end)? < 1e-5);
-    assert_eq!([0.01, 0.5, 0.7, 1.0].map(|until| without(until).seen(4)), [1, 2, 3, 4]);
-    assert!(!without(1.0).is_needed());
+    let step = |x: &Tensor, pictures: &[Tensor], i: usize| m.velocity(x, &m.read(text, pictures)?, t[i])? * (t[i + 1] - t[i]);
+    let half = (noise + step(noise, &pictures, 0)?)?;
+    let end = (&half + step(&half, &[], 1)?)?;
+    assert!(largest_difference(&until, &end)? < 1e-5);
+    assert!(largest_difference(&least, &end)? < 1e-5);
+    let half = (noise + step(noise, &[], 0)?)?;
+    assert!(largest_difference(&late, &(&half + step(&half, &pictures, 1)?)?)? < 1e-5);
+    let mut x = noise.clone();
+    for i in 0..2 {
+        x = (&x + ((step(&x, &pictures, i)? * 0.3)? + (step(&x, &[], i)? * 0.7)?)?)?;
+    }
+    assert!(largest_difference(&mixed, &x)? < 1e-5);
+    assert!(without(Share::Mixed(0.9)).is_needed() && !without(Share::Steps { below: 1.0, until: 1.0 }).is_needed());
     Ok(())
 }
