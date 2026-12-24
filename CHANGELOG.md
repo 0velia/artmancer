@@ -10,7 +10,7 @@ Every version that is sent out for testing gets its own number. It is in the win
 - Several images with one press of Generate: 2, 4, 8 or 20, one after another, each with its own seed. Stop ends them all
 - The style slider is there for every model, and each remembers its own value
 - A slider for how long a RefMod is looked at: all the way for the most likeness, less for more freedom. For light, it sets how much of it the image gets
-- Alternate look, a switch for characters: nearly the same face, with other hair, clothes and pose
+- Alternate look, a switch for characters: nearly the same face, with a new pose and styling where your prompt leaves them open
 - The Advanced line shows which model is in use, with its file below. A RefMod says when that model can't use it
 - The Styles panel keeps its category and search after an image is made
 - Weights from ComfyUI prompts, such as (detailed text:1.4), no longer end up as words in the image. The same goes for LoRA names in angle brackets
