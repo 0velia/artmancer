@@ -495,6 +495,8 @@ impl App {
         self.stage = Stage::Loading("the model", 0.0);
         self.making = Some((self.size, self.steps));
         self.gallery.open = false;
+        // The new image gets the room.
+        self.drawer = None;
         let loras = self.loras().clone();
         self.worker.start_job(Job::Picture(Box::new(Order {
             family,
