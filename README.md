@@ -97,7 +97,7 @@ Reports from other graphics cards, wishes and code are all welcome. [Helping wit
 
 ## Thanks
 
-Artmancer stands on the work of many people, from the makers of the models to the ComfyUI community. All of them are in Settings, About, and their licences are in the `licences` folder.
+Artmancer stands on the work of many people, from the makers of the models to the ComfyUI community. All of them are in Settings, About. **[Licences of everything in it](licences/README.md)** lists every part that comes from others, with its licence. In the Windows download, the texts are in the `licences` folder.
 
 Artmancer is written in Rust. [How it is built](docs/for-developers.md) says more. Its own code is under the [Apache License 2.0](LICENSE); the parts taken from others keep their licences.
 
