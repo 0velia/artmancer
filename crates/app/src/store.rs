@@ -131,11 +131,53 @@ impl BackendChoice {
     }
 }
 
+/// Mutually exclusive native Vulkan attention execution modes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AttentionMode {
+    /// K01: FP32 attention scores without Flash Attention (bit-exact default).
+    #[default]
+    Precise,
+    /// K01 + K03: FP16 attention scores.
+    Balanced,
+    /// K01 + K04: Wave32 Flash Attention.
+    Fast,
+}
+
+impl AttentionMode {
+    pub const ALL: [Self; 3] = [Self::Precise, Self::Balanced, Self::Fast];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Precise => "Precise",
+            Self::Balanced => "Balanced",
+            Self::Fast => "Fast",
+        }
+    }
+
+    pub fn native_attn_type(self) -> &'static str {
+        match self {
+            Self::Precise => "off",
+            Self::Balanced => "fp16",
+            Self::Fast => "flash",
+        }
+    }
+
+    pub fn tooltip(self) -> &'static str {
+        match self {
+            Self::Precise => "FP32 attention scores without Flash Attention. Bit-exact reference output with highest VRAM usage.",
+            Self::Balanced => "FP16 attention scores. Lower VRAM and often faster, with small numerical differences from Precise. Rejected on incompatible models such as Krea 2 FP8.",
+            Self::Fast => "Wave32 Flash Attention. Substantially lower VRAM on large images, with moderate numerical differences from Precise. Speed and VRAM impact depend on the model and resolution (not always fastest).",
+        }
+    }
+}
+
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     /// Preferred GPU backend (`Auto`, `Cuda`, or `Vulkan`).
     pub backend: BackendChoice,
+    /// Preferred Vulkan attention mode (`Precise`, `Balanced`, or `Fast`).
+    pub attention_mode: AttentionMode,
     /// Where each kind of file is, beside the app's own folder. Only read, never
     /// changed.
     pub folders: BTreeMap<Part, PathBuf>,
@@ -307,5 +349,24 @@ mod tests {
         assert!(prepare(&home));
         assert_eq!(read("user/settings/settings.json"), "settings.json");
         std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn attention_mode_defaults_migration_and_mapping() {
+        assert_eq!(AttentionMode::default(), AttentionMode::Precise);
+        assert_eq!(AttentionMode::Precise.native_attn_type(), "off");
+        assert_eq!(AttentionMode::Balanced.native_attn_type(), "fp16");
+        assert_eq!(AttentionMode::Fast.native_attn_type(), "flash");
+
+        // Old settings.json without `attention_mode` must migrate to `Precise`.
+        let migrated: Settings = serde_json::from_str(r#"{"backend":"Vulkan"}"#).unwrap();
+        assert_eq!(migrated.attention_mode, AttentionMode::Precise);
+        assert_eq!(migrated.backend, BackendChoice::Vulkan);
+
+        for mode in AttentionMode::ALL {
+            let json = serde_json::to_string(&Settings { attention_mode: mode, ..Settings::default() }).unwrap();
+            let roundtrip: Settings = serde_json::from_str(&json).unwrap();
+            assert_eq!(roundtrip.attention_mode, mode);
+        }
     }
 }

@@ -8,6 +8,8 @@ use std::ptr::{self, NonNull};
 
 use krea2::pipeline::{Files, Picture, Progress};
 
+use crate::store::AttentionMode;
+
 #[repr(C)]
 pub struct sd_ctx_t {
     _private: [u8; 0],
@@ -139,6 +141,12 @@ unsafe extern "C" {
 
     fn sd_list_devices(buffer: *mut c_char, buffer_size: usize) -> usize;
     fn sd_device_memory(device: *const c_char, free_bytes: *mut usize, total_bytes: *mut usize) -> bool;
+    fn sd_attn_type_supported(
+        backend_name: *const c_char,
+        attn_type: *const c_char,
+        reason_buf: *mut c_char,
+        reason_buf_size: usize,
+    ) -> bool;
     fn sd_commit() -> *const c_char;
 }
 
@@ -268,6 +276,31 @@ pub fn device_memory(device: &str) -> Option<(usize, usize)> {
     ok.then_some((free, total))
 }
 
+pub fn attn_type_supported(backend_name: &str, attn_type: &str) -> Result<(), String> {
+    let c_backend = CString::new(backend_name).map_err(|_| "invalid backend name".to_string())?;
+    let c_attn = CString::new(attn_type).map_err(|_| "invalid attention mode".to_string())?;
+    let mut buf = vec![0u8; 512];
+    let ok = unsafe {
+        sd_attn_type_supported(
+            c_backend.as_ptr(),
+            c_attn.as_ptr(),
+            buf.as_mut_ptr().cast::<c_char>(),
+            buf.len(),
+        )
+    };
+    if ok {
+        Ok(())
+    } else {
+        let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+        let reason = String::from_utf8_lossy(&buf[..len]).trim().to_string();
+        Err(if reason.is_empty() {
+            format!("attention mode '{attn_type}' is not supported on '{backend_name}'")
+        } else {
+            reason
+        })
+    }
+}
+
 struct ProgressState<'a> {
     ctx: *mut sd_ctx_t,
     report: &'a mut dyn FnMut(Progress) -> bool,
@@ -326,6 +359,7 @@ impl Drop for ProgressGuard {
 pub struct SdVulkanModel {
     ctx: NonNull<sd_ctx_t>,
     files: Files,
+    mode: AttentionMode,
 }
 
 // `SdVulkanModel` is moved to and owned by the single worker thread; never shared across threads.
@@ -338,17 +372,20 @@ impl Drop for SdVulkanModel {
 }
 
 impl SdVulkanModel {
-    pub fn load(files: Files, backend_device: &str) -> Result<Self, String> {
+    pub fn load(files: Files, backend_device: &str, mode: AttentionMode) -> Result<Self, String> {
+        attn_type_supported(backend_device, mode.native_attn_type())?;
+
         let text_encoder = files
             .text_encoder
             .first()
-            .ok_or_else(|| "Z-Image requires a text encoder (LLM) path".to_string())?;
+            .ok_or_else(|| "selected model requires a text encoder (LLM) path".to_string())?;
 
         let mut opt = SdOpt::new_ctx()?;
         opt.set_path("diffusion_model_path", &files.image_model)?;
         opt.set_path("vae_path", &files.decoder)?;
         opt.set_path("llm_path", text_encoder)?;
         opt.set_string("backend", &backend_device.to_ascii_lowercase())?;
+        opt.set_string("attn_type", mode.native_attn_type())?;
 
         let mut raw_ctx: *mut sd_ctx_t = ptr::null_mut();
         let st = unsafe { sd_ctx_create(opt.0.as_ptr(), &mut raw_ctx) };
@@ -356,7 +393,7 @@ impl SdVulkanModel {
             return Err(last_error_message(st, "sd_ctx_create"));
         }
         let ctx = NonNull::new(raw_ctx).ok_or_else(|| "sd_ctx_create returned NULL context".to_string())?;
-        let model = Self { ctx, files };
+        let model = Self { ctx, files, mode };
 
         let preload = unsafe { sd_ctx_preload_models(model.ctx.as_ptr()) };
         check_status(preload, "sd_ctx_preload_models")?;
@@ -370,6 +407,10 @@ impl SdVulkanModel {
 
     pub fn files(&self) -> &Files {
         &self.files
+    }
+
+    pub fn mode(&self) -> AttentionMode {
+        self.mode
     }
 
     pub fn unload(&mut self) -> Result<(), String> {
@@ -529,7 +570,7 @@ mod tests {
             text_encoder: vec![model_dir.join("Qwen3-4B-Instruct-2507-Q4_K_M.gguf")],
             decoder: model_dir.join("ae.safetensors"),
         };
-        let err = match SdVulkanModel::load(files, "vulkan0") {
+        let err = match SdVulkanModel::load(files, "Vulkan0", AttentionMode::Precise) {
             Ok(_) => panic!("missing diffusion model must fail"),
             Err(e) => e,
         };
@@ -537,5 +578,19 @@ mod tests {
             err.contains("sd_ctx_preload_models") || err.contains("sd_ctx_create"),
             "unexpected error: {err}"
         );
+    }
+
+    #[test]
+    fn attn_type_capability_query_works() {
+        if let Some((dev, _)) = find_vulkan_device() {
+            for mode in AttentionMode::ALL {
+                attn_type_supported(&dev, mode.native_attn_type())
+                    .unwrap_or_else(|e| panic!("{mode:?} should be supported on {dev}: {e}"));
+            }
+        }
+        let cpu_err = attn_type_supported("CPU", "fp16").expect_err("CPU must reject fp16");
+        assert!(!cpu_err.is_empty());
+        let bogus_err = attn_type_supported("Vulkan0", "invalid_mode").expect_err("invalid mode must fail");
+        assert!(!bogus_err.is_empty());
     }
 }

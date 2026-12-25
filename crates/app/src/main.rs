@@ -75,6 +75,13 @@ fn check() -> eframe::Result {
             } else {
                 say(format!("GPU: {device}"));
             }
+            if kind == worker::BackendKind::Vulkan {
+                say(format!(
+                    "attention mode: {} ({})",
+                    settings.attention_mode.label(),
+                    settings.attention_mode.native_attn_type()
+                ));
+            }
         }
         (_, _, Some(err)) => say(format!("GPU: {err}")),
         _ => say("GPU: unavailable".to_string()),

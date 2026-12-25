@@ -17,7 +17,7 @@ use crate::models::{self, Family, Found, Part};
 use crate::person::Panel;
 use crate::quips;
 use crate::sizes::{self, Size};
-use crate::store::{self, BackendChoice, Length, Settings};
+use crate::store::{self, AttentionMode, BackendChoice, Length, Settings};
 use crate::styles::{self, Library, Picker, Shelf, Style};
 use crate::tasks::{self, Tasks, BUILT_IN};
 use crate::painter::{self, Painter};
@@ -464,9 +464,10 @@ impl App {
         }
     }
 
-    /// Only Krea 2 has it, for new pictures.
+    /// Only Krea 2 on CUDA has prompt boost, for new pictures.
     fn boosts(&self) -> bool {
-        self.capabilities().families.contains(&Family::Krea2) && self.settings.boosts() && self.family() == Family::Krea2 && !self.edits()
+        let caps = self.capabilities();
+        caps.kind == BackendKind::Cuda && caps.families.contains(&Family::Krea2) && self.settings.boosts() && self.family() == Family::Krea2 && !self.edits()
     }
 
     pub fn save_settings(&mut self) {
@@ -552,6 +553,7 @@ impl App {
         let loras = if caps.loras { self.loras().clone() } else { Vec::new() };
         self.worker.start_job(Job::Picture(Box::new(Order {
             backend: self.settings.backend,
+            attention_mode: self.settings.attention_mode,
             family,
             files,
             loras,
@@ -1311,6 +1313,39 @@ impl App {
                     ui.label(theme::muted(err).color(theme::WARN));
                 }
             });
+            if self.active_backend_kind() == BackendKind::Vulkan {
+                ui.horizontal(|ui| {
+                    ui.label("Attention Mode");
+                    let family = self.family();
+                    for mode in AttentionMode::ALL {
+                        let support = worker::attention_mode_supported(
+                            BackendKind::Vulkan,
+                            family,
+                            mode,
+                            self.backend_status.device_label.as_deref(),
+                        );
+                        let selected = self.settings.attention_mode == mode;
+                        let hint = match (family, mode) {
+                            (Family::Krea2, AttentionMode::Fast) => {
+                                "Wave32 Flash Attention. Caution on Krea 2 Turbo FP8 at 1024x1024: Fast can be slower and use more VRAM than Precise on 16 GiB GPUs due to memory precheck/eviction behavior."
+                            }
+                            (Family::ZImage | Family::Klein9, AttentionMode::Fast) => {
+                                "Wave32 Flash Attention. On this model, Fast substantially reduces runtime and VRAM on 1024x1024 images, with moderate numerical differences from Precise."
+                            }
+                            _ => mode.tooltip(),
+                        };
+                        let resp = ui.add_enabled(!working && support.is_ok(), egui::Button::new(mode.label()).selected(selected));
+                        let resp = match &support {
+                            Ok(()) => resp.on_hover_text(hint),
+                            Err(reason) => resp.on_disabled_hover_text(format!("{hint}\n\nUnavailable: {reason}")),
+                        };
+                        if resp.clicked() && !selected {
+                            self.settings.attention_mode = mode;
+                            self.save_settings();
+                        }
+                    }
+                });
+            }
             let caps = self.capabilities();
             let mut changed = false;
             egui::ScrollArea::vertical().id_salt("folders").max_height(list_height(ui)).show(ui, |ui| {
@@ -1405,7 +1440,12 @@ impl App {
             match (&self.backend_status.active, &self.backend_status.device_label, &self.backend_status.error) {
                 (Some(kind), Some(dev), _) => {
                     let name = backend_capabilities(*kind).name.to_uppercase();
-                    ui.label(theme::muted(format!("{name} · {dev}")).size(12.0));
+                    let label = if *kind == BackendKind::Vulkan {
+                        format!("{name} · {dev} · {}", self.settings.attention_mode.label())
+                    } else {
+                        format!("{name} · {dev}")
+                    };
+                    ui.label(theme::muted(label).size(12.0));
                 }
                 (_, _, Some(err)) => {
                     ui.label(RichText::new("GPU unavailable").size(12.0).color(theme::WARN))

@@ -24,7 +24,7 @@ use crate::gallery;
 use crate::mask::{Painted, Patch};
 use crate::models::{self, Family, Found, Known, Part};
 use crate::sizes::{self, Size};
-use crate::store::{self, log, BackendChoice};
+use crate::store::{self, log, AttentionMode, BackendChoice};
 
 /// Pixels of a picture that Upscale still makes larger by itself: the largest that a
 /// model makes, and a bit.
@@ -59,6 +59,7 @@ pub struct Upscale {
 
 pub struct Order {
     pub backend: BackendChoice,
+    pub attention_mode: AttentionMode,
     pub family: Family,
     pub files: Files,
     /// With the strength of each.
@@ -274,7 +275,7 @@ pub fn backend_capabilities(kind: BackendKind) -> BackendCapabilities {
             kind,
             name: "vulkan",
             available: true,
-            families: &[Family::ZImage],
+            families: &[Family::ZImage, Family::Klein9, Family::Krea2],
             loras: false,
             edit: false,
             enhance: false,
@@ -296,6 +297,49 @@ pub fn backend_capabilities(kind: BackendKind) -> BackendCapabilities {
             progress: false,
             cancel: false,
         },
+    }
+}
+
+pub fn attention_mode_supported(
+    backend: BackendKind,
+    family: Family,
+    mode: AttentionMode,
+    device_label: Option<&str>,
+) -> Result<(), String> {
+    match backend {
+        BackendKind::Cuda => Ok(()),
+        BackendKind::None => Err("no active GPU backend".to_string()),
+        BackendKind::Vulkan => {
+            if !backend_capabilities(BackendKind::Vulkan).families.contains(&family) {
+                return Err("this model family is not supported on Vulkan backend".to_string());
+            }
+            if mode == AttentionMode::Balanced && family == Family::Krea2 {
+                return Err("Balanced (FP16 attention scores) is not supported for Krea 2 FP8 due to FP16 score overflow".to_string());
+            }
+            #[cfg(feature = "vulkan")]
+            {
+                let dev_name = device_label
+                    .and_then(|l| l.split(':').next())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let resolved;
+                let dev = match dev_name {
+                    Some(d) => d,
+                    None => {
+                        resolved = crate::sd_ffi::find_vulkan_device()
+                            .map(|(n, _)| n)
+                            .ok_or_else(|| "no Vulkan GPU device found".to_string())?;
+                        &resolved
+                    }
+                };
+                crate::sd_ffi::attn_type_supported(dev, mode.native_attn_type())
+            }
+            #[cfg(not(feature = "vulkan"))]
+            {
+                let _ = device_label;
+                Err("this version of the app was built without Vulkan support".to_string())
+            }
+        }
     }
 }
 
@@ -430,6 +474,14 @@ impl BackendDevice {
             #[cfg(not(feature = "vulkan"))]
             BackendKind::Vulkan => Err(BackendError::Unsupported("this version of the app was built without Vulkan support")),
             BackendKind::None | BackendKind::Cuda => Err(BackendError::Unsupported("this version of the app was built without GPU backend support")),
+        }
+    }
+
+    fn kind(&self) -> BackendKind {
+        match self {
+            Self::Cuda(_) => BackendKind::Cuda,
+            #[cfg(feature = "vulkan")]
+            Self::Vulkan { .. } => BackendKind::Vulkan,
         }
     }
 
@@ -730,16 +782,25 @@ enum Model {
 }
 
 impl Model {
-    fn load(family: Family, files: &Files, backend: &BackendDevice, tell: impl FnMut(f32)) -> Result<Self, BackendError> {
+    fn load(
+        family: Family,
+        files: &Files,
+        backend: &BackendDevice,
+        attention_mode: AttentionMode,
+        tell: impl FnMut(f32),
+    ) -> Result<Self, BackendError> {
         #[cfg(feature = "vulkan")]
         if let BackendDevice::Vulkan { device_name } = backend {
-            if family != Family::ZImage {
-                return Err(BackendError::Unsupported("only Z-Image is supported on Vulkan backend"));
+            if !backend_capabilities(BackendKind::Vulkan).families.contains(&family) {
+                return Err(BackendError::Unsupported("this model family is not supported on Vulkan backend"));
             }
-            let model = crate::sd_ffi::SdVulkanModel::load(files.clone(), device_name)
+            attention_mode_supported(BackendKind::Vulkan, family, attention_mode, Some(device_name))
+                .map_err(BackendError::Backend)?;
+            let model = crate::sd_ffi::SdVulkanModel::load(files.clone(), device_name, attention_mode)
                 .map_err(BackendError::Backend)?;
             return Ok(Model::SdVulkan(Box::new(model)));
         }
+        let _ = attention_mode;
         let device = backend.as_cuda()?;
         Ok(match family {
             Family::Krea2 => Model::Krea2(Box::new(Krea2::load(files.clone(), Memory { squeeze: Some(GgmlDType::Q8_0), resident: None }, device, tell)?)),
@@ -771,6 +832,14 @@ impl Model {
             Model::Klein(k) => k.resident(),
             #[cfg(feature = "vulkan")]
             Model::SdVulkan(_) => 0,
+        }
+    }
+
+    fn attention_mode(&self) -> Option<AttentionMode> {
+        match self {
+            #[cfg(feature = "vulkan")]
+            Model::SdVulkan(s) => Some(s.mode()),
+            _ => None,
         }
     }
 
@@ -832,18 +901,24 @@ impl Model {
 }
 
 fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPrompt>, order: Order, stop: &AtomicBool, tell: &dyn Fn(News)) -> Result<News, BackendError> {
-    let Order { backend: backend_choice, family, files, loras, prompt, style, look, character, size, steps, guidance, seed, boost, variety, edit, painted, upscale } = order;
+    let Order { backend: backend_choice, attention_mode, family, files, loras, prompt, style, look, character, size, steps, guidance, seed, boost, variety, edit, painted, upscale } = order;
     let start = Instant::now();
     let time = |what: &str| log(&format!("{:7.1}s {what}", start.elapsed().as_secs_f32()));
     log(&format!("\n{} x {}, {steps} steps, seed {seed}", size.w, size.h));
     let backend = BackendDevice::open(resolve_backend(backend_choice)?)?;
-    if model.as_ref().is_none_or(|m| *m.files() != files) {
-        *model = None; // give its memory back before the next one is read
+    if backend.kind() == BackendKind::Vulkan {
+        log(&format!("attention mode: {} ({})", attention_mode.label(), attention_mode.native_attn_type()));
+    }
+    let needs_reload = model.as_ref().is_none_or(|m| {
+        *m.files() != files || (backend.kind() == BackendKind::Vulkan && m.attention_mode() != Some(attention_mode))
+    });
+    if needs_reload {
+        *model = None; // give its memory back (and free sd_ctx) before reloading
         tell(News::Loading("the model", 0.0));
         for f in [&files.image_model, &files.text_encoder[0], &files.decoder] {
             log(&format!("{} ({:.1} GB)", f.display(), f.metadata().map_or(0.0, |m| m.len() as f64 / 1e9)));
         }
-        *model = Some(Model::load(family, &files, &backend, |part| tell(News::Loading("the model", part)))?);
+        *model = Some(Model::load(family, &files, &backend, attention_mode, |part| tell(News::Loading("the model", part)))?);
         tell(News::ModelLoaded(Some(models::name(&files.image_model))));
         time(&format!("model loaded{}", backend.memory_note()));
     }
@@ -1026,7 +1101,7 @@ mod tests {
         let vulkan = backend_capabilities(BackendKind::Vulkan);
         assert!(vulkan.available);
         assert_eq!(vulkan.name, "vulkan");
-        assert_eq!(vulkan.families, &[Family::ZImage]);
+        assert_eq!(vulkan.families, &[Family::ZImage, Family::Klein9, Family::Krea2]);
         assert!(!vulkan.loras && !vulkan.edit && !vulkan.enhance && !vulkan.upscale && !vulkan.variety);
         assert!(vulkan.progress && vulkan.cancel);
 
@@ -1084,11 +1159,47 @@ mod tests {
             text_encoder: vec![PathBuf::from("unused.gguf")],
             decoder: PathBuf::from("unused.safetensors"),
         };
-        let err = match Model::load(Family::Krea2, &files, &backend, |_| {}) {
-            Ok(_) => panic!("Krea2 must be unsupported on Vulkan"),
+        for unsupported in [Family::Moss, Family::Qwen21, Family::Klein4] {
+            let err = match Model::load(unsupported, &files, &backend, AttentionMode::Precise, |_| {}) {
+                Ok(_) => panic!("{unsupported:?} must be unsupported on Vulkan"),
+                Err(e) => e,
+            };
+            assert!(matches!(err, BackendError::Unsupported(_)));
+        }
+        let krea_bal_err = match Model::load(Family::Krea2, &files, &backend, AttentionMode::Balanced, |_| {}) {
+            Ok(_) => panic!("Krea2 Balanced must be rejected on Vulkan"),
             Err(e) => e,
         };
-        assert!(matches!(err, BackendError::Unsupported(_)));
+        assert!(matches!(krea_bal_err, BackendError::Backend(ref msg) if msg.contains("Krea 2")));
+    }
+
+    #[test]
+    fn attention_mode_gating_rejects_krea2_balanced_and_none_backend() {
+        let none_err = attention_mode_supported(BackendKind::None, Family::ZImage, AttentionMode::Precise, None)
+            .expect_err("None backend must be rejected");
+        assert!(none_err.contains("no active GPU backend"));
+
+        let krea_err = attention_mode_supported(BackendKind::Vulkan, Family::Krea2, AttentionMode::Balanced, Some("Vulkan0"))
+            .expect_err("Krea2 Balanced must be rejected");
+        assert!(krea_err.contains("Krea 2"));
+
+        let unsupported_err = attention_mode_supported(BackendKind::Vulkan, Family::Moss, AttentionMode::Precise, Some("Vulkan0"))
+            .expect_err("Moss must be rejected on Vulkan");
+        assert!(unsupported_err.contains("not supported"));
+
+        #[cfg(feature = "vulkan")]
+        if let Some((dev, _)) = crate::sd_ffi::find_vulkan_device() {
+            attention_mode_supported(BackendKind::Vulkan, Family::Klein9, AttentionMode::Precise, Some(&dev))
+                .expect("Klein9 Precise should be supported");
+            attention_mode_supported(BackendKind::Vulkan, Family::Klein9, AttentionMode::Balanced, Some(&dev))
+                .expect("Klein9 Balanced should be supported");
+            attention_mode_supported(BackendKind::Vulkan, Family::Klein9, AttentionMode::Fast, Some(&dev))
+                .expect("Klein9 Fast should be supported");
+            attention_mode_supported(BackendKind::Vulkan, Family::Krea2, AttentionMode::Precise, Some(&dev))
+                .expect("Krea2 Precise should be supported");
+            attention_mode_supported(BackendKind::Vulkan, Family::Krea2, AttentionMode::Fast, Some(&dev))
+                .expect("Krea2 Fast should be supported");
+        }
     }
 
     #[cfg(feature = "vulkan")]
@@ -1114,7 +1225,7 @@ mod tests {
             text_encoder: vec![model_dir.join("Qwen3-4B-Instruct-2507-Q4_K_M.gguf")],
             decoder: model_dir.join("ae.safetensors"),
         };
-        let bad_err = match Model::load(Family::ZImage, &bad_files, &backend, |_| {}) {
+        let bad_err = match Model::load(Family::ZImage, &bad_files, &backend, AttentionMode::Precise, |_| {}) {
             Ok(_) => panic!("invalid path must fail"),
             Err(e) => e,
         };
@@ -1127,7 +1238,7 @@ mod tests {
             decoder: model_dir.join("ae.safetensors"),
         };
         let t_load = Instant::now();
-        let mut model = Model::load(Family::ZImage, &files, &backend, |_| {}).expect("load Z-Image Turbo");
+        let mut model = Model::load(Family::ZImage, &files, &backend, AttentionMode::Precise, |_| {}).expect("load Z-Image Turbo");
         println!("load_s={:.2}{}", t_load.elapsed().as_secs_f64(), backend.memory_note());
 
         // 3. Reproduce V02 parameters (1024x1024, 8 steps, cfg 1.0, seed 42)
@@ -1215,6 +1326,69 @@ mod tests {
         println!("after_drop{}", backend.memory_note());
     }
 
+    #[cfg(feature = "vulkan")]
+    #[test]
+    #[ignore = "verifies Precise, Balanced, and Fast modes with Z-Image Turbo on RX 6800"]
+    fn vulkan_attention_modes_smoke() {
+        let model_dir = std::env::var("ARTMANCER_VULKAN_MODEL_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from("models/z_image_turbo"));
+        let files = Files {
+            image_model: model_dir.join("z_image_turbo_int8_convrot.safetensors"),
+            text_encoder: vec![model_dir.join("Qwen3-4B-Instruct-2507-Q4_K_M.gguf")],
+            decoder: model_dir.join("ae.safetensors"),
+        };
+        let backend = BackendDevice::open(BackendKind::Vulkan).expect("open Vulkan device");
+        let prompt = "A red ceramic teapot on a wooden table in warm morning sunlight, sharp focus, natural photo";
+        let mut ref_rgb: Option<Vec<u8>> = None;
+
+        for mode in AttentionMode::ALL {
+            let t0 = Instant::now();
+            let mut model = Model::load(Family::ZImage, &files, &backend, mode, |_| {})
+                .unwrap_or_else(|e| panic!("load {mode:?}: {e}"));
+            assert_eq!(model.attention_mode(), Some(mode));
+            let pic = model
+                .generate(
+                    PictureRequest {
+                        files: &files,
+                        loras: &[],
+                        prompt,
+                        edited: &[],
+                        besides: &[],
+                        renew: None,
+                        width: 512,
+                        height: 512,
+                        steps: 8,
+                        guidance: 1.0,
+                        seed: 42,
+                        boost: 0.0,
+                        variety: 0.0,
+                        look: None,
+                        read: None,
+                    },
+                    |_| true,
+                    |_| {},
+                )
+                .unwrap_or_else(|e| panic!("generate {mode:?}: {e}"))
+                .expect("not cancelled");
+            let dt = t0.elapsed().as_secs_f64();
+            assert_eq!((pic.width, pic.height), (512, 512));
+            if let Some(base) = &ref_rgb {
+                let (sum_abs, max_diff) = base.iter().zip(pic.rgb.iter()).fold((0u64, 0u8), |(s, m), (&a, &b)| {
+                    let d = a.abs_diff(b);
+                    (s + d as u64, m.max(d))
+                });
+                let mae = sum_abs as f64 / base.len() as f64;
+                println!("mode={mode:?} total_s={dt:.2} mae_vs_precise={mae:.4} max_diff={max_diff}");
+                assert!(max_diff > 0, "{mode:?} should differ numerically from Precise");
+            } else {
+                println!("mode={mode:?} total_s={dt:.2} (reference)");
+                ref_rgb = Some(pic.rgb);
+            }
+            drop(model);
+        }
+    }
+
     #[test]
     #[ignore = "C06 controlled benchmark on RX 6800 Vulkan0"]
     fn vulkan_c06_benchmark() {
@@ -1247,7 +1421,7 @@ mod tests {
             decoder: model_dir.join("ae.safetensors"),
         };
         let t_load = Instant::now();
-        let mut model = Model::load(Family::ZImage, &files, &backend, |_| {}).expect("load Z-Image Turbo");
+        let mut model = Model::load(Family::ZImage, &files, &backend, AttentionMode::Precise, |_| {}).expect("load Z-Image Turbo");
         let load_s = t_load.elapsed().as_secs_f64();
 
         let prompt = "A red ceramic teapot on a wooden table in warm morning sunlight, sharp focus, natural photo";
