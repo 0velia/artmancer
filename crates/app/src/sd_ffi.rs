@@ -498,7 +498,10 @@ mod tests {
     #[test]
     fn sd_commit_and_device_listing_work() {
         let commit = sd_commit_hash();
-        assert!(commit.starts_with("43c763e"), "unexpected sd.cpp commit: {commit}");
+        assert!(
+            commit.starts_with("e41fd98") || commit.starts_with("43c763e"),
+            "unexpected sd.cpp commit: {commit}"
+        );
         let devices = list_devices();
         assert!(!devices.is_empty(), "expected at least one ggml backend device");
     }

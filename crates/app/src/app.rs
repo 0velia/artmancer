@@ -15,6 +15,7 @@ use crate::gallery::{self, Gallery};
 use crate::icons::{self, Icon};
 use crate::models::{self, Family, Found, Part};
 use crate::person::Panel;
+use crate::quips;
 use crate::sizes::{self, Size};
 use crate::store::{self, BackendChoice, Length, Settings};
 use crate::styles::{self, Library, Picker, Shelf, Style};
@@ -108,8 +109,6 @@ const ZIMAGE_LONGEST: u32 = 2048;
 /// The field of the prompt.
 const PROMPT: &str = "prompt";
 
-/// Pictures that Qwen Image 2.1 takes at once.
-const MOST_REFERENCES: usize = 10;
 
 pub struct App {
     /// The picture that is being made, as far as it is.
@@ -150,6 +149,8 @@ pub struct App {
     last_seed: Option<u32>,
     /// Size and steps of the image that is being made. The choices may already be for the next one.
     making: Option<(Size, usize)>,
+    /// The quip that this start of the app begins with.
+    quip: u32,
     /// The prompt as it was before it was enhanced.
     idea: Option<String>,
     /// Pictures to edit, in the order of their numbers. The prompt is only written from the first.
@@ -222,6 +223,7 @@ impl App {
             keep_seed: false,
             last_seed: None,
             making: None,
+            quip: new_seed(),
             idea: None,
             enhanced: None,
             references: Vec::new(),
@@ -462,9 +464,9 @@ impl App {
         }
     }
 
-    /// Only Krea 2 has it.
+    /// Only Krea 2 has it, for new pictures.
     fn boosts(&self) -> bool {
-        self.capabilities().families.contains(&Family::Krea2) && self.settings.boosts() && self.family() == Family::Krea2
+        self.capabilities().families.contains(&Family::Krea2) && self.settings.boosts() && self.family() == Family::Krea2 && !self.edits()
     }
 
     pub fn save_settings(&mut self) {
@@ -498,6 +500,11 @@ impl App {
                 _ if !self.edits() => format!("Your prompt names {}, but \"Edit this image\" is off.", name_of(n)),
                 count => format!("Your prompt names {}, but there {} {count} image{} in the sidebar.", name_of(n), if count == 1 { "is only" } else { "are only" }, if count == 1 { "" } else { "s" }),
             });
+            return;
+        }
+        let most = self.family().most_pictures();
+        if self.edits() && self.references.len() > most {
+            self.notice = Some(too_many(most));
             return;
         }
         self.follow_files();
@@ -540,6 +547,8 @@ impl App {
         self.stage = Stage::Loading("the model", 0.0);
         self.making = Some((self.size, self.steps));
         self.gallery.open = false;
+        // The new image gets the room.
+        self.drawer = None;
         let loras = if caps.loras { self.loras().clone() } else { Vec::new() };
         self.worker.start_job(Job::Picture(Box::new(Order {
             backend: self.settings.backend,
@@ -564,7 +573,7 @@ impl App {
 
     /// The other models make different images by themselves.
     fn varies(&self) -> bool {
-        self.capabilities().variety && matches!(self.family(), Family::Krea2 | Family::ZImage)
+        self.capabilities().variety && (self.family() == Family::ZImage || self.family() == Family::Krea2 && !self.edits())
     }
 
     fn variety(&self) -> f64 {
@@ -599,6 +608,16 @@ impl App {
     /// What the upscaler has to do, unless it is off or its files are missing.
     fn upscale(&self) -> Option<Upscale> {
         if self.upscales() { self.upscale_by(self.times()) } else { None }
+    }
+
+    /// Before the upscaler. With a painted part, the picture keeps its own size.
+    fn result_size(&self) -> Size {
+        self.painting().map_or(self.size, |r| r.size)
+    }
+
+    /// The picture of which only a painted part changes.
+    fn painting(&self) -> Option<&Reference> {
+        self.references.first().filter(|r| self.edits() && r.painted.is_some())
     }
 
     fn times(&self) -> u32 {
@@ -643,13 +662,14 @@ impl App {
     /// Pictures join those that are edited. Only one is of use for a prompt.
     fn add_references(&mut self, ctx: &egui::Context, files: Vec<PathBuf>) {
         for file in files {
+            let most = self.family().most_pictures();
             if self.references.is_empty() || !self.edits() {
                 self.refer_to(ctx, file);
                 if !self.edits() {
                     return;
                 }
-            } else if self.references.len() == MOST_REFERENCES {
-                self.notice = Some(format!("{MOST_REFERENCES} images are the most that can be used at once."));
+            } else if self.references.len() >= most {
+                self.notice = Some(too_many(most));
                 return;
             } else if !self.add_reference(ctx, file) {
                 return;
@@ -733,7 +753,8 @@ impl App {
     }
 
     fn can_edit(&self) -> bool {
-        self.capabilities().edit && self.family().edits()
+        let taught = |(file, strength): &(PathBuf, f64)| *strength > 0.0 && models::edits_with(file).is_some();
+        self.capabilities().edit && (self.family().edits() || self.family() == Family::Krea2 && self.settings.loras.iter().any(taught))
     }
 
     /// Whether Enhance prompt has a say. It would turn "make the hair red" into the
@@ -1199,7 +1220,7 @@ impl App {
         }
         match &self.moodboards_problem {
             Some(e) => drop(ui.colored_label(theme::WARN, e)),
-            None if self.library.moodboards > 0 => drop(ui.label(theme::muted(format!("{} moodboards found", self.library.moodboards)))),
+            None if self.library.moodboards > 0 => drop(ui.label(theme::muted(format!("{} moodboards found. For newer ones, download the page's copy again and choose that folder.", self.library.moodboards)))),
             None => {}
         }
         ui.add_space(12.0);
@@ -1248,7 +1269,13 @@ impl App {
                 Page::Downloads => return self.download_settings(ui),
                 Page::Task => return self.task_settings(ui),
                 Page::Styles => return self.style_settings(ui),
-                Page::About => return credits::show(ui),
+                Page::About => {
+                    let mut quips = !self.settings.serious;
+                    if credits::show(ui, &mut quips) {
+                        self.settings.serious = !quips;
+                    }
+                    return;
+                }
             }
             ui.label("Choose where your models are. One folder is enough when it is ComfyUI's models folder.");
             ui.label(theme::muted("The app only reads these folders, and never changes them."));
@@ -1686,8 +1713,9 @@ impl App {
             return false;
         }
         let times = self.times();
+        let size = self.result_size();
         let row = |n: u32| {
-            let s = self.size.times(n);
+            let s = size.times(n);
             (format!("{n}×"), format!("{} × {}", s.w, s.h))
         };
         let button = dropdown(ui, &format!("{}, {}", row(times).0, row(times).1), theme::TEXT);
@@ -1751,7 +1779,10 @@ impl App {
             self.remembered.insert(Part::Upscaler, f);
             self.save_settings();
         }
-        if times > LARGE_TIMES || self.size.times(times).megapixels() > LARGE_PICTURE {
+        if self.painting().is_some() {
+            ui.label(theme::muted("Switch it off to keep the size of your image"));
+        }
+        if times > LARGE_TIMES || self.result_size().times(times).megapixels() > LARGE_PICTURE {
             let warning = "This is very large. It takes long, and may be too much for your graphics card. If it fails, you keep the normal image.";
             ui.label(RichText::new(warning).size(13.5).color(theme::WARN));
         }
@@ -1935,7 +1966,18 @@ impl App {
                 return self.load_image(ui);
             };
             ui.horizontal(|ui| {
-                self.load_image(ui);
+                if self.edits() {
+                    ui.set_min_height(30.0);
+                    let most = self.family().most_pictures();
+                    let count = format!("{} of {most} images", self.references.len());
+                    ui.label(count).on_hover_text(if self.family() == Family::Krea2 {
+                        "Krea 2 can use two images: first the place, then who or what goes there".into()
+                    } else {
+                        format!("This model can use up to {most} images in one edit")
+                    });
+                } else {
+                    self.load_image(ui);
+                }
                 if icon_button(ui, if self.references.len() > 1 { "Leave all images out" } else { "Leave the image out" }, &icons::CLOSE).clicked() {
                     self.references.clear();
                     self.enhanced = None;
@@ -1949,6 +1991,9 @@ impl App {
                     self.enhanced = None;
                     self.save_settings();
                 }
+            }
+            if !self.can_edit() {
+                self.way_to_edit(ui);
             }
             let edits = self.edits();
             if !edits && !self.settings.enhance {
@@ -1979,6 +2024,39 @@ impl App {
         // A new picture may land below what is in view.
         if std::mem::take(&mut self.show_reference) {
             ui.scroll_to_rect(Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.cursor().top()), None);
+        }
+    }
+
+    /// For a picture that this model cannot change: what can, best one first.
+    fn way_to_edit(&mut self, ui: &mut egui::Ui) {
+        let ready = |f: &Family| f.parts().iter().all(|p| self.chosen(*p).is_some());
+        let better = [(Family::Qwen21, "Qwen Image 2.1"), (Family::Klein9, "FLUX.2 Klein"), (Family::Klein4, "FLUX.2 Klein")].into_iter().find(|(f, _)| ready(f));
+        let lora = self.found.all(Part::Lora).iter().find(|l| models::edits_with(l).is_some());
+        let lora = lora.filter(|_| self.family() == Family::Krea2).cloned();
+        let mut edit = false;
+        if let Some((family, name)) = better {
+            let hint = "Changes to this model and keeps your image. You can go back under Advanced.";
+            if action(ui, &icons::WRITE, &format!("Edit it with {name}"), true).on_hover_text(hint).clicked() {
+                self.settings.family = family;
+                edit = true;
+            }
+        }
+        if let Some(lora) = &lora {
+            let hint = format!("Keeps Krea 2, and adds the LoRA {}.", models::name(lora));
+            if action(ui, &icons::WRITE, "Edit it with Krea 2 and a LoRA", true).on_hover_text(hint).clicked() {
+                let loras = self.loras();
+                loras.retain(|(l, _)| l != lora); // it may be there with a strength of 0
+                loras.push((lora.clone(), 1.0));
+                edit = true;
+            }
+        }
+        if better.is_none() && lora.is_none() {
+            ui.label(theme::muted("To change it, get Qwen Image 2.1")).on_hover_text("Settings, Downloads has it. This model can't change images.");
+        }
+        if edit {
+            self.settings.only_describe = false;
+            self.enhanced = None;
+            self.save_settings();
         }
     }
 
@@ -2026,10 +2104,13 @@ impl App {
         }
     }
 
-    /// The pictures to edit, each with its number. A click puts its name in the prompt.
+    /// The pictures to edit, each with its number, and a place for the next one. A click puts
+    /// its name in the prompt.
     fn numbered(&mut self, ui: &mut egui::Ui, side: f32) {
         let (mut named, mut gone) = (None, None);
         let several = self.references.len() > 1;
+        let room = self.references.len() < self.family().most_pictures();
+        let mut add = false;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::splat(6.0);
             for (i, r) in self.references.iter().enumerate() {
@@ -2055,7 +2136,7 @@ impl App {
                 let picture = picture.on_hover_ui(|ui| {
                     ui.add(egui::Image::from_texture(&r.texture).max_size(Vec2::splat(256.0)));
                     if i == 0 && several {
-                        ui.label("The new image gets the shape of this one.");
+                        ui.label("The new image gets the shape of this one, until you choose another.");
                     }
                     ui.label(format!("Click to put {name} in your prompt."));
                 });
@@ -2064,7 +2145,24 @@ impl App {
                     named = Some(i + 1);
                 }
             }
+            if room {
+                let next = self.references.len() + 1;
+                let (area, tile) = ui.allocate_exact_size(Vec2::splat(side), Sense::click());
+                let ink = if pointed(&tile) { theme::TEXT } else { theme::YELLOW };
+                ui.painter().rect_stroke(area, 0.0, Stroke::new(1.0, theme::LINE), StrokeKind::Inside);
+                for size in [Vec2::new(22.0, 4.0), Vec2::new(4.0, 22.0)] {
+                    ui.painter().rect_filled(Rect::from_center_size(area.center() - Vec2::new(0.0, 9.0), size), 0.0, ink);
+                }
+                let below = area.center_bottom() - Vec2::new(0.0, 17.0);
+                ui.painter().text(below, Align2::CENTER_CENTER, format!("Image {next}"), FontId::proportional(13.0), theme::TEXT);
+                tile.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Add image {next}")));
+                add = tile.on_hover_text(format!("Add another image to combine, as {}. You can also drop it on the window.", name_of(next))).clicked();
+            }
         });
+        if add {
+            self.pick_images(&ui.ctx().clone());
+            return;
+        }
         if let Some(n) = named {
             self.name_in_prompt(&ui.ctx().clone(), n);
         }
@@ -2221,6 +2319,9 @@ impl App {
                 });
             });
         });
+        if library.moodboards == 0 {
+            more |= action(ui, &icons::DOWN, "Add 3,500 more: Krea's moodboards", true).on_hover_text("Shows where to get them. They are not part of the app.").clicked();
+        }
         ui.add_space(4.0);
         if matching.is_empty() {
             let text = if searching { "No style like that" } else { "None yet. The star on a style keeps it here." };
@@ -2289,17 +2390,21 @@ impl App {
     fn load_image(&mut self, ui: &mut egui::Ui) {
         let hint = if self.can_edit() {
             "Images to change or combine, or one to write a prompt from. You can also drop them on the window."
+        } else if self.family() == Family::Krea2 {
+            "Writes the prompt from an image, with or without your words. To change the image itself, choose an editing LoRA for Krea 2, such as Identity Edit."
         } else {
             "Writes the prompt from an image, with or without your words. You can also drop one on the window."
         };
-        let adds = self.edits();
-        let room = !adds || self.references.len() < MOST_REFERENCES;
-        if action(ui, &icons::LOAD, if adds { "Add image" } else { "Load image" }, room).on_hover_text(hint).clicked() {
-            let kinds = ["png", "jpg", "jpeg"];
-            let dialog = rfd::FileDialog::new().set_title("Reference image").add_filter("Image", &kinds);
-            let files = if self.can_edit() { dialog.pick_files() } else { dialog.pick_file().map(|f| vec![f]) };
-            self.add_references(&ui.ctx().clone(), files.unwrap_or_default());
+        if action(ui, &icons::LOAD, "Load image", true).on_hover_text(hint).clicked() {
+            self.pick_images(ui.ctx());
         }
+    }
+
+    fn pick_images(&mut self, ctx: &egui::Context) {
+        let kinds = ["png", "jpg", "jpeg"];
+        let dialog = rfd::FileDialog::new().set_title("Reference image").add_filter("Image", &kinds);
+        let files = if self.can_edit() { dialog.pick_files() } else { dialog.pick_file().map(|f| vec![f]) };
+        self.add_references(ctx, files.unwrap_or_default());
     }
 
     fn enhance_row(&mut self, ui: &mut egui::Ui) {
@@ -2309,7 +2414,16 @@ impl App {
         if self.edits() {
             ui.horizontal(|ui| {
                 ui.set_min_height(30.0);
-                ui.label(theme::muted("Editing: your words go to the model as you write them"));
+                let mut named = false;
+                rename(&self.prompt, |_| {
+                    named = true;
+                    String::new()
+                });
+                if self.references.len() > 1 && !named {
+                    ui.label(RichText::new("Click an image to add its name here").color(theme::YELLOW));
+                } else {
+                    ui.label(theme::muted("Your words go to the model as they are"));
+                }
             });
             return;
         }
@@ -2645,7 +2759,13 @@ impl App {
                     (Stage::Working(Progress::Step(_)), Some((_, left))) if left >= 1.0 => format!("About {left:.0} seconds left"),
                     _ => String::new(),
                 };
-                p.text(rect.left_bottom() + Vec2::new(0.0, 28.0), Align2::LEFT_CENTER, below, FontId::proportional(14.5), theme::TEXT);
+                let mut under = rect.left_bottom() + Vec2::new(0.0, 28.0);
+                if matches!(self.stage, Stage::Loading(..)) && !self.settings.serious {
+                    let line = quips::at(self.quip, ui.input(|i| i.time));
+                    p.text(under - Vec2::new(0.0, 8.0), Align2::LEFT_CENTER, line, FontId::proportional(16.0), theme::YELLOW);
+                    under.y += 14.0;
+                }
+                p.text(under, Align2::LEFT_CENTER, below, FontId::proportional(14.5), theme::TEXT);
             }
             (Stage::Idle | Stage::Writing, Some(i)) => {
                 self.gallery.want_full(i);
@@ -2670,7 +2790,7 @@ impl App {
                     if self.can_edit() && picture.file.is_some() {
                         part |= ui.button("Change a part…").on_hover_text("Paint over what should change. The rest stays as it is.").clicked();
                     }
-                    if self.edits() && self.references.len() < MOST_REFERENCES && picture.file.is_some() {
+                    if self.edits() && self.references.len() < self.family().most_pictures() && picture.file.is_some() {
                         let name = name_of(self.references.len() + 1);
                         join |= ui.button(format!("Add as image {}", self.references.len() + 1)).on_hover_text(format!("Goes with the images that are edited, as {name}")).clicked();
                     }
@@ -2864,6 +2984,12 @@ fn select_all(ctx: &egui::Context, prompt: &str) {
     state.cursor.set_char_range(Some(egui::text::CCursorRange::two(at(0), at(prompt.chars().count()))));
     state.store(ctx, id);
     ctx.memory_mut(|m| m.request_focus(id));
+}
+
+/// Why there cannot be more than `most` pictures to edit.
+fn too_many(most: usize) -> String {
+    let other = if most < 10 { " Qwen Image 2.1 takes up to 10." } else { "" };
+    format!("{most} images are the most that this model can use at once.{other}")
 }
 
 /// How the prompt calls a picture that is edited.

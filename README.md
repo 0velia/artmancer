@@ -1,6 +1,10 @@
+[![Artmancer. Type a prompt. Get an image. On your own PC. No Python. No setup.](docs/pictures/banner.jpg)](https://artmancer.app)
+
 # Artmancer
 
 **Unzip, start, type a prompt, get an image. No Python. No setup.**
+
+[artmancer.app](https://artmancer.app) · [Download](https://github.com/0velia/artmancer/releases) · [Help](docs/manual.md)
 
 Artmancer makes and edits images on your own Windows PC. It's a native program written in Rust, down to the code that runs the models: no Python, no ComfyUI running behind it, no nodes, no terminal, no CUDA toolkit to install. Everything it needs is in the zip, and the models are a click away inside the app. No account, no cloud: once you have your models it works offline, and nothing you type or make leaves your PC.
 
@@ -21,7 +25,7 @@ Artmancer makes and edits images on your own Windows PC. It's a native program w
 ## What it does
 
 - **Images from words** with Krea 2, FLUX.2 Klein, Z-Image, Qwen Image 2.1 and MOSS-Image, up to 4 megapixels, also with your own LoRAs
-- **Edits images**: say what should change, combine several images, or paint over the part to change (FLUX.2 Klein and Qwen Image 2.1)
+- **Edits images**: say what should change, combine several images, or paint over the part to change (Qwen Image 2.1, FLUX.2 Klein, and Krea 2 with an editing LoRA)
 - **Upscales** to 2 or more times the size, with SeedVR2
 - **Writes better prompts** from a few words or from a picture, with a language model that also runs on your PC
 - **Over 1,100 styles** to pick from by their pictures, and a Character tab that describes a person for you, or rolls the dice
@@ -63,6 +67,8 @@ It uses the model files you already have, such as the ones for ComfyUI. Point it
 3. No models yet? Open Settings at the top right, then **Downloads**, and take one. If you have some, pick their folders in Settings, **Folders**.
 4. Type what you want to see and press **Generate**.
 
+**[How to use Artmancer](docs/manual.md)** explains everything else with pictures: editing, painting over a part, styles, characters, LoRAs, upscaling, and what to do when something goes wrong.
+
 ## Models
 
 Artmancer comes without any models. Settings, Downloads gets them from their pages on Hugging Face and checks that they arrived whole.
@@ -81,7 +87,7 @@ Models that share files download them only once. Each model's licence and rules 
 
 ## If something goes wrong
 
-[Tell me about it](../../issues/new/choose). The app keeps a log, `user\logs\log.txt` beside it. Please add it to your report, together with your graphics card. It holds the names of your model folders and files, so read it before you post it.
+The [help page](docs/manual.md#if-something-goes-wrong) has answers to the usual problems. For anything else, [tell me about it](../../issues/new/choose). The app keeps a log, `user\logs\log.txt` beside it. Please add it to your report, together with your graphics card. It holds the names of your model folders and files, so read it before you post it.
 
 ## Helping
 

@@ -7,7 +7,7 @@
 use candle_core::{DType, Device, Module, Result, Tensor};
 
 use crate::conv::Conv;
-use crate::vae::{in_bands, Loader, Middle, Norm, Res};
+use crate::vae::{in_bands, shrink_in_bands, Loader, Middle, Norm, Res};
 use crate::weights::Weights;
 
 const CHANNELS: usize = 64;
@@ -217,25 +217,14 @@ impl Encoder {
     /// pixels at a time, which changes nothing in the result.
     pub fn encode(&self, picture: &Tensor, area: usize) -> Result<Tensor> {
         let (s, device) = (self.strip, &self.conv_in.weight.device().clone());
-        let (_, _, h, w) = picture.dims4()?;
-        if h % SCALE != 0 || w % SCALE != 0 {
-            candle_core::bail!("a picture of {w} x {h} cannot be cut into squares of {SCALE}")
-        }
-        let (h, w) = (h / SCALE, w / SCALE);
-        let rows = (area / w).saturating_sub(2 * REACH).clamp(8.min(h), h);
-        let mut parts = Vec::with_capacity(h.div_ceil(rows));
-        for top in (0..h).step_by(rows) {
-            let bottom = (top + rows).min(h);
-            let (from, to) = (top.saturating_sub(REACH), (bottom + REACH).min(h));
-            let x = picture.narrow(2, from * SCALE, (to - from) * SCALE)?.to_device(device)?.to_dtype(DType::F32)?.contiguous()?;
-            let mut x = self.conv_in.forward(&x, s)?;
+        let x = shrink_in_bands(picture, (SCALE, REACH), area, device, |x| {
+            let mut x = self.conv_in.forward(x, s)?;
             for d in &self.down {
                 x = d.forward(&x, s)?;
             }
-            parts.push(x.narrow(2, top - from, bottom - top)?.contiguous()?);
-            device.synchronize()?;
-        }
-        let x = self.mid.forward(&Tensor::cat(&parts, 2)?, s)?;
+            Ok(x)
+        })?;
+        let x = self.mid.forward(&x, s)?;
         let x = self.conv_out.forward(&self.norm_out.forward(&x)?.silu()?, s)?;
         // The second half says how unsure it is.
         let x = self.post.forward(&x, s)?.narrow(1, 0, CHANNELS)?;

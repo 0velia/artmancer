@@ -14,6 +14,7 @@ mod painter;
 mod person;
 #[cfg(feature = "vulkan")]
 mod sd_ffi;
+mod quips;
 mod sizes;
 mod store;
 mod styles;

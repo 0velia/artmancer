@@ -85,25 +85,79 @@ impl Module for RmsNorm {
     }
 }
 
-/// The place of each token: the text at 0, then the picture's rows and columns.
-fn places(cfg: &Config, text: usize, (rows, cols): (usize, usize), device: &Device) -> Result<Rope> {
+/// A picture to edit, or to take things from, as the image model sees it.
+pub struct Seen {
+    /// (1, tokens, 64), without noise.
+    pub tokens: Tensor,
+    /// Rows and columns of tokens.
+    pub grid: (usize, usize),
+    /// How many times the new picture looks at it, at least once.
+    pub pull: usize,
+}
+
+/// The place of each token: the text at 0, then the rows and columns of the pictures to
+/// edit, and those of the new one. Pictures of another size lie in its middle, each in a
+/// layer of its own.
+fn places(cfg: &Config, text: usize, seen: &[Seen], grid: (usize, usize), device: &Device) -> Result<Rope> {
     let dim = cfg.features / cfg.heads;
     let side = 6 * (dim / 16);
     let axes = [dim - 2 * side, side, side];
-    let len = text + rows * cols;
-    let (mut cos, mut sin) = (Vec::with_capacity(len * dim / 2), Vec::with_capacity(len * dim / 2));
-    for i in 0..len {
-        let pos = if i < text { [0, 0, 0] } else { [0, (i - text) / cols, (i - text) % cols] };
-        for (p, d) in pos.into_iter().zip(axes) {
+    let middle = |new: usize, old: usize| new.saturating_sub(old) as f64 / 2.0;
+    let old = seen.iter().enumerate().map(|(i, s)| ((i + 1) as f64, s.grid, (middle(grid.0, s.grid.0), middle(grid.1, s.grid.1))));
+    let mut all = vec![[0.0; 3]; text];
+    for (layer, (rows, cols), (top, left)) in old.chain([(0.0, grid, (0.0, 0.0))]) {
+        all.extend((0..rows * cols).map(|i| [layer, top + (i / cols) as f64, left + (i % cols) as f64]));
+    }
+    let (mut cos, mut sin) = (Vec::with_capacity(all.len() * dim / 2), Vec::with_capacity(all.len() * dim / 2));
+    for pos in &all {
+        for (p, d) in pos.iter().zip(axes) {
             for k in (0..d).step_by(2) {
-                let angle = p as f64 / cfg.theta.powf(k as f64 / d as f64);
+                let angle = p / cfg.theta.powf(k as f64 / d as f64);
                 cos.push(angle.cos() as f32);
                 sin.push(angle.sin() as f32);
             }
         }
     }
-    let shape = (len, dim / 2);
+    let shape = (all.len(), dim / 2);
     Rope::new(&Tensor::from_vec(cos, shape, device)?, &Tensor::from_vec(sin, shape, device)?, true)
+}
+
+/// Tokens that the new picture, which comes last, looks at more than once.
+struct Pull {
+    /// The first token of the new picture.
+    new: usize,
+    /// Which tokens, and how many times in all.
+    parts: Vec<(Range<usize>, usize)>,
+}
+
+impl Pull {
+    /// `None` if nothing counts more than usual.
+    fn of(text: usize, seen: &[Seen]) -> Result<Option<Self>> {
+        let (mut new, mut parts) = (text, Vec::new());
+        for s in seen {
+            let part = new..new + s.tokens.dim(1)?;
+            new = part.end;
+            if s.pull > 1 {
+                parts.push((part, s.pull));
+            }
+        }
+        Ok(if parts.is_empty() { None } else { Some(Self { new, parts }) })
+    }
+
+    /// Attention where a token that is there twice gets exactly twice as much of it.
+    fn attention(&self, q: &Tensor, k: &Tensor, v: &Tensor, max_scores: usize) -> Result<Tensor> {
+        let more = |t: &Tensor| -> Result<Tensor> {
+            let mut all = vec![t.clone()];
+            for (part, times) in &self.parts {
+                let part = t.narrow(2, part.start, part.len())?;
+                all.extend(std::iter::repeat_n(part, times - 1));
+            }
+            Tensor::cat(&all, 2)
+        };
+        let before = attention(&q.narrow(2, 0, self.new)?.contiguous()?, k, v, max_scores)?;
+        let new = attention(&q.narrow(2, self.new, q.dim(2)? - self.new)?.contiguous()?, &more(k)?, &more(v)?, max_scores)?;
+        Tensor::cat(&[before, new], 1)
+    }
 }
 
 /// The attention and feed-forward parts that every block has.
@@ -150,7 +204,7 @@ impl Core {
         })
     }
 
-    fn attend(&self, x: &Tensor, rope: Option<&Rope>) -> Result<Tensor> {
+    fn attend(&self, x: &Tensor, rope: Option<&Rope>, pull: Option<&Pull>) -> Result<Tensor> {
         let [wq, wk, wv, gate, wo] = &self.attn;
         let (b, l, _) = x.dims3()?;
         let (q, k) = (wq.forward(x)?, wk.forward(x)?);
@@ -159,7 +213,10 @@ impl Core {
         let q = fused::place(&q, &self.qnorm.0, EPS, rope)?;
         let k = fused::place(&k, &self.knorm.0, EPS, rope)?;
         lap("positions")?;
-        let out = attention(&q, &k, &v, self.max_scores)?;
+        let out = match pull {
+            Some(pull) => pull.attention(&q, &k, &v, self.max_scores)?,
+            None => attention(&q, &k, &v, self.max_scores)?,
+        };
         lap("attention")?;
         let y = wo.forward(&(out * candle_nn::ops::sigmoid(&gate.forward(x)?)?)?)?;
         lap("attention's layers")?;
@@ -173,7 +230,7 @@ impl Core {
 
     /// Without modulation, as in the text part.
     fn plain(&self, x: &Tensor) -> Result<Tensor> {
-        let x = (x + self.attend(&self.prenorm.forward(x)?, None)?)?;
+        let x = (x + self.attend(&self.prenorm.forward(x)?, None, None)?)?;
         &x + self.feed(&self.postnorm.forward(&x)?)?
     }
 
@@ -196,9 +253,9 @@ pub struct Block {
 }
 
 impl Block {
-    fn forward(&self, x: &Tensor, vec: &Tensor, rope: &Rope) -> Result<Tensor> {
+    fn forward(&self, x: &Tensor, vec: &Tensor, rope: &Rope, pull: Option<&Pull>) -> Result<Tensor> {
         let m = vec.broadcast_add(&self.modulation)?.chunk(6, D::Minus1)?;
-        let a = self.core.attend(&self.core.prenorm.adjusted(x, Some((&m[0], &m[1])))?, Some(rope))?;
+        let a = self.core.attend(&self.core.prenorm.adjusted(x, Some((&m[0], &m[1])))?, Some(rope), pull)?;
         let x = fused::add(x, &a, &m[2])?;
         let y = self.core.postnorm.adjusted(&x, Some((&m[3], &m[4])))?;
         lap("norms")?;
@@ -462,8 +519,9 @@ impl Dit {
         Ok(x)
     }
 
-    /// One look at the noisy picture `img` (1, tokens, 64) at time `t`.
-    pub fn velocity(&self, img: &Tensor, text: &Tensor, t: f64, grid: (usize, usize)) -> Result<Tensor> {
+    /// One look at the noisy picture `img` (1, tokens, 64) at time `t`, beside those in
+    /// `seen`.
+    pub fn velocity(&self, img: &Tensor, text: &Tensor, t: f64, grid: (usize, usize), seen: &[Seen]) -> Result<Tensor> {
         let ends = self.ends()?;
         let half = self.cfg.tdim / 2;
         let args: Vec<f32> = (0..half).map(|i| (t * 1e3) as f32 * (-(1e4f64.ln()) * i as f64 / half as f64).exp() as f32).collect();
@@ -474,10 +532,15 @@ impl Dit {
         let vec = ends.tproj.forward(&t.gelu()?)?;
 
         let (textlen, imglen) = (text.dim(1)?, img.dim(1)?);
-        let rope = places(&self.cfg, textlen, grid, &self.device)?;
-        let x = Tensor::cat(&[text, &ends.first.forward(&img.to_dtype(self.dtype)?)?], 1)?;
-        let x = self.blocks.run(x, None, |block, x| block.forward(x, &vec, &rope))?;
-        let x = x.narrow(1, textlen, imglen)?;
+        let rope = places(&self.cfg, textlen, seen, grid, &self.device)?;
+        let pull = Pull::of(textlen, seen)?;
+        let mut parts = vec![text.clone()];
+        for tokens in seen.iter().map(|s| &s.tokens).chain([img]) {
+            parts.push(ends.first.forward(&tokens.to_dtype(self.dtype)?)?);
+        }
+        let x = Tensor::cat(&parts, 1)?;
+        let x = self.blocks.run(x, None, |block, x| block.forward(x, &vec, &rope, pull.as_ref()))?;
+        let x = x.narrow(1, x.dim(1)? - imglen, imglen)?;
         let m = t.broadcast_add(&ends.last_mod)?;
         let (scale, shift) = (m.narrow(1, 0, 1)?, m.narrow(1, 1, 1)?);
         ends.last.forward(&ends.last_norm.adjusted(&x, Some((&scale, &shift)))?)

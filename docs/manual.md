@@ -1,0 +1,323 @@
+# How to use Artmancer
+
+Everything the app can do, from the first start to fixing problems. You need only the first two sections to make an image. The rest is there for when you want more.
+
+- [First start](#first-start)
+- [Your first image](#your-first-image)
+- [The screen](#the-screen)
+- [Which model for what](#which-model-for-what)
+- [Shape and size](#shape-and-size)
+- [Better prompts](#better-prompts)
+- [Styles](#styles)
+- [Characters](#characters)
+- [LoRAs](#loras)
+- [Editing an image](#editing-an-image)
+- [Changing only a part](#changing-only-a-part)
+- [Upscaling](#upscaling)
+- [Gallery and saved images](#gallery-and-saved-images)
+- [Advanced: steps, guidance, seed, variety](#advanced)
+- [Keyboard](#keyboard)
+- [Where everything is, and updating](#where-everything-is-and-updating)
+- [If something goes wrong](#if-something-goes-wrong)
+
+Hold the pointer still over any button in the app and it tells you what it does.
+
+## First start
+
+You need Windows 10 or 11 and an NVIDIA card, RTX 30 series or newer, with a recent driver.
+
+1. Get the zip from the [Releases page](https://github.com/0velia/artmancer/releases) and unzip **all** of it into one folder. The program needs the files beside it.
+2. Start `Artmancer.exe`. If Windows warns about an unknown publisher, choose **More info**, then **Run anyway**.
+3. Give it a model. Artmancer comes without any, so there are two ways:
+
+**You have no models yet.** Click the Settings button at the top right, then **Downloads**, and pick one. If you don't know which, take Krea 2 Turbo, or FLUX.2 Klein 4B if your card is on the weaker side. You can pause a download and continue it later, even after closing the app.
+
+<img src="pictures/manual/downloads.jpg" width="600" alt="Settings, Downloads: each model with its size, its licence and a button to download it">
+
+**You have models already, for example for ComfyUI.** Click Settings, then **Folders**, and choose your models folder. One folder is enough when all your models are in it. Artmancer finds out by itself what each file is. It only reads your folders and never moves or changes anything in them. Files have to be `.safetensors`.
+
+If you add files while the app is open, click **Look again** in Settings, Folders.
+
+## Your first image
+
+1. Type what you want to see in the box at the lower left. Plain sentences work best: who or what, where, the light, and what kind of image.
+2. Press **Generate**, or Ctrl+Enter.
+
+The first image takes longer, because the model has to be read from your disk. While it works, the image appears step by step, and the same button stops it.
+
+Not happy with it? Press Generate again. You get another image from the same words.
+
+## The screen
+
+![The main window with ten numbers on it](pictures/manual/overview.jpg)
+
+1. **Prompt.** What you want to see. The two buttons beside it copy it, or paste something in its place.
+2. **Generate**, and Stop while an image is being made.
+3. **Shape and size.** Click it to choose others.
+4. **Choices.** LoRAs, Upscale and a reference image. A style or a character shows up here too, once you pick one. You can leave all of them alone.
+5. **Advanced.** The model, steps and seed. Closed at first.
+6. **Enhance prompt.** Turns a few words into a full description.
+7. **Below the image:** its seed, then info, copy the prompt, delete, preview and save. A right-click on the image shows more.
+8. **Styles and Character.** Each tab pulls out a panel.
+9. **Gallery and Settings.** The two buttons at the top left hide the choices and the prompt, for more room.
+10. **Your latest images.** Click a square to go back to one.
+
+## Which model for what
+
+Change it under **Advanced, Model**. The list has a search box, and a star keeps your favourites on top.
+
+| Model | Good for | Edits images |
+|---|---|---|
+| Krea 2 Turbo | Most things, best at people | With an editing LoRA |
+| Qwen Image 2.1 | Editing, posters, writing in images | Yes, the best one here |
+| Z-Image Turbo | Quick, natural photos | No |
+| FLUX.2 Klein 4B | Weaker graphics cards | Simple edits |
+| FLUX.2 Klein 9B | Quick images, better than the 4B | Simple edits |
+| MOSS-Image | Photos that look like snapshots | No |
+
+**Each model needs three files:** the image model, a text encoder and a VAE. The Downloads page brings all three. If you collect files by yourself, these belong together:
+
+| Model | Text encoder | VAE |
+|---|---|---|
+| Krea 2 | Qwen3-VL 4B | Qwen Image VAE |
+| Qwen Image 2.1 | Qwen3-VL 8B | Qwen Image 2.1 VAE |
+| Z-Image | Qwen3 4B | FLUX.1 VAE, often called `ae` |
+| FLUX.2 Klein 4B | Qwen3 4B | FLUX.2 VAE |
+| FLUX.2 Klein 9B | Qwen3 8B | FLUX.2 VAE |
+| MOSS-Image | Qwen3.5 9B | FLUX.2 VAE |
+
+"Qwen3" and "Qwen3-VL" are different models, and one can't stand in for the other. FLUX.2 Klein 9B is not on the Downloads page, because its makers want you to sign in and accept their licence first.
+
+Each model has its own licence. Some are not for commercial use, so look before you sell anything you make.
+
+## Shape and size
+
+<img src="pictures/manual/sizes.jpg" width="420" alt="The menu with nine shapes, five sizes and two fields for a custom size">
+
+Click the large yellow size. Pick a shape first, then a size below it. Small sizes are the quickest, so they are good for trying out a prompt. **Custom** takes any width and height from 512 to 2720, up to about 4 megapixels, and rounds them to what the models can make.
+
+Z-Image goes up to 2048 on its longer side. For anything larger, use [Upscale](#upscaling).
+
+## Better prompts
+
+Switch on **Enhance prompt** and a language model on your own PC turns your few words into a full description, before the image is made.
+
+- **Write now** writes only the prompt, so you can read and change it first.
+- The arrow beside it brings your own words back.
+- **Short, Normal, Long** choose how much it writes.
+- If your prompt is long and detailed already, try it without Enhance prompt as well. It may be better as it is.
+
+**From a picture.** Load an image under **Reference**, or drop one on the window, and Enhance prompt describes it for you. If your model can edit, switch **Edit this image** off for this. The slide beside the picture decides which counts more: the image, or your own words. With **Only the pose** or **Only the background**, in the same menu as Short and Long, it takes just that from the picture.
+
+**Your own instructions.** Settings, **Enhance prompt** shows what the language model is told. Click **Copy and change** to write your own version.
+
+**Prompt boost** is there with Krea 2. It makes the image follow your prompt more closely, down to small details. 1 is the usual strength, and higher values can look overdone.
+
+## Styles
+
+![The Styles panel, with a fox in many different styles](pictures/manual/styles.jpg)
+
+Pull out **Styles** on the right edge, or press Ctrl+L. There are over 1,100, each with an example. Click one to use it, and click it again to take it off. The star keeps a style in **Your favourites**, and the search box finds one by its name.
+
+The style is added around your prompt, so write only what should be in the image. With Krea 2 and Qwen Image 2.1, a slider sets how much the style counts. Very high values can change what the image shows.
+
+### More styles: Krea's moodboards
+
+There are more than 3,500 further looks, made by Krea and its users. They aren't part of Artmancer, so you get them yourself, once:
+
+1. Open the page of [ComfyUI Krea Moodboards Local](https://github.com/ANe5s/ComfyUI-Krea-Moodboards-Local) by ANe5s. Click **Code**, then **Download ZIP**, and unpack it. You don't need ComfyUI for this. If you already have it as a ComfyUI node, skip this step.
+2. In Artmancer, open Settings, **Styles**, and choose that folder.
+
+They then show up in the Styles panel, in the list at its top.
+
+## Characters
+
+![The Character panel, with lists for the person, face, hair, clothes and more](pictures/manual/character.jpg)
+
+Pull out **Character** on the right edge, or press Ctrl+K. It describes a person for you.
+
+- **New character** throws the dice.
+- Open a group, such as Hair, to choose something yourself. The lock keeps a line as it is, and the arrows make it random again. Anything can be left out.
+- **A new one for every image** gives you someone else each time. Off, you keep the same description.
+- Your own prompt goes in too. Use it for what the lists don't have, such as what the person is doing.
+
+The text at the bottom shows what the model will read. The same description gives you a similar person, not exactly the same face each time.
+
+## LoRAs
+
+A LoRA is a small file that teaches a model a style, a person or a trick. Put them in one of your model folders, and a **LoRA** line appears. It only offers the ones made for the model you have chosen.
+
+Click **Add** and pick one, or several. The slider sets how strongly it changes the image. 1 is usual. Go lower if it takes over.
+
+Some LoRAs are there for speed, with names like "turbo" or "8 steps". When the name says how many steps it needs, Artmancer sets them for you. Use only one of these, and none with a model that is a turbo already.
+
+## Editing an image
+
+This works with **Qwen Image 2.1** and **FLUX.2 Klein**. **Krea 2** can edit too, with a LoRA made for that, such as [Identity Edit by conradlocke](https://huggingface.co/conradlocke/krea2-identity-edit). Choose the LoRA first, and "Edit this image" appears as soon as you load an image. Krea 2 takes up to two images: first the place, then who or what goes there. Check the licence on the LoRA's page, because version 2 is not for commercial use.
+
+1. Click **Load image** beside Reference, or drop an image on the window. For one you made here, right-click it and choose **Use as reference**.
+2. Leave **Edit this image** on. If you see **Edit it with Qwen Image 2.1** instead, click that: your present model can't change images, and this one can.
+3. Write what should change: `Change the night into a sunny morning. Keep everything else.`
+4. Press Generate.
+
+The original is never changed. The result is a new image. Saying what should stay helps.
+
+**Moving someone to another place?** Describe the pose too: `The same person sitting upright on a chair in a cafe, both hands around a cup`. What you don't mention stays as it was, so a hand that leaned on a fence may end up in the middle of a table.
+
+Three rules help most of the time:
+
+- **Looks funky? Roll again.** Editing is harder than making a new image, and the first try isn't always right. Press Generate once more: the next one is often fine.
+- **Not enough room? Make the room.** If someone barely fits into an upright image, pick a wide shape after loading it. The model then adds the rest of the scene by itself.
+- **Not enough details? Upscale and roll again.** In a small image, small things have only a few pixels. Edit the upscaled one, and there is room for stitches, letters and fingers.
+
+While you edit, your words go to the model exactly as you write them, without Enhance prompt.
+
+## Combining several images
+
+Put a person into another place, or dress someone in the clothes from another image.
+
+| Model | Images in one edit |
+|---|---|
+| Qwen Image 2.1 | Up to 10. The best one for this |
+| FLUX.2 Klein | Up to 10 |
+| Krea 2 with an editing LoRA | Two: first the place, then who or what goes there |
+| MOSS-Image and Z-Image | None |
+
+1. Load the first image. The new one starts out with its shape, so begin with the place or the main image. You can pick another shape afterwards: click the large yellow size.
+2. Click the **plus** beside it for each of the others. They get the numbers 2, 3 and so on.
+3. Call them by their names in your prompt. Click an image to put its name there:
+
+   `Put the woman from <image_2> into <image_1>, standing in the middle of the room, warm evening light`
+
+4. Press Generate.
+
+- **Works with things, too.** Give someone a toy, a hat or a guitar from another image, and say what the hands do: `hugging the plushie from <image_2> with both arms`.
+- **Say what comes from which image.** `The dress from <image_2>` works better than "use both images".
+- **Every image should have a job.** Leave out those you don't mention.
+- **Fewer is easier.** With two or three images the details survive best.
+- **More than two with Krea 2?** Go in steps: combine two, right-click the result, choose **Use as reference**, and add the next one with the plus.
+- **Give people a real spot.** "Sitting" needs a seat that is in the image: `sitting on the chair at the left table`. Otherwise they sit on air. If someone comes out too large for the room, add `seen from head to toe`.
+
+## Changing only a part
+
+![The window to paint in, with yellow stripes over the part that will change](pictures/manual/paint.jpg)
+
+When everything else has to stay exactly the same, paint over the part that should change. Load an image as above and click **Paint what changes**, or right-click an image and choose **Change a part…**
+
+1. Paint over the part. Go a little beyond its edge.
+2. Click **Done**.
+3. Write what the painted part should become, such as `a red scarf`, and press Generate.
+
+- **Brush, Eraser, Lasso:** the lasso fills whatever you draw a line around. The right mouse button erases.
+- **Invert** swaps the two: what you painted stays, and the rest changes.
+- **Close-up** gives small things like hands, faces and text more detail. Switch it off when the change depends on something far away in the image.
+- **Soft edge** sets how far the new part fades into the old one.
+
+With **Upscale** off, the result has the same size as your image, and outside the paint and its soft edge nothing changes. With it on, the image gets larger, and new details in the paint get finer, too.
+
+### In two steps
+
+One sentence rarely gets everything right. Do the large change first and the details after it:
+
+1. Combine the images: `The woman from <image_1> is hugging the plushie from <image_2>`. Roll again until you like it.
+2. Right-click the result, choose **Change a part…**, paint over the plushie's belly and write `The plushie has a red heart on its belly`.
+
+The second step can't spoil the first one, and you can add as many steps as you like. **Upscale** in the first step is worth it: a larger image has more pixels for small things, such as the stitches around the heart. After that it is up to you: every step with Upscale on makes the image larger again.
+
+## Upscaling
+
+Switch on **Upscale** to make every new image larger and sharper. It needs SeedVR2 7B, which is on the Downloads page.
+
+- 2× is the usual choice. Up to 8× is possible, but very large images take long and may be too much for your card. If it fails, you keep the normal image.
+- **Photo** suits most images, **Illustration** drawings and clear lines. The choice appears when you have both SeedVR2 7B and SeedVR2 7B sharp.
+- For an image you already have, right-click it and choose **Upscale**.
+
+To save time, look for a good image with Upscale off, then upscale only that one. **Preview**, then **Compare**, shows before and after of an image you have just upscaled.
+
+## Gallery and saved images
+
+![The gallery with six images](pictures/manual/gallery.jpg)
+
+Every image is saved by itself in the `output` folder, so you can't forget to save one. The gallery shows all of them, newest first.
+
+- **Click** an image to see it large. Double-click the large one for a preview with zoom.
+- **Info** shows how it was made: model, LoRAs, seed, size and prompt.
+- **Try again** in the right-click menu makes a new image from the same prompt.
+- **Use prompt** puts its prompt back in the box.
+- **Save as** makes a copy wherever you want.
+- **Delete** moves it to the Recycle Bin, so you can get it back.
+
+> [!NOTE]
+> The prompt and the settings are written into each PNG file, also into copies made with Save as. If you share the file itself, others can read them. **Copy** in the right-click menu takes only the picture.
+
+## Advanced
+
+Nobody needs these to make an image. The app sets steps and guidance to what suits your model.
+
+**Steps.** More steps take longer and aren't always better.
+
+| Model | Steps |
+|---|---|
+| Krea 2 Turbo, Qwen Image 2.1 Turbo, Z-Image Turbo | 8 |
+| FLUX.2 Klein | 4 |
+| MOSS-Image | 50, or 4 to 8 with a turbo LoRA |
+| Qwen Image 2.1, not turbo | 25 to 40 |
+| Z-Image, not turbo | 30 to 50 |
+| FLUX.2 Klein base | 50 |
+
+**Guidance.** How hard the model is steered towards your prompt. Turbo models and FLUX.2 Klein want 1, which means off. Anything higher takes twice as long. Krea 2 doesn't have it.
+
+**Seed.** The number an image grows from. **Random** gives a new image every time. **Fixed** makes the same image again when the prompt, size and everything else stay the same, which is good for trying out one change at a time. The small sign beside the number is the seed as a picture, so you can recognise it.
+
+**Variety,** with Krea 2 and Z-Image. How much images from the same prompt differ. 1 is balanced, and 0 turns it off.
+
+## Keyboard
+
+| Keys | |
+|---|---|
+| Ctrl+Enter | Generate |
+| Ctrl+G | Gallery |
+| Ctrl+L | Styles |
+| Ctrl+K | Character |
+| Ctrl+B | Hide or show the choices |
+| Ctrl+J | Hide or show the prompt |
+| F11 | Full screen |
+| Esc | Close the gallery, a preview or a window |
+
+While you paint: **B** brush, **E** eraser, **L** lasso, **[** and **]** or Shift and scrolling for the size, scrolling to zoom, **Space** to move, **Ctrl+Z** and **Ctrl+Y** to undo and redo, **Esc** when you're done.
+
+## Where everything is, and updating
+
+Everything is in the folder you unzipped:
+
+| | |
+|---|---|
+| `output` | Your images |
+| `models` | What the app downloaded |
+| `user\settings` | Your settings |
+| `user\prompts` | Your own instructions for Enhance prompt |
+| `user\logs` | The log, for reporting problems |
+
+If Artmancer isn't allowed to write in its folder, for example under Program Files, it uses `%APPDATA%\Artmancer` instead.
+
+**Updating.** Artmancer never updates itself. Close it, unzip the new version, and copy its files over the old ones. Your images, models and settings stay. If you'd rather be careful, keep the old folder until you've tried the new version.
+
+**Removing it.** Delete the folder. Take your images and models out first.
+
+## If something goes wrong
+
+**"Your graphics card ran out of memory."** Close other programs that use the graphics card, such as games, ComfyUI or a browser with videos. Then try a smaller size, or fewer times under Upscale.
+
+**It's very slow.** The first image after changing the model always is. After that, look at the steps under Advanced. MOSS-Image without a turbo LoRA takes 50, for example. Models on a hard disk also take much longer to load than on an SSD.
+
+**A model doesn't show up.** Settings, Folders says what was found and what is missing. It has to be a `.safetensors` file of one of the models above. Other models, such as SDXL or FLUX.1, don't work in Artmancer.
+
+**It says a library was not found.** Unzip all files into one folder, and don't move `Artmancer.exe` out of it. If it names `nvcuda.dll`, install NVIDIA's current driver.
+
+**The images look rough or overcooked.** You may have two things for few steps at once, such as a turbo model and a turbo LoRA. Take one off. Lowering LoRAs, the style or Prompt boost can help too.
+
+**The bottom of an image repeats itself.** It's too large for that model. Make it smaller and use Upscale.
+
+**Hands, faces or letters are wrong.** Try another seed first. Then paint over the part and let the model make it again, with Close-up on.
+
+**Anything else:** [tell me about it](https://github.com/0velia/artmancer/issues/new/choose). Please say which graphics card you have and add the log, `user\logs\log.txt`. If you've started the app again since, take `log-before.txt`. The log holds the names of your folders and files, so read it before you post it.

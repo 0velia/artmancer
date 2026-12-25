@@ -1,12 +1,14 @@
 The easy way: open Settings at the top right of the app, then Downloads. The app fetches the models into this folder.
 
-By hand: Artmancer needs three files for Krea 2. Put them in this folder. Subfolders are fine, and the names do not matter.
+By hand: every model needs three files, an image model, a text encoder and a VAE. Put them in this folder. Subfolders are fine. For Krea 2 they are:
 
   1. The image model:   Krea 2 Turbo
   2. The text encoder:  Qwen3-VL 4B
   3. The VAE:           Qwen Image VAE
 
 They must be .safetensors files, such as the ones made for ComfyUI: full size, fp8 or int8.
+
+Which files the other models need is on the help page: https://github.com/0velia/artmancer/blob/main/docs/manual.md#which-model-for-what
 
 If you already have them in other folders, leave them there. In the app, open Settings at the top right and choose those folders.
 
