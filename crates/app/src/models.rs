@@ -52,10 +52,12 @@ pub enum Family {
     /// FLUX.2 Klein in its two sizes, which share only the VAE.
     Klein4,
     Klein9,
+    /// Qwen Image Edit 2511 (1.0), Vulkan backend.
+    QwenEdit2511,
 }
 
 impl Family {
-    pub const ALL: [Self; 6] = [Family::Krea2, Family::ZImage, Family::Qwen21, Family::Moss, Family::Klein4, Family::Klein9];
+    pub const ALL: [Self; 7] = [Family::Krea2, Family::ZImage, Family::Qwen21, Family::Moss, Family::Klein4, Family::Klein9, Family::QwenEdit2511];
 
     /// For those who do not know which one to take.
     pub fn good_at(self) -> &'static str {
@@ -66,6 +68,7 @@ impl Family {
             Family::ZImage => "Small and quick, good at photos",
             Family::Klein4 => "For weaker graphics cards. Fine for simple edits, not for text",
             Family::Klein9 => "Better than the 4B, and quick. Fine for simple edits, not for text",
+            Family::QwenEdit2511 => "Image editing and text-to-image (Qwen Image Edit 2511)",
         }
     }
 
@@ -77,6 +80,7 @@ impl Family {
             Family::ZImage => [Part::ZImage, Part::ZImageText, Part::ZImageDecoder],
             Family::Klein4 => [Part::Klein4, Part::ZImageText, Part::MossDecoder],
             Family::Klein9 => [Part::Klein9, Part::Klein9Text, Part::MossDecoder],
+            Family::QwenEdit2511 => [Part::QwenEdit2511, Part::QwenEdit2511Text, Part::Decoder],
         }
     }
 
@@ -88,6 +92,7 @@ impl Family {
             Family::ZImage => Part::ZImageLora,
             Family::Klein4 => Part::Klein4Lora,
             Family::Klein9 => Part::Klein9Lora,
+            Family::QwenEdit2511 => Part::QwenEdit2511Lora,
         }
     }
 
@@ -97,7 +102,7 @@ impl Family {
 
     /// Whether it can change pictures by itself. Krea 2 needs a LoRA, see `edits_with`.
     pub fn edits(self) -> bool {
-        self == Family::Qwen21 || self.is_klein()
+        matches!(self, Family::Qwen21 | Family::QwenEdit2511) || self.is_klein()
     }
 
     /// How many pictures it can use at once.
@@ -120,6 +125,7 @@ impl Family {
                     None => (KLEIN_TURBO_STEPS, 1.0),
                 }
             }
+            Family::QwenEdit2511 => (files.filter_map(quick).min().unwrap_or(4), 1.0),
             Family::ZImage => {
                 let files: Vec<&Path> = files.collect();
                 let few = files.iter().filter_map(|f| quick(f)).min();
@@ -183,7 +189,7 @@ pub fn quick(file: &Path) -> Option<usize> {
 }
 
 /// Each kind, what to call it, and which file is meant.
-pub const KINDS: [(Part, &str, &str); 24] = [
+pub const KINDS: [(Part, &str, &str); 27] = [
     (Part::ImageModel, "Krea 2 model", "Krea 2 Turbo"),
     (Part::TextEncoder, "Krea 2 text encoder", "Qwen3-VL 4B"),
     (Part::Decoder, "Krea 2 VAE", "Qwen Image VAE"),
@@ -208,6 +214,9 @@ pub const KINDS: [(Part, &str, &str); 24] = [
     (Part::Klein9, "FLUX.2 Klein 9B model", "FLUX.2 Klein 9B"),
     (Part::Klein9Text, "FLUX.2 Klein 9B text encoder", "Plain Qwen3 8B"),
     (Part::Klein9Lora, "FLUX.2 Klein 9B LoRA", "LoRAs for FLUX.2 Klein 9B"),
+    (Part::QwenEdit2511, "Qwen Image Edit 2511 model", "Qwen Image Edit 2511"),
+    (Part::QwenEdit2511Text, "Qwen Image Edit 2511 text encoder", "Qwen2.5-VL 7B"),
+    (Part::QwenEdit2511Lora, "Qwen Image Edit 2511 LoRA", "LoRAs for Qwen Image Edit 2511"),
 ];
 
 /// Whether this SeedVR2 is the sharp one, which is made for drawings with clear lines.
@@ -225,7 +234,7 @@ pub struct Known {
     files: HashMap<PathBuf, (u64, u64, Option<Part>)>,
 }
 
-const KNOWN_KINDS: u32 = 8;
+const KNOWN_KINDS: u32 = 9;
 
 impl Default for Known {
     fn default() -> Self {

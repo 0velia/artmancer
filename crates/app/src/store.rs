@@ -248,6 +248,8 @@ pub struct Settings {
     pub klein4_loras: Vec<(PathBuf, f64)>,
     pub klein9_loras: Vec<(PathBuf, f64)>,
     pub klein_upscale: bool,
+    pub qwen_edit2511_loras: Vec<(PathBuf, f64)>,
+    pub qwen_edit2511_upscale: bool,
     /// Width and height of the window when it was closed.
     pub window: Option<[f32; 2]>,
     /// Width and height of the last picture.
@@ -308,7 +310,13 @@ pub fn save_picture(rgb: &[u8], w: u32, h: u32, prompt: &str, settings: &str) ->
     let words: String = prompt.chars().map(|c| if c.is_alphanumeric() { c } else { ' ' }).collect();
     let words: Vec<&str> = words.split_whitespace().take(5).collect();
     let words: String = words.join("-").chars().take(48).collect();
-    let path = folder.join(format!("{seconds}-{words}.png"));
+    let stem = format!("{seconds}-{words}");
+    let mut path = folder.join(format!("{stem}.png"));
+    let mut suffix = 1u32;
+    while path.exists() {
+        path = folder.join(format!("{stem}-{suffix}.png"));
+        suffix += 1;
+    }
     write_png(&path, rgb, w, h, prompt, settings).map_err(|e| e.to_string())?;
     Ok(path)
 }

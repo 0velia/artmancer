@@ -32,21 +32,25 @@ This is a portable **Windows-x64** build of Artmancer using the **Vulkan backend
 
 No model weights are bundled in this release. See [docs/MODEL_COMPATIBILITY_MATRIX.md](docs/MODEL_COMPATIBILITY_MATRIX.md) for the full compatibility matrix, measured runtimes, and VRAM profiles.
 
-Supported Vulkan model families (`u03-sync-0.26.0`):
+Supported Vulkan model families (`u03-sync-0.26.0`, C11):
 
-1. **Z-Image Turbo INT8** (`Apache-2.0`, reference):
-   - Diffusion: `z_image_turbo_int8_convrot.safetensors` (`6,201,001,296 B`, SHA-256 `be517ebd47c912a5626a588e1aeea43e6be4a43c0cdcd2b48a2a780d9f358635`)
-   - Text Encoder / LLM: `Qwen3-4B-Instruct-2507-Q4_K_M.gguf` (`2,497,281,120 B`, SHA-256 `3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597`; `qwen_3_4b_fp8_mixed.safetensors` is **not** supported due to `[160, 4096, 1, 1]` `weight_scale` tensors)
+1. **Z-Image Turbo INT8 & BF16** (`Apache-2.0`, reference):
+   - Diffusion: `z_image_turbo_int8_convrot.safetensors` (`6,201,001,296 B`, SHA-256 `be517ebd47c912a5626a588e1aeea43e6be4a43c0cdcd2b48a2a780d9f358635`) or `z_image_turbo_bf16.safetensors` (`Precise` mode only)
+   - Text Encoder / LLM: `Qwen3-4B-Instruct-2507-Q4_K_M.gguf` (`2,497,281,120 B`) or `qwen_3_4b.safetensors` (`qwen_3_4b_fp8_mixed.safetensors` is **not** supported due to `[160, 4096, 1, 1]` `weight_scale` tensors)
    - VAE: `ae.safetensors` (`335,304,388 B`, SHA-256 `afc8e28272cd15db3919bacdb6918ce9c1ed22e96cb12c4d5ed0fba823529e38`)
-2. **FLUX.2 Klein 9B INT8 ConvRot**:
-   - Diffusion: `flux-2-klein-9b-kv-int8-convrot.safetensors`
+2. **FLUX.2 Klein 9B INT8 ConvRot** (T2I, Editing, LoRA, Batch `1..4`):
+   - Diffusion: `flux-2-klein-9b-kv-int8-convrot.safetensors` (`Sandman_Overlock` is explicitly excluded)
    - Text Encoder / LLM: `qwen3-8b-heretic-v1.4_klein9b_int8_convrot.safetensors`
    - VAE: `flux2-vae.safetensors`
-3. **Krea 2 Turbo FP8**:
+3. **Krea 2 Turbo FP8** (T2I, LoRA, Edit LoRA-assisted Editing):
    - Diffusion: `krea2_turbo_fp8_scaled.safetensors`
    - Text Encoder / LLM: `qwen3vl_4b_fp8_scaled.safetensors`
    - VAE: `qwen_image_vae.safetensors`
-4. **MiniMax H3 Image Q4_K_M:** **SKIPPED** (loader incompatibility). Other families (`MOSS-Image`, `Qwen Image 2.1`, `FLUX.2 Klein 4B`) are gated off on Vulkan.
+4. **Qwen Image Edit 2511** (T2I, Editing; `Precise` mode only):
+   - Diffusion: `qwen_image_edit_2511_lightning_4step_int8_convrot.safetensors`
+   - Text Encoder / LLM: `qwen_2.5_vl_7b_huihui_abliterated_int8_convrot.safetensors`
+   - VAE: `qwen_image_vae.safetensors`
+5. **Excluded / Gated Off:** `MiniMax H3 Image Q4_K_M` (`BLOCKED`), `Sandman_Overlock` (excluded), and untested families (`MOSS-Image`, `Qwen Image 2.1`, `FLUX.2 Klein 4B`, `SeedVR2`).
 
 ---
 
@@ -58,13 +62,16 @@ Supported Vulkan model families (`u03-sync-0.26.0`):
   - **`Balanced` (`fp16`):** K01 + K03 FP16 attention scores. Lower VRAM and often faster, with small numerical differences from `Precise`. Automatically rejected on incompatible models (such as Krea 2 FP8 due to FP16 score overflow).
   - **`Fast` (`flash`):** K01 + K04 Wave32 scalar Flash Attention. Substantially lower VRAM on large images (`1024×1024`), with moderate numerical differences from `Precise`. Speed and VRAM impact depend on the model and resolution (not always the fastest mode, especially at `512×512`).
 - **Supported Features:**
-  - Text-to-image generation with **Z-Image Turbo INT8**, **FLUX.2 Klein 9B INT8 ConvRot**, and **Krea 2 Turbo FP8**
+  - Text-to-image generation with **Z-Image Turbo (INT8 / BF16)**, **FLUX.2 Klein 9B INT8 ConvRot**, **Krea 2 Turbo FP8**, and **Qwen Image Edit 2511**
+  - Native image editing (`ref_images`, without painted masks) for **Qwen Image Edit 2511**, **FLUX.2 Klein 9B**, and **Krea 2** (with Edit LoRA) in `Precise` mode
+  - Native LoRA application (`sd_opt_set_loras`) for **FLUX.2 Klein 9B** and **Krea 2** in `Precise` mode
+  - Multi-image batch generation (`1..4` via `batch_count`) for **FLUX.2 Klein 9B** in `Precise` mode
   - Controlled context unload/reload on model or attention mode switches
   - Live step progress and responsive UI during generation
   - In-flight cancellation (`STOP` / `sd_cancel_generation`)
   - Explicit VRAM model unloading (`Unload model`)
   - Resolution guard via `sizes::MAX_PIXELS` (`2368 × 1776`)
-  - *Gated off on Vulkan (no silent fallbacks):* Image editing, LoRAs, Upscaling, Enhance prompt, Variety, and Krea 2 Prompt Boost.
+  - *Gated off on Vulkan (no silent fallbacks):* Painted/masked editing, Upscaling (`SeedVR2`), Enhance prompt, Variety, and Krea 2 Prompt Boost.
 
 ---
 

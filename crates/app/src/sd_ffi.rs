@@ -3,7 +3,7 @@
 #![allow(non_camel_case_types, dead_code)]
 
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::ptr::{self, NonNull};
 
 use krea2::pipeline::{Files, Picture, Progress};
@@ -91,6 +91,13 @@ pub struct sd_preview_options_t {
 }
 
 #[repr(C)]
+pub struct sd_lora_t {
+    pub is_high_noise: bool,
+    pub multiplier: f32,
+    pub path: *const c_char,
+}
+
+#[repr(C)]
 pub struct sd_progress_options_t {
     pub console_progress: bool,
     pub preview: sd_preview_options_t,
@@ -106,6 +113,13 @@ unsafe extern "C" {
     fn sd_opt_set_int(params: *mut sd_opt_t, key: *const c_char, value: i64) -> sd_status_t;
     fn sd_opt_set_float(params: *mut sd_opt_t, key: *const c_char, value: f64) -> sd_status_t;
     fn sd_opt_set_string(params: *mut sd_opt_t, key: *const c_char, value: *const c_char) -> sd_status_t;
+    fn sd_opt_set_loras(params: *mut sd_opt_t, key: *const c_char, values: *const sd_lora_t, count: usize) -> sd_status_t;
+    fn sd_opt_set_tensors(
+        params: *mut sd_opt_t,
+        key: *const c_char,
+        tensors: *const *const sd_tensor_t,
+        count: usize,
+    ) -> sd_status_t;
 
     fn sd_ctx_create(params: *const sd_opt_t, ctx_out: *mut *mut sd_ctx_t) -> sd_status_t;
     fn sd_ctx_free(ctx: *mut sd_ctx_t);
@@ -133,6 +147,14 @@ unsafe extern "C" {
     fn sd_result_get_image(result: *const sd_result_t, index: usize) -> *const sd_tensor_t;
     fn sd_result_free(result: *mut sd_result_t);
 
+    fn sd_tensor_create(
+        t: sd_tensor_type_t,
+        rank: usize,
+        shape: *const i64,
+        data: *const c_void,
+        data_size: usize,
+    ) -> *mut sd_tensor_t;
+    fn sd_tensor_free(tensor: *mut sd_tensor_t);
     fn sd_tensor_type(tensor: *const sd_tensor_t) -> sd_tensor_type_t;
     fn sd_tensor_rank(tensor: *const sd_tensor_t) -> usize;
     fn sd_tensor_dim(tensor: *const sd_tensor_t, axis: usize) -> i64;
@@ -220,6 +242,51 @@ impl SdOpt {
         let k = to_cstring(key, "option key")?;
         let st = unsafe { sd_opt_set_float(self.0.as_ptr(), k.as_ptr(), value) };
         check_status(st, &format!("sd_opt_set_float({key})"))
+    }
+
+    fn set_loras(&mut self, key: &str, loras: &[(PathBuf, f64)]) -> Result<(), String> {
+        let k = to_cstring(key, "option key")?;
+        let mut c_paths = Vec::with_capacity(loras.len());
+        for (path, _) in loras {
+            c_paths.push(path_to_cstring(path, "lora path")?);
+        }
+        let c_loras: Vec<sd_lora_t> = c_paths
+            .iter()
+            .zip(loras.iter())
+            .map(|(c_path, (_, strength))| sd_lora_t {
+                is_high_noise: false,
+                multiplier: *strength as f32,
+                path: c_path.as_ptr(),
+            })
+            .collect();
+        let st = unsafe { sd_opt_set_loras(self.0.as_ptr(), k.as_ptr(), c_loras.as_ptr(), c_loras.len()) };
+        check_status(st, &format!("sd_opt_set_loras({key})"))
+    }
+
+    fn set_ref_images(&mut self, key: &str, images: &[(usize, usize, &[u8])]) -> Result<(), String> {
+        let k = to_cstring(key, "option key")?;
+        let mut owned = Vec::with_capacity(images.len());
+        for &(w, h, rgb) in images {
+            let expected = w.checked_mul(h).and_then(|n| n.checked_mul(3)).ok_or_else(|| "ref image dims overflow".to_string())?;
+            if rgb.len() != expected {
+                return Err(format!("ref image buffer mismatch: got {} bytes, expected {expected} for {w}x{h}", rgb.len()));
+            }
+            let shape = [3i64, w as i64, h as i64];
+            let ptr = unsafe { sd_tensor_create(SD_TENSOR_U8, 3, shape.as_ptr(), rgb.as_ptr().cast::<c_void>(), rgb.len()) };
+            let tensor = NonNull::new(ptr).ok_or_else(|| "sd_tensor_create returned NULL".to_string())?;
+            owned.push(SdTensor(tensor));
+        }
+        let ptrs: Vec<*const sd_tensor_t> = owned.iter().map(|t| t.0.as_ptr() as *const sd_tensor_t).collect();
+        let st = unsafe { sd_opt_set_tensors(self.0.as_ptr(), k.as_ptr(), ptrs.as_ptr(), ptrs.len()) };
+        check_status(st, &format!("sd_opt_set_tensors({key})"))
+    }
+}
+
+struct SdTensor(NonNull<sd_tensor_t>);
+
+impl Drop for SdTensor {
+    fn drop(&mut self) {
+        unsafe { sd_tensor_free(self.0.as_ptr()) };
     }
 }
 
@@ -425,21 +492,34 @@ impl SdVulkanModel {
     pub fn generate(
         &mut self,
         prompt: &str,
+        loras: &[(PathBuf, f64)],
+        ref_images: &[(usize, usize, &[u8])],
+        batch_count: usize,
         width: usize,
         height: usize,
         steps: usize,
         guidance: f64,
         seed: u64,
         mut report: impl FnMut(Progress) -> bool,
-    ) -> Result<Option<Picture>, String> {
+    ) -> Result<Option<Vec<Picture>>, String> {
+        let batch_count = batch_count.max(1);
         let mut opt = SdOpt::new_img_gen()?;
         opt.set_string("prompt", prompt)?;
         opt.set_int("width", width as i64)?;
         opt.set_int("height", height as i64)?;
         opt.set_int("seed", seed as i64)?;
+        if batch_count > 1 {
+            opt.set_int("batch_count", batch_count as i64)?;
+        }
         opt.set_int("sample.steps", steps as i64)?;
         opt.set_float("sample.guidance.txt_cfg", guidance)?;
         opt.set_string("sample.method", "euler")?;
+        if !loras.is_empty() {
+            opt.set_loras("loras", loras)?;
+        }
+        if !ref_images.is_empty() {
+            opt.set_ref_images("ref_images", ref_images)?;
+        }
 
         unsafe { sd_cancel_generation(self.ctx.as_ptr(), SD_CANCEL_RESET) };
 
@@ -486,38 +566,42 @@ impl SdVulkanModel {
         if count == 0 {
             return Err("sd_generate_image returned 0 images".to_string());
         }
-        let tensor = unsafe { sd_result_get_image(result.0.as_ptr(), 0) };
-        if tensor.is_null() {
-            return Err("sd_result_get_image(0) returned NULL".to_string());
+        let mut pictures = Vec::with_capacity(count);
+        for index in 0..count {
+            let tensor = unsafe { sd_result_get_image(result.0.as_ptr(), index) };
+            if tensor.is_null() {
+                return Err(format!("sd_result_get_image({index}) returned NULL"));
+            }
+            let t_type = unsafe { sd_tensor_type(tensor) };
+            let rank = unsafe { sd_tensor_rank(tensor) };
+            if t_type != SD_TENSOR_U8 || rank != 3 {
+                return Err(format!("unexpected output tensor format at {index}: type={t_type}, rank={rank}"));
+            }
+            let c = unsafe { sd_tensor_dim(tensor, 0) };
+            let out_w = unsafe { sd_tensor_dim(tensor, 1) };
+            let out_h = unsafe { sd_tensor_dim(tensor, 2) };
+            if c != 3 || out_w <= 0 || out_h <= 0 {
+                return Err(format!("unexpected output tensor dims at {index}: [{c}, {out_w}, {out_h}]"));
+            }
+            let expected_bytes = (c as usize) * (out_w as usize) * (out_h as usize);
+            let byte_size = unsafe { sd_tensor_byte_size(tensor) };
+            let data_ptr = unsafe { sd_tensor_data(tensor) };
+            if data_ptr.is_null() || byte_size != expected_bytes {
+                return Err(format!(
+                    "invalid output tensor buffer at {index}: ptr_null={}, bytes={byte_size}, expected={expected_bytes}",
+                    data_ptr.is_null()
+                ));
+            }
+            let rgb = unsafe { std::slice::from_raw_parts(data_ptr.cast::<u8>(), byte_size) }.to_vec();
+            pictures.push(Picture {
+                width: out_w as usize,
+                height: out_h as usize,
+                rgb,
+                prompt_was_cut: false,
+            });
         }
-        let t_type = unsafe { sd_tensor_type(tensor) };
-        let rank = unsafe { sd_tensor_rank(tensor) };
-        if t_type != SD_TENSOR_U8 || rank != 3 {
-            return Err(format!("unexpected output tensor format: type={t_type}, rank={rank}"));
-        }
-        let c = unsafe { sd_tensor_dim(tensor, 0) };
-        let out_w = unsafe { sd_tensor_dim(tensor, 1) };
-        let out_h = unsafe { sd_tensor_dim(tensor, 2) };
-        if c != 3 || out_w <= 0 || out_h <= 0 {
-            return Err(format!("unexpected output tensor dims: [{c}, {out_w}, {out_h}]"));
-        }
-        let expected_bytes = (c as usize) * (out_w as usize) * (out_h as usize);
-        let byte_size = unsafe { sd_tensor_byte_size(tensor) };
-        let data_ptr = unsafe { sd_tensor_data(tensor) };
-        if data_ptr.is_null() || byte_size != expected_bytes {
-            return Err(format!(
-                "invalid output tensor buffer: ptr_null={}, bytes={byte_size}, expected={expected_bytes}",
-                data_ptr.is_null()
-            ));
-        }
-        let rgb = unsafe { std::slice::from_raw_parts(data_ptr.cast::<u8>(), byte_size) }.to_vec();
 
-        Ok(Some(Picture {
-            width: out_w as usize,
-            height: out_h as usize,
-            rgb,
-            prompt_was_cut: false,
-        }))
+        Ok(Some(pictures))
     }
 }
 

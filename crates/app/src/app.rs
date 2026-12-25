@@ -25,7 +25,10 @@ use crate::mask::Painted;
 use crate::viewer::Viewer;
 use crate::info::Info;
 use crate::theme;
-use crate::worker::{self, backend_capabilities, BackendCapabilities, BackendKind, BackendStatus, Job, News, Order, Upscale, Worker};
+use crate::worker::{
+    self, backend_capabilities, family_supports_batch, family_supports_edit, family_supports_lora,
+    BackendCapabilities, BackendKind, BackendStatus, Job, News, Order, Upscale, Worker,
+};
 
 /// What Krea 2 Turbo was made for.
 /// The strength that Pixaroma's node starts with.
@@ -140,6 +143,7 @@ pub struct App {
     show_sizes: bool,
     show_upscale: bool,
     steps: usize,
+    batch_count: usize,
     guidance: f64,
     /// Both, as they are best for the chosen files. When this changes, they follow.
     usual: (usize, f64),
@@ -217,6 +221,7 @@ impl App {
             show_sizes: false,
             show_upscale: false,
             steps: 0,
+            batch_count: 1,
             guidance: 0.0,
             usual: (0, 0.0),
             seed: new_seed(),
@@ -398,12 +403,21 @@ impl App {
     }
 
     fn is_supported_part_file(&self, part: Part, path: &Path) -> bool {
+        let backend = self.active_backend_kind();
+        if backend == BackendKind::Vulkan && part == Part::Klein9 {
+            // Sandman Overlock is explicitly excluded in C11.
+            let lower = models::name(path).to_lowercase();
+            if lower.contains("sandman") || lower.contains("overlock") {
+                return false;
+            }
+        }
         if part != Part::ZImageText {
             return true;
         }
         let is_gguf = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("gguf"));
-        match self.active_backend_kind() {
-            BackendKind::Vulkan => is_gguf,
+        let is_fp8_mixed = models::name(path).to_lowercase().contains("fp8_mixed");
+        match backend {
+            BackendKind::Vulkan => is_gguf || !is_fp8_mixed,
             BackendKind::Cuda => !is_gguf,
             BackendKind::None => true,
         }
@@ -449,6 +463,7 @@ impl App {
             Family::ZImage => &mut self.settings.zimage_loras,
             Family::Klein4 => &mut self.settings.klein4_loras,
             Family::Klein9 => &mut self.settings.klein9_loras,
+            Family::QwenEdit2511 => &mut self.settings.qwen_edit2511_loras,
         }
     }
 
@@ -550,7 +565,16 @@ impl App {
         self.gallery.open = false;
         // The new image gets the room.
         self.drawer = None;
-        let loras = if caps.loras { self.loras().clone() } else { Vec::new() };
+        let loras = if family_supports_lora(self.active_backend_kind(), family) {
+            self.loras().clone()
+        } else {
+            Vec::new()
+        };
+        let batch_count = if family_supports_batch(self.active_backend_kind(), family) {
+            self.batch_count.clamp(1, 4)
+        } else {
+            1
+        };
         self.worker.start_job(Job::Picture(Box::new(Order {
             backend: self.settings.backend,
             attention_mode: self.settings.attention_mode,
@@ -568,8 +592,13 @@ impl App {
             variety: self.variety(),
             seed: self.seed.into(),
             edit: if self.edits() { self.references.iter().map(|r| r.file.clone()).collect() } else { Vec::new() },
-            painted: self.references.first().filter(|_| self.edits()).and_then(|r| Some(r.painted.as_ref()?.0.clone())),
+            painted: if self.active_backend_kind() == BackendKind::Vulkan {
+                None
+            } else {
+                self.references.first().filter(|_| self.edits()).and_then(|r| Some(r.painted.as_ref()?.0.clone()))
+            },
             upscale: self.upscale(),
+            batch_count,
         })));
     }
 
@@ -594,6 +623,7 @@ impl App {
             Family::Qwen21 => self.settings.qwen21_upscale,
             Family::ZImage => self.settings.zimage_upscale,
             Family::Klein4 | Family::Klein9 => self.settings.klein_upscale,
+            Family::QwenEdit2511 => self.settings.qwen_edit2511_upscale,
         }
     }
 
@@ -604,6 +634,7 @@ impl App {
             Family::Qwen21 => &mut self.settings.qwen21_upscale,
             Family::ZImage => &mut self.settings.zimage_upscale,
             Family::Klein4 | Family::Klein9 => &mut self.settings.klein_upscale,
+            Family::QwenEdit2511 => &mut self.settings.qwen_edit2511_upscale,
         }
     }
 
@@ -756,7 +787,10 @@ impl App {
 
     fn can_edit(&self) -> bool {
         let taught = |(file, strength): &(PathBuf, f64)| *strength > 0.0 && models::edits_with(file).is_some();
-        self.capabilities().edit && (self.family().edits() || self.family() == Family::Krea2 && self.settings.loras.iter().any(taught))
+        let backend = self.active_backend_kind();
+        let family = self.family();
+        family_supports_edit(backend, family)
+            && (family.edits() || family == Family::Krea2 && self.settings.loras.iter().any(taught))
     }
 
     /// Whether Enhance prompt has a say. It would turn "make the hair red" into the
@@ -829,7 +863,7 @@ impl App {
             Family::Krea2 => self.settings.style_strength.unwrap_or(USUAL_STYLE),
             // Not tried enough to be more from the start.
             Family::Qwen21 => self.settings.qwen21_style_strength.unwrap_or(1.0),
-            Family::Moss | Family::ZImage | Family::Klein4 | Family::Klein9 => 1.0,
+            Family::Moss | Family::ZImage | Family::Klein4 | Family::Klein9 | Family::QwenEdit2511 => 1.0,
         }
     }
 
@@ -991,8 +1025,12 @@ impl App {
                 Family::ALL
                     .into_iter()
                     .filter(|f| caps.families.is_empty() || caps.families.contains(f))
-                    .flat_map(|f| self.found.all(f.parts()[0]))
-                    .cloned()
+                    .flat_map(|f| {
+                        let p0 = f.parts()[0];
+                        self.found.all(p0).iter().map(move |p| (p0, p))
+                    })
+                    .filter(|(p0, p)| self.is_supported_part_file(*p0, p))
+                    .map(|(_, p)| p.clone())
                     .collect()
             } else {
                 self.found
@@ -1356,7 +1394,7 @@ impl App {
                     } else if part == Part::Writer {
                         caps.enhance
                     } else {
-                        caps.families.iter().any(|f| f.parts().contains(&part) || (caps.loras && f.lora() == part))
+                        caps.families.iter().any(|f| f.parts().contains(&part) || (family_supports_lora(caps.kind, *f) && f.lora() == part))
                     };
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
@@ -1688,9 +1726,9 @@ impl App {
         if all.is_empty() && self.loras().is_empty() {
             return;
         }
-        if !caps.loras {
+        if !family_supports_lora(self.active_backend_kind(), self.family()) {
             line(ui, "LoRA", |ui| {
-                ui.label(theme::muted(format!("Not supported on {}", caps.name)));
+                ui.label(theme::muted(format!("Not supported for this model on {}", caps.name)));
             });
             return;
         }
@@ -1878,10 +1916,17 @@ impl App {
                 Family::Qwen21 => "Qwen Image 2.1 Turbo is made for 8. The normal one needs 25 to 40, or few with a LoRA made for that.",
                 Family::ZImage => "Z-Image Turbo is made for 8. The normal one needs 30 to 50.",
                 Family::Klein4 | Family::Klein9 => "FLUX.2 Klein is made for 4. Its base model needs 50.",
+                Family::QwenEdit2511 => "Qwen Image Edit 2511 Lightning is made for 4 steps.",
             };
             let steps = egui::DragValue::new(&mut self.steps).range(1..=100).speed(0.1);
             ui.add_sized([64.0, 28.0], steps).on_hover_text(hint);
         });
+        if family_supports_batch(self.active_backend_kind(), self.family()) {
+            line(ui, "Batch", |ui| {
+                let batch = egui::DragValue::new(&mut self.batch_count).range(1..=4).speed(0.05);
+                ui.add_sized([64.0, 28.0], batch).on_hover_text("Number of images to generate in one batch (1 to 4).");
+            });
+        }
         if self.family() != Family::Krea2 {
             let family = self.family();
             line(ui, "Guidance", |ui| {
@@ -2069,10 +2114,23 @@ impl App {
 
     /// For a picture that this model cannot change: what can, best one first.
     fn way_to_edit(&mut self, ui: &mut egui::Ui) {
-        let ready = |f: &Family| f.parts().iter().all(|p| self.chosen(*p).is_some());
-        let better = [(Family::Qwen21, "Qwen Image 2.1"), (Family::Klein9, "FLUX.2 Klein"), (Family::Klein4, "FLUX.2 Klein")].into_iter().find(|(f, _)| ready(f));
-        let lora = self.found.all(Part::Lora).iter().find(|l| models::edits_with(l).is_some());
-        let lora = lora.filter(|_| self.family() == Family::Krea2).cloned();
+        let caps = self.capabilities();
+        let ready = |f: &Family| (caps.families.is_empty() || caps.families.contains(f)) && f.parts().iter().all(|p| self.chosen(*p).is_some());
+        let better = [
+            (Family::Qwen21, "Qwen Image 2.1"),
+            (Family::QwenEdit2511, "Qwen Image Edit 2511"),
+            (Family::Klein9, "FLUX.2 Klein"),
+            (Family::Klein4, "FLUX.2 Klein"),
+        ]
+        .into_iter()
+        .find(|(f, _)| ready(f));
+        let lora = self
+            .found
+            .all(Part::Lora)
+            .iter()
+            .find(|l| models::edits_with(l).is_some())
+            .filter(|_| family_supports_lora(caps.kind, self.family()) && self.family() == Family::Krea2)
+            .cloned();
         let mut edit = false;
         if let Some((family, name)) = better {
             let hint = "Changes to this model and keeps your image. You can go back under Advanced.";
@@ -2102,6 +2160,9 @@ impl App {
 
     /// Whether all of the first picture may change, or only what is painted over.
     fn paint_line(&mut self, ui: &mut egui::Ui) {
+        if self.active_backend_kind() == BackendKind::Vulkan {
+            return;
+        }
         let several = self.references.len() > 1;
         let Some(first) = self.references.first_mut() else { return };
         let mut paint = false;

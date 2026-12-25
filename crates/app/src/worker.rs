@@ -85,6 +85,7 @@ pub struct Order {
     /// The part of the first one that is made new. The rest stays as it is.
     pub painted: Option<Painted>,
     pub upscale: Option<Upscale>,
+    pub batch_count: usize,
 }
 
 pub enum News {
@@ -256,13 +257,39 @@ pub fn active_backend() -> BackendKind {
     }
 }
 
+const CUDA_FAMILIES: [Family; 6] = [Family::Krea2, Family::ZImage, Family::Qwen21, Family::Moss, Family::Klein4, Family::Klein9];
+const VULKAN_FAMILIES: [Family; 4] = [Family::ZImage, Family::Klein9, Family::Krea2, Family::QwenEdit2511];
+
+pub fn family_supports_edit(kind: BackendKind, family: Family) -> bool {
+    match kind {
+        BackendKind::Cuda => family.edits() || family == Family::Krea2,
+        BackendKind::Vulkan => matches!(family, Family::Klein9 | Family::Krea2 | Family::QwenEdit2511),
+        BackendKind::None => false,
+    }
+}
+
+pub fn family_supports_lora(kind: BackendKind, family: Family) -> bool {
+    match kind {
+        BackendKind::Cuda => true,
+        BackendKind::Vulkan => matches!(family, Family::Klein9 | Family::Krea2),
+        BackendKind::None => false,
+    }
+}
+
+pub fn family_supports_batch(kind: BackendKind, family: Family) -> bool {
+    match kind {
+        BackendKind::Vulkan => family == Family::Klein9,
+        BackendKind::Cuda | BackendKind::None => false,
+    }
+}
+
 pub fn backend_capabilities(kind: BackendKind) -> BackendCapabilities {
     match kind {
         BackendKind::Cuda => BackendCapabilities {
             kind,
             name: "cuda",
             available: true,
-            families: &Family::ALL,
+            families: &CUDA_FAMILIES,
             loras: true,
             edit: true,
             enhance: true,
@@ -275,9 +302,9 @@ pub fn backend_capabilities(kind: BackendKind) -> BackendCapabilities {
             kind,
             name: "vulkan",
             available: true,
-            families: &[Family::ZImage, Family::Klein9, Family::Krea2],
-            loras: false,
-            edit: false,
+            families: &VULKAN_FAMILIES,
+            loras: true,
+            edit: true,
             enhance: false,
             upscale: false,
             variety: false,
@@ -312,6 +339,9 @@ pub fn attention_mode_supported(
         BackendKind::Vulkan => {
             if !backend_capabilities(BackendKind::Vulkan).families.contains(&family) {
                 return Err("this model family is not supported on Vulkan backend".to_string());
+            }
+            if family == Family::QwenEdit2511 && mode != AttentionMode::Precise {
+                return Err("Balanced/Fast attention modes are not validated for Qwen Image Edit 2511; use Precise".to_string());
             }
             if mode == AttentionMode::Balanced && family == Family::Krea2 {
                 return Err("Balanced (FP16 attention scores) is not supported for Krea 2 FP8 due to FP16 score overflow".to_string());
@@ -753,6 +783,7 @@ fn done_from(before: Vec<u8>, size: Size, mut news: News) -> News {
 }
 
 struct PictureRequest<'a> {
+    family: Family,
     files: &'a Files,
     loras: &'a [(PathBuf, f64)],
     prompt: &'a str,
@@ -764,6 +795,7 @@ struct PictureRequest<'a> {
     steps: usize,
     guidance: f64,
     seed: u64,
+    batch_count: usize,
     boost: f64,
     variety: f64,
     look: Option<(String, f64)>,
@@ -808,6 +840,7 @@ impl Model {
             Family::Qwen21 => Model::Qwen21(Box::new(QwenImage21::load(files.clone(), device, tell)?)),
             Family::ZImage => Model::ZImage(Box::new(ZImagePipeline::load(files.clone(), device, tell)?)),
             Family::Klein4 | Family::Klein9 => Model::Klein(Box::new(KleinPipeline::load(files.clone(), device, tell)?)),
+            Family::QwenEdit2511 => return Err(BackendError::Unsupported("Qwen Image Edit 2511 is only supported on Vulkan backend")),
         })
     }
 
@@ -848,8 +881,8 @@ impl Model {
         req: PictureRequest<'_>,
         report: impl FnMut(Progress) -> bool,
         show: impl FnMut(Preview),
-    ) -> Result<Option<Picture>, BackendError> {
-        let picture = match self {
+    ) -> Result<Option<Vec<Picture>>, BackendError> {
+        let pictures = match self {
             Model::Krea2(k) => {
                 k.set_loras(req.loras)?;
                 k.set_boost(req.boost);
@@ -859,55 +892,100 @@ impl Model {
                     k.remember(r);
                 }
                 let prompt = if req.besides.is_empty() { req.prompt.to_string() } else { rename(req.prompt, |n| format!("image {n}")) };
-                k.picture(&prompt, req.besides, req.renew, req.width, req.height, req.steps, req.seed, report, show)?
+                k.picture(&prompt, req.besides, req.renew, req.width, req.height, req.steps, req.seed, report, show)?.map(|p| vec![p])
             }
             Model::Moss(m) => {
                 m.set_loras(req.loras)?;
-                m.picture(req.prompt, req.width, req.height, req.steps, req.guidance, req.seed, report, show)?
+                m.picture(req.prompt, req.width, req.height, req.steps, req.guidance, req.seed, report, show)?.map(|p| vec![p])
             }
             Model::ZImage(z) => {
                 z.set_loras(req.loras)?;
                 z.set_variety(req.variety);
-                z.picture(req.prompt, req.width, req.height, req.steps, req.guidance, req.seed, report, show)?
+                z.picture(req.prompt, req.width, req.height, req.steps, req.guidance, req.seed, report, show)?.map(|p| vec![p])
             }
             Model::Klein(k) => {
                 k.set_loras(req.loras)?;
                 // It knows no signs for them, only words.
                 let prompt = if req.edited.is_empty() { req.prompt.to_string() } else { rename(req.prompt, |n| format!("image {n}")) };
-                k.picture(&prompt, req.edited, req.renew, req.width, req.height, req.steps, req.guidance, req.seed, report, show)?
+                k.picture(&prompt, req.edited, req.renew, req.width, req.height, req.steps, req.guidance, req.seed, report, show)?.map(|p| vec![p])
             }
             Model::Qwen21(q) => {
                 q.set_loras(req.loras)?;
                 q.set_stress(req.look);
                 let pace = models::pace([req.files.image_model.as_path()].into_iter().chain(req.loras.iter().map(|l| l.0.as_path())));
                 let prompt = if req.edited.is_empty() { req.prompt.to_string() } else { rename(req.prompt, |n| format!("<image{n}>")) };
-                q.picture(&prompt, req.edited, req.renew, req.width, req.height, req.steps, pace, req.guidance, req.seed, report, show)?
+                q.picture(&prompt, req.edited, req.renew, req.width, req.height, req.steps, pace, req.guidance, req.seed, report, show)?.map(|p| vec![p])
             }
             #[cfg(feature = "vulkan")]
             Model::SdVulkan(s) => {
-                if !req.loras.is_empty() {
-                    return Err(BackendError::Unsupported("LoRAs are not supported on Vulkan backend"));
+                if !req.loras.is_empty() && !family_supports_lora(BackendKind::Vulkan, req.family) {
+                    return Err(BackendError::Unsupported("LoRAs are not supported for this model on Vulkan backend"));
                 }
-                if !req.edited.is_empty() || !req.besides.is_empty() {
-                    return Err(BackendError::Unsupported("image editing is not supported on Vulkan backend"));
+                if (!req.edited.is_empty() || !req.besides.is_empty()) && !family_supports_edit(BackendKind::Vulkan, req.family) {
+                    return Err(BackendError::Unsupported("image editing is not supported for this model on Vulkan backend"));
+                }
+                if req.renew.is_some() {
+                    return Err(BackendError::Unsupported("painted/masked editing is not supported on Vulkan backend"));
+                }
+                if req.batch_count > 1 && !family_supports_batch(BackendKind::Vulkan, req.family) {
+                    return Err(BackendError::Unsupported("batch generation is not supported for this model on Vulkan backend"));
                 }
                 let _ = show;
-                s.generate(req.prompt, req.width, req.height, req.steps, req.guidance, req.seed, report)
-                    .map_err(BackendError::Backend)?
+                let rgba_to_rgb = |e: &ToEdit| -> (usize, usize, Vec<u8>) {
+                    let mut rgb = Vec::with_capacity(e.width * e.height * 3);
+                    for px in e.rgba.chunks_exact(4) {
+                        rgb.extend_from_slice(&px[..3]);
+                    }
+                    (e.width, e.height, rgb)
+                };
+                let owned_refs: Vec<(usize, usize, Vec<u8>)> = if !req.edited.is_empty() {
+                    req.edited.iter().map(rgba_to_rgb).collect()
+                } else {
+                    req.besides.iter().map(|b| rgba_to_rgb(&b.pixels)).collect()
+                };
+                let ref_images: Vec<(usize, usize, &[u8])> = owned_refs
+                    .iter()
+                    .map(|(w, h, rgb)| (*w, *h, rgb.as_slice()))
+                    .collect();
+                s.generate(
+                    req.prompt,
+                    req.loras,
+                    &ref_images,
+                    req.batch_count,
+                    req.width,
+                    req.height,
+                    req.steps,
+                    req.guidance,
+                    req.seed,
+                    report,
+                )
+                .map_err(BackendError::Backend)?
             }
         };
-        Ok(picture)
+        Ok(pictures)
     }
 }
 
 fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPrompt>, order: Order, stop: &AtomicBool, tell: &dyn Fn(News)) -> Result<News, BackendError> {
-    let Order { backend: backend_choice, attention_mode, family, files, loras, prompt, style, look, character, size, steps, guidance, seed, boost, variety, edit, painted, upscale } = order;
+    let Order { backend: backend_choice, attention_mode, family, files, loras, prompt, style, look, character, size, steps, guidance, seed, boost, variety, edit, painted, upscale, batch_count } = order;
+    let batch_count = batch_count.max(1);
     let start = Instant::now();
     let time = |what: &str| log(&format!("{:7.1}s {what}", start.elapsed().as_secs_f32()));
     log(&format!("\n{} x {}, {steps} steps, seed {seed}", size.w, size.h));
     let backend = BackendDevice::open(resolve_backend(backend_choice)?)?;
     if backend.kind() == BackendKind::Vulkan {
         log(&format!("attention mode: {} ({})", attention_mode.label(), attention_mode.native_attn_type()));
+        if attention_mode != AttentionMode::Precise {
+            let is_zimage_bf16 = family == Family::ZImage
+                && (models::name(&files.image_model).to_lowercase().contains("bf16")
+                    || files.text_encoder.first().is_some_and(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("safetensors"))));
+            if is_zimage_bf16 {
+                return Err(BackendError::Unsupported("Z-Image Turbo BF16 requires Precise attention mode on Vulkan"));
+            }
+            if !loras.is_empty() || !edit.is_empty() || batch_count > 1 {
+                return Err(BackendError::Unsupported("Editing, LoRA, and Batch on Vulkan require Precise attention mode"));
+            }
+        }
     }
     let needs_reload = model.as_ref().is_none_or(|m| {
         *m.files() != files || (backend.kind() == BackendKind::Vulkan && m.attention_mode() != Some(attention_mode))
@@ -988,8 +1066,9 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
         Some(all) => all.preview(p),
         None => p,
     })));
-    let picture = model.generate(
+    let pictures = model.generate(
         PictureRequest {
+            family,
             files: &files,
             loras: &loras,
             prompt: &prompt,
@@ -1001,6 +1080,7 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
             steps,
             guidance,
             seed,
+            batch_count,
             boost,
             variety,
             look: look.clone(),
@@ -1009,7 +1089,7 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
         report,
         show,
     )?;
-    let Some(p) = picture else {
+    let Some(mut pictures) = pictures else {
         time("stopped");
         return Ok(News::Stopped);
     };
@@ -1041,6 +1121,18 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
     if variety > 0.0 {
         settings += &format!(", variety {variety:.1}");
     }
+    if pictures.len() > 1 {
+        let last = pictures.pop().expect("non-empty batch");
+        for (idx, p) in pictures.into_iter().enumerate() {
+            let img_size = Size { w: p.width as u32, h: p.height as u32 };
+            let batch_settings = format!("{settings}, batch {}/{}", idx + 1, batch_count);
+            tell(done(p.rgb, img_size, prompt.clone(), &batch_settings, None));
+        }
+        let img_size = Size { w: last.width as u32, h: last.height as u32 };
+        let batch_settings = format!("{settings}, batch {}/{}", batch_count, batch_count);
+        return Ok(done(last.rgb, img_size, prompt, &batch_settings, None));
+    }
+    let p = pictures.pop().expect("at least one image");
     let p = match partly {
         Some(partly) => partly.whole(p),
         None => p,
@@ -1095,15 +1187,30 @@ mod tests {
         let cuda = backend_capabilities(BackendKind::Cuda);
         assert!(cuda.available);
         assert_eq!(cuda.name, "cuda");
-        assert_eq!(cuda.families, &Family::ALL);
+        assert_eq!(cuda.families, &[Family::Krea2, Family::ZImage, Family::Qwen21, Family::Moss, Family::Klein4, Family::Klein9]);
         assert!(cuda.loras && cuda.edit && cuda.enhance && cuda.upscale && cuda.variety && cuda.progress && cuda.cancel);
 
         let vulkan = backend_capabilities(BackendKind::Vulkan);
         assert!(vulkan.available);
         assert_eq!(vulkan.name, "vulkan");
-        assert_eq!(vulkan.families, &[Family::ZImage, Family::Klein9, Family::Krea2]);
-        assert!(!vulkan.loras && !vulkan.edit && !vulkan.enhance && !vulkan.upscale && !vulkan.variety);
+        assert_eq!(vulkan.families, &[Family::ZImage, Family::Klein9, Family::Krea2, Family::QwenEdit2511]);
+        assert!(vulkan.loras && vulkan.edit && !vulkan.enhance && !vulkan.upscale && !vulkan.variety);
         assert!(vulkan.progress && vulkan.cancel);
+
+        assert!(family_supports_edit(BackendKind::Vulkan, Family::Klein9));
+        assert!(family_supports_edit(BackendKind::Vulkan, Family::Krea2));
+        assert!(family_supports_edit(BackendKind::Vulkan, Family::QwenEdit2511));
+        assert!(!family_supports_edit(BackendKind::Vulkan, Family::ZImage));
+
+        assert!(family_supports_lora(BackendKind::Vulkan, Family::Klein9));
+        assert!(family_supports_lora(BackendKind::Vulkan, Family::Krea2));
+        assert!(!family_supports_lora(BackendKind::Vulkan, Family::ZImage));
+        assert!(!family_supports_lora(BackendKind::Vulkan, Family::QwenEdit2511));
+
+        assert!(family_supports_batch(BackendKind::Vulkan, Family::Klein9));
+        assert!(!family_supports_batch(BackendKind::Vulkan, Family::ZImage));
+        assert!(!family_supports_batch(BackendKind::Vulkan, Family::Krea2));
+        assert!(!family_supports_batch(BackendKind::Vulkan, Family::QwenEdit2511));
 
         let none = backend_capabilities(BackendKind::None);
         assert!(!none.available);
@@ -1199,6 +1306,18 @@ mod tests {
                 .expect("Krea2 Precise should be supported");
             attention_mode_supported(BackendKind::Vulkan, Family::Krea2, AttentionMode::Fast, Some(&dev))
                 .expect("Krea2 Fast should be supported");
+            assert!(
+                attention_mode_supported(BackendKind::Vulkan, Family::QwenEdit2511, AttentionMode::Precise, Some(&dev)).is_ok(),
+                "Qwen Edit 2511 Precise should be allowed"
+            );
+            assert!(
+                attention_mode_supported(BackendKind::Vulkan, Family::QwenEdit2511, AttentionMode::Balanced, Some(&dev)).is_err(),
+                "Qwen Edit 2511 Balanced must be rejected"
+            );
+            assert!(
+                attention_mode_supported(BackendKind::Vulkan, Family::QwenEdit2511, AttentionMode::Fast, Some(&dev)).is_err(),
+                "Qwen Edit 2511 Fast must be rejected"
+            );
         }
     }
 
@@ -1248,6 +1367,7 @@ mod tests {
         let pic1 = model
             .generate(
                 PictureRequest {
+                    family: Family::ZImage,
                     files: &files,
                     loras: &[],
                     prompt,
@@ -1259,6 +1379,7 @@ mod tests {
                     steps: 8,
                     guidance: 1.0,
                     seed: 42,
+                    batch_count: 1,
                     boost: 0.0,
                     variety: 0.0,
                     look: None,
@@ -1273,7 +1394,10 @@ mod tests {
                 |_| {},
             )
             .expect("generate 1024x1024")
-            .expect("not cancelled");
+            .expect("not cancelled")
+            .into_iter()
+            .next()
+            .expect("at least one image");
         let gen1_s = t_gen1.elapsed().as_secs_f64();
         assert_eq!((pic1.width, pic1.height), (1024, 1024));
         assert_eq!(pic1.rgb.len(), 1024 * 1024 * 3);
@@ -1290,6 +1414,7 @@ mod tests {
         let pic2 = model
             .generate(
                 PictureRequest {
+                    family: Family::ZImage,
                     files: &files,
                     loras: &[],
                     prompt: "A blue glass vase on a stone windowsill in morning light",
@@ -1301,6 +1426,7 @@ mod tests {
                     steps: 4,
                     guidance: 1.0,
                     seed: 43,
+                    batch_count: 1,
                     boost: 0.0,
                     variety: 0.0,
                     look: None,
@@ -1310,7 +1436,10 @@ mod tests {
                 |_| {},
             )
             .expect("repeat generation 512x512")
-            .expect("not cancelled");
+            .expect("not cancelled")
+            .into_iter()
+            .next()
+            .expect("at least one image");
         let gen2_s = t_gen2.elapsed().as_secs_f64();
         assert_eq!((pic2.width, pic2.height), (512, 512));
         assert_eq!(pic2.rgb.len(), 512 * 512 * 3);
@@ -1350,6 +1479,7 @@ mod tests {
             let pic = model
                 .generate(
                     PictureRequest {
+                        family: Family::ZImage,
                         files: &files,
                         loras: &[],
                         prompt,
@@ -1361,6 +1491,7 @@ mod tests {
                         steps: 8,
                         guidance: 1.0,
                         seed: 42,
+                        batch_count: 1,
                         boost: 0.0,
                         variety: 0.0,
                         look: None,
@@ -1370,7 +1501,10 @@ mod tests {
                     |_| {},
                 )
                 .unwrap_or_else(|e| panic!("generate {mode:?}: {e}"))
-                .expect("not cancelled");
+                .expect("not cancelled")
+                .into_iter()
+                .next()
+                .expect("at least one image");
             let dt = t0.elapsed().as_secs_f64();
             assert_eq!((pic.width, pic.height), (512, 512));
             if let Some(base) = &ref_rgb {
@@ -1430,6 +1564,7 @@ mod tests {
             let pic = model
                 .generate(
                     PictureRequest {
+                        family: Family::ZImage,
                         files: &files,
                         loras: &[],
                         prompt,
@@ -1441,6 +1576,7 @@ mod tests {
                         steps: 8,
                         guidance: 1.0,
                         seed: 42,
+                        batch_count: 1,
                         boost: 0.0,
                         variety: 0.0,
                         look: None,
@@ -1450,7 +1586,10 @@ mod tests {
                     |_| {},
                 )
                 .expect("generate benchmark image")
-                .expect("not cancelled");
+                .expect("not cancelled")
+                .into_iter()
+                .next()
+                .expect("at least one image");
             let gen_s = t_gen.elapsed().as_secs_f64();
             assert_eq!((pic.width, pic.height), (width, height));
             assert_eq!(pic.rgb.len(), width * height * 3);

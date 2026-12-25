@@ -56,6 +56,11 @@ pub enum Part {
     /// Plain Qwen3 8B, which reads prompts for it.
     Klein9Text,
     Klein9Lora,
+    /// Qwen Image Edit 2511 (1.0), or a model made from it.
+    QwenEdit2511,
+    /// Qwen2.5-VL 7B, which reads prompts for Qwen Image Edit 2511.
+    QwenEdit2511Text,
+    QwenEdit2511Lora,
 }
 
 /// `None` for a file this app has no use for.
@@ -104,6 +109,20 @@ pub fn recognise(path: &Path) -> Result<Option<Part>> {
     }
     if after(&model, "txt_in.text_norm.weight").is_some() {
         return Ok((after(&model, "img_in.weight") == Some(vec![4096, 64])).then_some(Part::Qwen21));
+    }
+    if after(&model, "img_in.weight") == Some(vec![3072, 64]) && after(&model, "txt_in.weight") == Some(vec![3072, 3584]) {
+        return Ok(Some(Part::QwenEdit2511));
+    }
+    let qwen25_width = after(&text, "embed_tokens.weight")
+        .and_then(|s| s.get(1).copied())
+        .or_else(|| after(&text, "layers.1.mlp.down_proj.weight_scale").and_then(|s| s.first().copied()))
+        .or_else(|| after(&text, "layers.1.mlp.down_proj.weight").and_then(|s| s.first().copied()));
+    if qwen25_width == Some(3584)
+        && after(&text, "layers.0.self_attn.q_norm.weight").is_none()
+        && (names.keys().any(|n| n.starts_with("model.visual.") || n.starts_with("visual."))
+            || path.file_name().is_some_and(|n| n.to_string_lossy().to_lowercase().contains("vl")))
+    {
+        return Ok(Some(Part::QwenEdit2511Text));
     }
     let width = after(&text, "embed_tokens.weight").and_then(|s| s.get(1).copied());
     if let Some(part) = width.and_then(|w| [(2560, Part::TextEncoder), (4096, Part::Qwen21Text)].into_iter().find(|(n, _)| *n == w)) {
