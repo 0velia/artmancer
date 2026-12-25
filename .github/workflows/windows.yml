@@ -22,8 +22,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  CUDA_VERSION: 12.6.3
-  CUDA_COMPUTE_CAP: "80" # RTX 30 series and newer
+  CUDA_VERSION: 12.8.1
+  CUDA_COMPUTE_CAP: "80" # RTX 30 and 40; since CUDA 12.8 the flash kernels also get RTX 50 (sm_120a)
 
 jobs:
   test:

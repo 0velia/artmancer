@@ -15,7 +15,7 @@ $env:CARGO_ENCODED_RUSTFLAGS = "--remap-path-prefix=$cargo=cargo", "--remap-path
 # The kernels go through Microsoft's compiler. It cuts this off the front of each path.
 $env:CL = "/d1trimfile:$env:USERPROFILE\"
 $env:CUDA_PATH = $Cuda
-$env:CUDA_COMPUTE_CAP = "80"
+$env:CUDA_COMPUTE_CAP = "80" # RTX 30 and 40; CUDA 12.8 or newer also adds RTX 50 (sm_120a)
 $env:Path = "$Cuda\bin;$env:Path"
 # Cargo does not notice that CL has changed.
 cargo clean --release -p candle-kernels -p flash

@@ -2,7 +2,7 @@
 
 Type a prompt, press Generate, get a picture. Pure Rust, without Python or ComfyUI, for Windows with an NVIDIA card first.
 
-- `crates/flash`: for NVIDIA cards: flash attention, compiled for the one size the model needs, unpacking compressed weights, and fast 3x3 convolutions (Winograd) and norms for the autoencoders. Each is tried against the plain way before it is used.
+- `crates/flash`: for NVIDIA cards: flash attention, compiled for the one size the model needs, unpacking compressed weights, and fast 3x3 convolutions (Winograd) and norms for the autoencoders. Each is tried against the plain way before it is used. With CUDA 12.8 or newer its libraries carry kernels for both RTX 30/40 (sm_80) and RTX 50 (sm_120a); the kernels are statically compiled, so a build without the card's architecture fails on it with error 209.
 - `crates/character`: describes a person from choices and dice, after Character Architect (MIT). `tools/character.py` writes its lists, and the cases that its text is compared with.
 - `crates/download`: fetches models from Hugging Face; can pause, go on and check them.
 - `crates/app`: the window (egui). Models run on their own thread. Everything is kept beside the program: `models`, `output` (every picture), and `user` with `settings` (also what each model file is, so it is read only once) and `logs`.
@@ -15,14 +15,14 @@ Run the checks with `cargo test`. The scripts in `tools` make the test data, and
 
 ## Build it yourself
 
-You need Visual Studio 2022's C++ tools, Rust and the CUDA 12 toolkit (12.6 and 12.8 are known to work). In a developer shell (x64), with `CUDA_PATH` set to the toolkit:
+You need Visual Studio 2022's C++ tools, Rust and the CUDA 12 toolkit (12.6 and 12.8 are known to work; use 12.8 or newer so the build also runs on RTX 50 cards). In a developer shell (x64), with `CUDA_PATH` set to the toolkit:
 
 ```
 powershell -ExecutionPolicy Bypass -File tools\build.ps1 -Cuda $env:CUDA_PATH
 powershell -ExecutionPolicy Bypass -File tools\pack.ps1 -Cuda $env:CUDA_PATH
 ```
 
-The first one keeps your own folders, and with them your user name, out of the program. While you work on the code, `cargo build --release --locked -p app --features cuda` is enough, with `CUDA_COMPUTE_CAP` set to `80` and the toolkit's `bin` folder first in `Path`. The last line puts the program, NVIDIA's libraries and all licences into `out\Artmancer`, and makes the zip.
+The first one keeps your own folders, and with them your user name, out of the program. While you work on the code, `cargo build --release --locked -p app --features cuda` is enough, with `CUDA_COMPUTE_CAP` set to `80` and the toolkit's `bin` folder first in `Path`; with CUDA 12.8 or newer, that build also includes RTX 50 kernels. The last line puts the program, NVIDIA's libraries and all licences into `out\Artmancer`, and makes the zip.
 
 ## Adding another engine, for example for AMD cards
 
