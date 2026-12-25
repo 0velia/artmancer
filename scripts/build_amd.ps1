@@ -42,7 +42,13 @@ if (-not $VulkanSdk) {
     }
 }
 
-$PinnedSdCppCommit = "43c763e8e1ea88b6fa50a0fa32d420c58ae027ff"
+$PinnedSdCppCommit = "e41fd98b81da4239be21ed95f81e2702bced258c"
+$PinnedGgmlCommit = "26f3353cd91d165d3668419079b8e79e33454747"
+$PatchesDir = Join-Path $PSScriptRoot "patches"
+$SdPatchPath = Join-Path $PatchesDir "k06_sd_modes.patch"
+$SdPatchSha256 = "9633CD57BF9938D80AD3A6FFA43F172A8A16F04BEB0612BCB2F3B963D123FD3A"
+$GgmlPatchPath = Join-Path $PatchesDir "k06_ggml_combined.patch"
+$GgmlPatchSha256 = "546493B06C476E268CA4866E3E6A162AB729FDD73F2FE2501D4918E1FF4CDF22"
 
 function Assert-Command([string]$Name) {
     if (-not (Get-Command $Name -ErrorAction SilentlyContinue)) {
@@ -60,8 +66,41 @@ if (-not (Test-Path $SdCppDir)) {
 
 $sdCommit = (& git -C $SdCppDir rev-parse HEAD 2>$null).Trim()
 if ($sdCommit -ne $PinnedSdCppCommit) {
-    Write-Warning "stable-diffusion.cpp HEAD ($sdCommit) differs from pinned C02-V06 commit ($PinnedSdCppCommit)."
+    Write-Warning "stable-diffusion.cpp HEAD ($sdCommit) differs from pinned commit ($PinnedSdCppCommit)."
 }
+$ggmlDir = Join-Path $SdCppDir "ggml"
+$ggmlCommit = (& git -C $ggmlDir rev-parse HEAD 2>$null).Trim()
+if ($ggmlCommit -ne $PinnedGgmlCommit) {
+    Write-Warning "ggml HEAD ($ggmlCommit) differs from pinned commit ($PinnedGgmlCommit)."
+}
+
+function Ensure-PatchApplied([string]$RepoDir, [string]$PatchFile, [string]$ExpectedSha256, [string]$Label) {
+    if (-not (Test-Path $PatchFile)) {
+        throw "Required patch file not found: $PatchFile"
+    }
+    $actualHash = (Get-FileHash $PatchFile -Algorithm SHA256).Hash.ToUpperInvariant()
+    if ($actualHash -ne $ExpectedSha256) {
+        throw "$Label patch SHA-256 mismatch: expected $ExpectedSha256, got $actualHash"
+    }
+    & git -C $RepoDir apply --check $PatchFile 2>$null
+    if ($LASTEXITCODE -eq 0) {
+        Write-Host "[build_amd] Applying $Label patch: $PatchFile"
+        & git -C $RepoDir apply $PatchFile
+        if ($LASTEXITCODE -ne 0) {
+            throw "Failed to apply $Label patch: $PatchFile"
+        }
+        return
+    }
+    & git -C $RepoDir apply --reverse --check $PatchFile 2>$null
+    if ($LASTEXITCODE -eq 0) {
+        Write-Host "[build_amd] $Label patch already applied."
+        return
+    }
+    throw "$Label working tree ($RepoDir) neither cleanly accepts nor already has patch $PatchFile"
+}
+
+Ensure-PatchApplied -RepoDir $SdCppDir -PatchFile $SdPatchPath -ExpectedSha256 $SdPatchSha256 -Label "stable-diffusion.cpp (k06_sd_modes)"
+Ensure-PatchApplied -RepoDir $ggmlDir -PatchFile $GgmlPatchPath -ExpectedSha256 $GgmlPatchSha256 -Label "ggml (k06_ggml_combined)"
 
 $sdBuildDir = Join-Path $SdCppDir "build-vulkan"
 $sdLib = Join-Path $sdBuildDir "stable-diffusion.lib"

@@ -47,6 +47,8 @@ fn asked_of_qwen21(prompt: &str, seen: &[usize]) -> String {
     format!("<|im_start|>user\n{}{prompt}", pictures.collect::<Vec<_>>().join(" "))
 }
 
+pub const QWEN35_TOKENIZER_JSON: &[u8] = include_bytes!("../assets/qwen35-tokenizer.json");
+
 pub struct Prompts(Tokenizer);
 
 impl Prompts {
@@ -57,7 +59,7 @@ impl Prompts {
 
     /// Qwen3.5 has a longer list.
     pub fn qwen35() -> Result<Self> {
-        Self::of(include_bytes!("../assets/qwen35-tokenizer.json"))
+        Self::of(QWEN35_TOKENIZER_JSON)
     }
 
     pub(crate) fn id(&self, word: &str) -> Result<u32> {

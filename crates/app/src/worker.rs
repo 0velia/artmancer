@@ -148,7 +148,15 @@ impl Worker {
                         }
                         (made, "Your prompt could not be enhanced")
                     }
-                    Job::Upscale { picture, how } => (enlarge(&mut upscaler, picture, &how, &stopped, &tell), "The image could not be made larger"),
+                    Job::Upscale { picture, how } => {
+                        #[cfg(feature = "vulkan")]
+                        if let Some(Model::SdVulkan(ref mut sd)) = model {
+                            let _ = sd.unload();
+                            model = None;
+                            tell(News::ModelLoaded(None));
+                        }
+                        (enlarge(&mut upscaler, picture, &how, &stopped, &tell), "The image could not be made larger")
+                    }
                     Job::ProbeBackend(choice) => {
                         tell(News::Backend(probe_backend_status(choice)));
                         continue;
@@ -160,6 +168,7 @@ impl Worker {
                         }
                         model = None;
                         read = None;
+                        upscaler.unload_vulkan();
                         upscaler = Upscaling::default();
                         log("model unloaded");
                         tell(News::ModelLoaded(None));
@@ -258,12 +267,23 @@ pub fn active_backend() -> BackendKind {
 }
 
 const CUDA_FAMILIES: [Family; 6] = [Family::Krea2, Family::ZImage, Family::Qwen21, Family::Moss, Family::Klein4, Family::Klein9];
-const VULKAN_FAMILIES: [Family; 4] = [Family::ZImage, Family::Klein9, Family::Krea2, Family::QwenEdit2511];
+const VULKAN_FAMILIES: [Family; 7] = [
+    Family::ZImage,
+    Family::Klein4,
+    Family::Klein9,
+    Family::Krea2,
+    Family::Qwen21,
+    Family::QwenEdit2511,
+    Family::Moss,
+];
 
 pub fn family_supports_edit(kind: BackendKind, family: Family) -> bool {
     match kind {
         BackendKind::Cuda => family.edits() || family == Family::Krea2,
-        BackendKind::Vulkan => matches!(family, Family::Klein9 | Family::Krea2 | Family::QwenEdit2511),
+        BackendKind::Vulkan => matches!(
+            family,
+            Family::Klein4 | Family::Klein9 | Family::Krea2 | Family::Qwen21 | Family::QwenEdit2511
+        ),
         BackendKind::None => false,
     }
 }
@@ -278,7 +298,7 @@ pub fn family_supports_lora(kind: BackendKind, family: Family) -> bool {
 
 pub fn family_supports_batch(kind: BackendKind, family: Family) -> bool {
     match kind {
-        BackendKind::Vulkan => family == Family::Klein9,
+        BackendKind::Vulkan => matches!(family, Family::Klein4 | Family::Klein9),
         BackendKind::Cuda | BackendKind::None => false,
     }
 }
@@ -306,7 +326,7 @@ pub fn backend_capabilities(kind: BackendKind) -> BackendCapabilities {
             loras: true,
             edit: true,
             enhance: false,
-            upscale: false,
+            upscale: true,
             variety: false,
             progress: true,
             cancel: true,
@@ -454,12 +474,202 @@ enum BackendError {
 
 impl BackendError {
     fn is_full(&self) -> bool {
-        matches!(self, Self::Candle(e) if krea2::pipeline::is_full(e))
+        match self {
+            Self::Candle(e) => krea2::pipeline::is_full(e),
+            Self::BackendMsg(msg) => is_oom_message(msg),
+            #[cfg(feature = "vulkan")]
+            Self::Backend(msg) => is_oom_message(msg),
+            Self::Unsupported(_) => false,
+        }
     }
 
     fn msg(message: impl std::fmt::Display) -> Self {
         Self::Candle(candle_core::Error::msg(message))
     }
+}
+
+fn is_oom_message(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("out of memory")
+        || lower.contains("out of device memory")
+        || lower.contains("out of host memory")
+        || lower.contains("outofdevicememory")
+        || lower.contains("outofhostmemory")
+        || lower.contains("bad_alloc")
+        || lower.contains("insufficient memory")
+        || lower.contains("insufficient virtual memory")
+        || lower.contains("failed to allocate")
+        || lower.contains("not enough memory")
+}
+
+#[cfg(feature = "vulkan")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct HostMemoryStats {
+    avail_phys_bytes: u64,
+    total_phys_bytes: u64,
+    avail_commit_bytes: u64,
+    working_set_bytes: u64,
+    commit_bytes: u64,
+}
+
+#[cfg(all(feature = "vulkan", windows))]
+fn query_host_memory_stats() -> Option<HostMemoryStats> {
+    #[repr(C)]
+    struct MemoryStatusEx {
+        dw_length: u32,
+        dw_memory_load: u32,
+        ull_total_phys: u64,
+        ull_avail_phys: u64,
+        ull_total_page_file: u64,
+        ull_avail_page_file: u64,
+        ull_total_virtual: u64,
+        ull_avail_virtual: u64,
+        ull_avail_extended_virtual: u64,
+    }
+
+    #[repr(C)]
+    struct ProcessMemoryCounters {
+        cb: u32,
+        page_fault_count: u32,
+        peak_working_set_size: usize,
+        working_set_size: usize,
+        quota_peak_paged_pool_usage: usize,
+        quota_paged_pool_usage: usize,
+        quota_peak_non_paged_pool_usage: usize,
+        quota_non_paged_pool_usage: usize,
+        pagefile_usage: usize,
+        peak_pagefile_usage: usize,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GlobalMemoryStatusEx(lp_buffer: *mut MemoryStatusEx) -> i32;
+        fn GetCurrentProcess() -> *mut std::ffi::c_void;
+        fn K32GetProcessMemoryInfo(
+            process: *mut std::ffi::c_void,
+            ppsmem_counters: *mut ProcessMemoryCounters,
+            cb: u32,
+        ) -> i32;
+    }
+
+    let mut status = MemoryStatusEx {
+        dw_length: std::mem::size_of::<MemoryStatusEx>() as u32,
+        dw_memory_load: 0,
+        ull_total_phys: 0,
+        ull_avail_phys: 0,
+        ull_total_page_file: 0,
+        ull_avail_page_file: 0,
+        ull_total_virtual: 0,
+        ull_avail_virtual: 0,
+        ull_avail_extended_virtual: 0,
+    };
+    if unsafe { GlobalMemoryStatusEx(&mut status) } == 0 {
+        return None;
+    }
+
+    let mut counters = ProcessMemoryCounters {
+        cb: std::mem::size_of::<ProcessMemoryCounters>() as u32,
+        page_fault_count: 0,
+        peak_working_set_size: 0,
+        working_set_size: 0,
+        quota_peak_paged_pool_usage: 0,
+        quota_paged_pool_usage: 0,
+        quota_peak_non_paged_pool_usage: 0,
+        quota_non_paged_pool_usage: 0,
+        pagefile_usage: 0,
+        peak_pagefile_usage: 0,
+    };
+    let proc_ok = unsafe {
+        K32GetProcessMemoryInfo(
+            GetCurrentProcess(),
+            &mut counters,
+            std::mem::size_of::<ProcessMemoryCounters>() as u32,
+        )
+    };
+    if proc_ok == 0 {
+        return None;
+    }
+
+    Some(HostMemoryStats {
+        avail_phys_bytes: status.ull_avail_phys,
+        total_phys_bytes: status.ull_total_phys,
+        avail_commit_bytes: status.ull_avail_page_file,
+        working_set_bytes: counters.working_set_size as u64,
+        commit_bytes: counters.pagefile_usage as u64,
+    })
+}
+
+#[cfg(all(feature = "vulkan", not(windows)))]
+fn query_host_memory_stats() -> Option<HostMemoryStats> {
+    None
+}
+
+#[cfg(feature = "vulkan")]
+#[derive(Debug, PartialEq, Eq)]
+enum SeedVr2MemoryAssessment {
+    Ok,
+    Warn(String),
+    Reject(String),
+}
+
+#[cfg(feature = "vulkan")]
+fn assess_seedvr2_memory(
+    out_w: u32,
+    out_h: u32,
+    model_bytes: u64,
+    stats: HostMemoryStats,
+) -> SeedVr2MemoryAssessment {
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+    let base = model_bytes.max(8 * 1024 * 1024 * 1024);
+    let out_mp = ((out_w as f64) * (out_h as f64)) / (1024.0 * 1024.0);
+    let extra_mp = (out_mp - 1.0).max(0.0);
+    let required_commit = base.saturating_add(((3.0 + extra_mp * 8.0) * GIB) as u64);
+    let recommended_phys = base.saturating_add(((2.0 + extra_mp * 5.0) * GIB) as u64);
+
+    let summary = format!(
+        "Available RAM: {:.1}/{:.1} GiB, Working Set: {:.1} GiB, Process Commit: {:.1} GiB, Commit Headroom: {:.1} GiB",
+        stats.avail_phys_bytes as f64 / GIB,
+        stats.total_phys_bytes as f64 / GIB,
+        stats.working_set_bytes as f64 / GIB,
+        stats.commit_bytes as f64 / GIB,
+        stats.avail_commit_bytes as f64 / GIB,
+    );
+
+    if stats.avail_commit_bytes < required_commit {
+        return SeedVr2MemoryAssessment::Reject(format!(
+            "Insufficient memory budget for SeedVR2 {out_w}x{out_h} upscale (estimated commit need: {:.1} GiB; {summary}). Try a smaller image or lower upscale factor.",
+            required_commit as f64 / GIB,
+        ));
+    }
+    if stats.avail_phys_bytes < recommended_phys {
+        return SeedVr2MemoryAssessment::Warn(format!(
+            "warning: SeedVR2 {out_w}x{out_h} upscale is memory-intensive ({summary}; recommended free RAM: {:.1} GiB) — heavy paging may occur",
+            recommended_phys as f64 / GIB,
+        ));
+    }
+    SeedVr2MemoryAssessment::Ok
+}
+
+#[cfg(feature = "vulkan")]
+fn resolve_qwen35_tokenizer() -> Result<PathBuf, String> {
+    let mut candidates = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("qwen35-tokenizer.json"));
+            candidates.push(dir.join("assets").join("qwen35-tokenizer.json"));
+        }
+    }
+    candidates.push(PathBuf::from("crates/krea2/assets/qwen35-tokenizer.json"));
+    if let Some(found) = candidates.into_iter().find(|p| p.is_file()) {
+        return Ok(found);
+    }
+    let cached = std::env::temp_dir().join("artmancer-qwen35-tokenizer.json");
+    let expected_len = krea2::text::QWEN35_TOKENIZER_JSON.len() as u64;
+    if cached.metadata().map(|m| m.len()).ok() != Some(expected_len) {
+        std::fs::write(&cached, krea2::text::QWEN35_TOKENIZER_JSON)
+            .map_err(|e| format!("failed to write qwen35-tokenizer.json to {}: {e}", cached.display()))?;
+    }
+    Ok(cached)
 }
 
 impl std::fmt::Display for BackendError {
@@ -679,6 +889,8 @@ fn enhance(
 struct Upscaling {
     ready: Option<Upscaler>,
     coming: Option<Coming>,
+    #[cfg(feature = "vulkan")]
+    vulkan: Option<crate::sd_ffi::SdVulkanUpscaler>,
 }
 
 struct Coming {
@@ -690,6 +902,16 @@ struct Coming {
 }
 
 impl Upscaling {
+    fn unload_vulkan(&mut self) {
+        #[cfg(feature = "vulkan")]
+        if let Some(ref mut v) = self.vulkan {
+            let _ = v.unload();
+        }
+        #[cfg(feature = "vulkan")]
+        {
+            self.vulkan = None;
+        }
+    }
     /// Starts to read the files, unless they are there or on their way.
     fn prepare(&mut self, files: &upscale::Files, device: &Device) {
         let has = |f: Option<&upscale::Files>| f == Some(files);
@@ -727,11 +949,72 @@ impl Upscaling {
 }
 
 /// `None` when the user stopped it.
-fn upscaled(upscaler: &mut Upscaling, rgb: &[u8], size: Size, how: &Upscale, seed: u64, stop: &AtomicBool, tell: &dyn Fn(News)) -> Result<Option<upscale::Picture>, BackendError> {
+fn upscaled(
+    upscaler: &mut Upscaling,
+    rgb: &[u8],
+    size: Size,
+    how: &Upscale,
+    seed: u64,
+    attention_mode: AttentionMode,
+    stop: &AtomicBool,
+    tell: &dyn Fn(News),
+) -> Result<Option<upscale::Picture>, BackendError> {
     let start = Instant::now();
     let time = |what: &str| log(&format!("{:7.1}s {what}", start.elapsed().as_secs_f32()));
     let notes = || krea2::laps::take_notes().iter().for_each(|n| log(&format!("         {n}")));
     let backend = BackendDevice::open(active_backend())?;
+    #[cfg(feature = "vulkan")]
+    if let BackendDevice::Vulkan { device_name } = &backend {
+        let out_w = size.w.saturating_mul(how.times);
+        let out_h = size.h.saturating_mul(how.times);
+        if let Some(stats) = query_host_memory_stats() {
+            let model_bytes = std::fs::metadata(&how.files.model).map(|m| m.len()).unwrap_or(0)
+                + std::fs::metadata(&how.files.vae).map(|m| m.len()).unwrap_or(0);
+            match assess_seedvr2_memory(out_w, out_h, model_bytes, stats) {
+                SeedVr2MemoryAssessment::Ok => {}
+                SeedVr2MemoryAssessment::Warn(msg) => log(&msg),
+                SeedVr2MemoryAssessment::Reject(msg) => return Err(BackendError::Backend(msg)),
+            }
+        }
+        log(&format!(
+            "upscaling {} x {} by {} with {} ({}){}",
+            size.w,
+            size.h,
+            how.times,
+            how.files.model.display(),
+            attention_mode.label(),
+            backend.memory_note()
+        ));
+        let needs_new = upscaler
+            .vulkan
+            .as_ref()
+            .is_none_or(|v| *v.files() != how.files || v.mode() != attention_mode);
+        if needs_new {
+            upscaler.unload_vulkan();
+            tell(News::Loading("the upscaler", 0.0));
+            let created = crate::sd_ffi::SdVulkanUpscaler::new(how.files.clone(), device_name, attention_mode)
+                .map_err(BackendError::Backend)?;
+            upscaler.vulkan = Some(created);
+        }
+        let vu = upscaler.vulkan.as_mut().expect("just created");
+        let mut last = -1;
+        let made = vu.upscale(rgb, size.w as usize, size.h as usize, how.times as usize, seed, |done| {
+            let tenth = (done * 10.0) as i32;
+            if tenth != last {
+                time(&format!("{} %{}", tenth * 10, backend.memory_note()));
+                last = tenth;
+            }
+            tell(News::Upscaling(done));
+            !stop.load(Ordering::Relaxed)
+        });
+        time(&format!(
+            "{}{}",
+            if matches!(made, Ok(Some(_))) { "upscaled" } else { "not upscaled" },
+            backend.memory_note()
+        ));
+        return made.map_err(BackendError::Backend);
+    }
+    let _ = attention_mode;
     let device = backend.as_cuda()?;
     log(&format!("upscaling {} x {} by {} with {}{}", size.w, size.h, how.times, how.files.model.display(), backend.memory_note()));
     upscaler.prepare(&how.files, device);
@@ -757,7 +1040,7 @@ fn enlarge(upscaler: &mut Upscaling, picture: PathBuf, how: &Upscale, stop: &Ato
     let img = image::open(&picture).map_err(candle_core::Error::wrap)?.into_rgb8();
     let size = Size { w: img.width(), h: img.height() };
     log("");
-    let Some(p) = upscaled(upscaler, img.as_raw(), size, how, 0, stop, tell)? else { return Ok(News::Stopped) };
+    let Some(p) = upscaled(upscaler, img.as_raw(), size, how, 0, AttentionMode::Precise, stop, tell)? else { return Ok(News::Stopped) };
     let prompt = gallery::prompt_in(&picture).unwrap_or_default();
     let mut settings = gallery::text_in(&picture, "settings").unwrap_or_default();
     settings += &upscale_note(how);
@@ -828,8 +1111,18 @@ impl Model {
             }
             attention_mode_supported(BackendKind::Vulkan, family, attention_mode, Some(device_name))
                 .map_err(BackendError::Backend)?;
-            let model = crate::sd_ffi::SdVulkanModel::load(files.clone(), device_name, attention_mode)
-                .map_err(BackendError::Backend)?;
+            let tokenizer = if family == Family::Moss {
+                Some(resolve_qwen35_tokenizer().map_err(BackendError::Backend)?)
+            } else {
+                None
+            };
+            let model = crate::sd_ffi::SdVulkanModel::load(
+                files.clone(),
+                device_name,
+                attention_mode,
+                tokenizer.as_deref(),
+            )
+            .map_err(BackendError::Backend)?;
             return Ok(Model::SdVulkan(Box::new(model)));
         }
         let _ = attention_mode;
@@ -992,6 +1285,8 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
     });
     if needs_reload {
         *model = None; // give its memory back (and free sd_ctx) before reloading
+        upscaler.unload_vulkan();
+        *upscaler = Upscaling::default();
         tell(News::Loading("the model", 0.0));
         for f in [&files.image_model, &files.text_encoder[0], &files.decoder] {
             log(&format!("{} ({:.1} GB)", f.display(), f.metadata().map_or(0.0, |m| m.len() as f64 / 1e9)));
@@ -1000,7 +1295,7 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
         tell(News::ModelLoaded(Some(models::name(&files.image_model))));
         time(&format!("model loaded{}", backend.memory_note()));
     }
-    let model = model.as_mut().expect("just loaded");
+    let active_model = model.as_mut().expect("just loaded");
     if let (Some(how), Some(device)) = (&upscale, backend.try_as_cuda()) {
         // Meanwhile, so that nobody waits for it later.
         upscaler.prepare(&how.files, device);
@@ -1066,7 +1361,7 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
         Some(all) => all.preview(p),
         None => p,
     })));
-    let pictures = model.generate(
+    let pictures = active_model.generate(
         PictureRequest {
             family,
             files: &files,
@@ -1094,7 +1389,7 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
         return Ok(News::Stopped);
     };
     krea2::laps::take_notes().iter().for_each(|n| log(&format!("         {n}")));
-    time(&format!("done, {} blocks stayed on the GPU", model.resident()));
+    time(&format!("done, {} blocks stayed on the GPU", active_model.resident()));
     let mut settings = format!("seed {seed}, {} x {}, {steps} steps, model {}", size.w, size.h, models::name(&files.image_model));
     for (path, strength) in &loras {
         settings += &format!(", LoRA {} at {strength}", models::name(path));
@@ -1147,7 +1442,16 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
     if let Some(how) = upscale.filter(|_| !large) {
         // Something to look at in the meantime.
         tell(News::Preview(Preview { width: p.width, height: p.height, rgb: p.rgb.clone() }));
-        match upscaled(upscaler, &p.rgb, size, &how, seed, stop, tell) {
+        if backend.kind() == BackendKind::Vulkan {
+            // Release generator VRAM/RAM before SeedVR2 allocates its 7B DiT + VAE.
+            #[cfg(feature = "vulkan")]
+            if let Some(Model::SdVulkan(ref mut sd)) = model {
+                let _ = sd.unload();
+            }
+            *model = None;
+            tell(News::ModelLoaded(None));
+        }
+        match upscaled(upscaler, &p.rgb, size, &how, seed, attention_mode, stop, tell) {
             Ok(Some(large)) => {
                 settings += &upscale_note(&how);
                 let news = done(large.rgb, Size { w: large.width as u32, h: large.height as u32 }, prompt, &settings, remark);
@@ -1157,8 +1461,13 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
             Err(e) => {
                 krea2::laps::take_notes().iter().for_each(|n| log(&format!("         {n}")));
                 log(&format!("failed: {e}"));
+                upscaler.unload_vulkan();
                 *upscaler = Upscaling::default();
-                let why = if e.is_full() { "Your graphics card ran out of memory. Try fewer times.".to_string() } else { e.to_string() };
+                let why = if e.is_full() {
+                    "Not enough VRAM or host RAM for upscaling. Try fewer times or a smaller image.".to_string()
+                } else {
+                    e.to_string()
+                };
                 remark = Some(format!("Not upscaled, this is the image in its normal size. {why}"));
             }
         }
@@ -1193,24 +1502,44 @@ mod tests {
         let vulkan = backend_capabilities(BackendKind::Vulkan);
         assert!(vulkan.available);
         assert_eq!(vulkan.name, "vulkan");
-        assert_eq!(vulkan.families, &[Family::ZImage, Family::Klein9, Family::Krea2, Family::QwenEdit2511]);
-        assert!(vulkan.loras && vulkan.edit && !vulkan.enhance && !vulkan.upscale && !vulkan.variety);
+        assert_eq!(
+            vulkan.families,
+            &[
+                Family::ZImage,
+                Family::Klein4,
+                Family::Klein9,
+                Family::Krea2,
+                Family::Qwen21,
+                Family::QwenEdit2511,
+                Family::Moss,
+            ]
+        );
+        assert!(vulkan.loras && vulkan.edit && !vulkan.enhance && vulkan.upscale && !vulkan.variety);
         assert!(vulkan.progress && vulkan.cancel);
 
+        assert!(family_supports_edit(BackendKind::Vulkan, Family::Klein4));
         assert!(family_supports_edit(BackendKind::Vulkan, Family::Klein9));
         assert!(family_supports_edit(BackendKind::Vulkan, Family::Krea2));
+        assert!(family_supports_edit(BackendKind::Vulkan, Family::Qwen21));
         assert!(family_supports_edit(BackendKind::Vulkan, Family::QwenEdit2511));
         assert!(!family_supports_edit(BackendKind::Vulkan, Family::ZImage));
+        assert!(!family_supports_edit(BackendKind::Vulkan, Family::Moss));
 
         assert!(family_supports_lora(BackendKind::Vulkan, Family::Klein9));
         assert!(family_supports_lora(BackendKind::Vulkan, Family::Krea2));
+        assert!(!family_supports_lora(BackendKind::Vulkan, Family::Klein4));
+        assert!(!family_supports_lora(BackendKind::Vulkan, Family::Qwen21));
+        assert!(!family_supports_lora(BackendKind::Vulkan, Family::Moss));
         assert!(!family_supports_lora(BackendKind::Vulkan, Family::ZImage));
         assert!(!family_supports_lora(BackendKind::Vulkan, Family::QwenEdit2511));
 
+        assert!(family_supports_batch(BackendKind::Vulkan, Family::Klein4));
         assert!(family_supports_batch(BackendKind::Vulkan, Family::Klein9));
         assert!(!family_supports_batch(BackendKind::Vulkan, Family::ZImage));
         assert!(!family_supports_batch(BackendKind::Vulkan, Family::Krea2));
+        assert!(!family_supports_batch(BackendKind::Vulkan, Family::Qwen21));
         assert!(!family_supports_batch(BackendKind::Vulkan, Family::QwenEdit2511));
+        assert!(!family_supports_batch(BackendKind::Vulkan, Family::Moss));
 
         let none = backend_capabilities(BackendKind::None);
         assert!(!none.available);
@@ -1258,7 +1587,7 @@ mod tests {
 
     #[cfg(feature = "vulkan")]
     #[test]
-    fn vulkan_device_opens_and_rejects_unsupported_families() {
+    fn vulkan_device_opens_and_enforces_mode_gating() {
         let backend = BackendDevice::open(BackendKind::Vulkan).expect("Vulkan0 should open on RX 6800");
         assert!(!backend.memory_note().is_empty(), "expected Vulkan0 memory note");
         let files = Files {
@@ -1266,18 +1595,16 @@ mod tests {
             text_encoder: vec![PathBuf::from("unused.gguf")],
             decoder: PathBuf::from("unused.safetensors"),
         };
-        for unsupported in [Family::Moss, Family::Qwen21, Family::Klein4] {
-            let err = match Model::load(unsupported, &files, &backend, AttentionMode::Precise, |_| {}) {
-                Ok(_) => panic!("{unsupported:?} must be unsupported on Vulkan"),
-                Err(e) => e,
-            };
-            assert!(matches!(err, BackendError::Unsupported(_)));
-        }
         let krea_bal_err = match Model::load(Family::Krea2, &files, &backend, AttentionMode::Balanced, |_| {}) {
             Ok(_) => panic!("Krea2 Balanced must be rejected on Vulkan"),
             Err(e) => e,
         };
         assert!(matches!(krea_bal_err, BackendError::Backend(ref msg) if msg.contains("Krea 2")));
+        let qwen_edit_bal_err = match Model::load(Family::QwenEdit2511, &files, &backend, AttentionMode::Balanced, |_| {}) {
+            Ok(_) => panic!("QwenEdit2511 Balanced must be rejected on Vulkan"),
+            Err(e) => e,
+        };
+        assert!(matches!(qwen_edit_bal_err, BackendError::Backend(ref msg) if msg.contains("Qwen Image Edit 2511")));
     }
 
     #[test]
@@ -1290,18 +1617,18 @@ mod tests {
             .expect_err("Krea2 Balanced must be rejected");
         assert!(krea_err.contains("Krea 2"));
 
-        let unsupported_err = attention_mode_supported(BackendKind::Vulkan, Family::Moss, AttentionMode::Precise, Some("Vulkan0"))
-            .expect_err("Moss must be rejected on Vulkan");
-        assert!(unsupported_err.contains("not supported"));
+        let qwen_edit_err = attention_mode_supported(BackendKind::Vulkan, Family::QwenEdit2511, AttentionMode::Fast, Some("Vulkan0"))
+            .expect_err("QwenEdit2511 Fast must be rejected");
+        assert!(qwen_edit_err.contains("Qwen Image Edit 2511"));
 
         #[cfg(feature = "vulkan")]
         if let Some((dev, _)) = crate::sd_ffi::find_vulkan_device() {
-            attention_mode_supported(BackendKind::Vulkan, Family::Klein9, AttentionMode::Precise, Some(&dev))
-                .expect("Klein9 Precise should be supported");
-            attention_mode_supported(BackendKind::Vulkan, Family::Klein9, AttentionMode::Balanced, Some(&dev))
-                .expect("Klein9 Balanced should be supported");
-            attention_mode_supported(BackendKind::Vulkan, Family::Klein9, AttentionMode::Fast, Some(&dev))
-                .expect("Klein9 Fast should be supported");
+            for family in [Family::Klein4, Family::Klein9, Family::Qwen21, Family::Moss] {
+                for mode in AttentionMode::ALL {
+                    attention_mode_supported(BackendKind::Vulkan, family, mode, Some(&dev))
+                        .unwrap_or_else(|e| panic!("{family:?} {mode:?} should be supported: {e}"));
+                }
+            }
             attention_mode_supported(BackendKind::Vulkan, Family::Krea2, AttentionMode::Precise, Some(&dev))
                 .expect("Krea2 Precise should be supported");
             attention_mode_supported(BackendKind::Vulkan, Family::Krea2, AttentionMode::Fast, Some(&dev))
@@ -1613,5 +1940,52 @@ mod tests {
         // Another shape lies inside, and small ones are not made larger for the text encoder.
         assert_eq!(sizes(500, 1000, wide), ((416, 832), (384, 768)));
         assert_eq!(sizes(300, 300, wide), ((832, 832), (288, 288)));
+    }
+
+    #[cfg(feature = "vulkan")]
+    #[test]
+    fn seedvr2_memory_assessment_distinguishes_ram_ws_commit_and_rejects_shortage() {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        let model_bytes = 9 * GIB;
+
+        let healthy = HostMemoryStats {
+            avail_phys_bytes: 24 * GIB,
+            total_phys_bytes: 32 * GIB,
+            avail_commit_bytes: 40 * GIB,
+            working_set_bytes: 1 * GIB,
+            commit_bytes: 2 * GIB,
+        };
+        assert_eq!(assess_seedvr2_memory(1024, 1024, model_bytes, healthy), SeedVr2MemoryAssessment::Ok);
+
+        let low_phys_high_commit = HostMemoryStats {
+            avail_phys_bytes: 18 * GIB,
+            total_phys_bytes: 32 * GIB,
+            avail_commit_bytes: 60 * GIB,
+            working_set_bytes: 2 * GIB,
+            commit_bytes: 12 * GIB,
+        };
+        match assess_seedvr2_memory(2048, 2048, model_bytes, low_phys_high_commit) {
+            SeedVr2MemoryAssessment::Warn(msg) => {
+                assert!(msg.contains("Available RAM"));
+                assert!(msg.contains("Working Set"));
+                assert!(msg.contains("Process Commit"));
+            }
+            other => panic!("expected Warn for low physical RAM with sufficient commit, got {other:?}"),
+        }
+
+        let simulated_shortage = HostMemoryStats {
+            avail_phys_bytes: 4 * GIB,
+            total_phys_bytes: 16 * GIB,
+            avail_commit_bytes: 10 * GIB,
+            working_set_bytes: 3 * GIB,
+            commit_bytes: 8 * GIB,
+        };
+        match assess_seedvr2_memory(2048, 2048, model_bytes, simulated_shortage) {
+            SeedVr2MemoryAssessment::Reject(msg) => {
+                assert!(msg.contains("Insufficient memory budget"));
+                assert!(BackendError::Backend(msg).is_full());
+            }
+            other => panic!("expected Reject for simulated commit shortage, got {other:?}"),
+        }
     }
 }

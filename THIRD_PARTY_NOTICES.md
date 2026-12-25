@@ -7,7 +7,8 @@ This portable Windows-x64 AMD/Vulkan release distributes the following third-par
 
 ## 1. stable-diffusion.cpp
 - **Upstream:** https://github.com/leejet/stable-diffusion.cpp
-- **Pinned Commit:** `43c763e8e1ea88b6fa50a0fa32d420c58ae027ff`
+- **Pinned Commit:** `e41fd98b81da4239be21ed95f81e2702bced258c`
+- **Local Patches Applied:** `scripts/patches/k06_sd_modes.patch` (SHA-256: `9633CD57BF9938D80AD3A6FFA43F172A8A16F04BEB0612BCB2F3B963D123FD3A`, MIT License; adds `Precise`/`Balanced`/`Fast` attention mode gating, `sd_attn_type_supported`, and DGL/SeedVR2 runtime bindings)
 - **Distributed Artifact:** `stable-diffusion.dll`
 - **License:** MIT License
 
@@ -40,6 +41,7 @@ SOFTWARE.
 ## 2. ggml (Submodule of stable-diffusion.cpp)
 - **Upstream:** https://github.com/ggml-org/ggml
 - **Pinned Commit:** `26f3353cd91d165d3668419079b8e79e33454747`
+- **Local Patches Applied:** `scripts/patches/k06_ggml_combined.patch` (SHA-256: `546493B06C476E268CA4866E3E6A162AB729FDD73F2FE2501D4918E1FF4CDF22`, MIT License; K01 fused `SCALE`, K03 FP16 attention scores, K04 Wave32 scalar Flash Attention)
 - **Distributed Artifact:** Statically linked into `stable-diffusion.dll`
 - **License:** MIT License (Copyright (c) 2023-2024 The ggml authors)
 
@@ -63,4 +65,5 @@ SOFTWARE.
 
 ## 5. System / Driver Dependencies (Not Bundled)
 - `vulkan-1.dll`: Provided by the system's Vulkan ICD Loader / AMD GPU Driver.
-- `KERNEL32.dll`, `ADVAPI32.dll`, `USER32.dll`, `GDI32.dll`, `SHELL32.dll`, `OLE32.dll`, UCRT (`api-ms-win-crt-*.dll`): Windows OS system libraries.
+## 6. Bundled Tokenizer Assets
+- `crates/krea2/assets/qwen-tokenizer.json`, `crates/krea2/assets/qwen35-tokenizer.json`: Apache License, Version 2.0 (see `crates/krea2/assets/diffusers-LICENSE.txt`).
