@@ -268,11 +268,12 @@ Then, for each character:
 |---|---|
 | Somebody else | The name of the RefMod is missing in the prompt. Click **Put the name in** |
 | Somebody famous, or a mix of two people | The model knows the name. Give the RefMod one of its own, such as `Br4m` in place of `Bram` |
-| Someone similar, but not the same person | The LoRA isn't on. Click **Keep the same face, adds a LoRA**, and leave it at 1.00 |
+| Someone similar, but not the same person | The LoRA isn't on. Click **Keep the same face, adds a LoRA**. If it is on at 1.00 already, set it to 1.20. In our tests, more than that didn't help |
 | The button isn't there, and no LoRA either | Artmancer hasn't found the file. It must have `edit` in its name, and lie in one of the folders in Settings, **Folders** |
 | Noise or a broken image | Two editing LoRAs are on at the same time. Take one off |
 | Always the same portrait | Say what the character does, where, and how much is in view: `sits on a bench, seen from far away` |
 | The same hair every time | Describe the hair you want in the **Character** panel, or put another picture first |
+| The body isn't right | The model makes up what the first picture doesn't show. Choose a **Build** in the **Character** panel, under **Body**, or put a picture first that shows more than the face |
 | The same clothes every time | Name others: `wearing a red raincoat` |
 | The face is still off | Switch **Enhance prompt** off, and use few words. Use a better first picture: larger, sharper, from the front. Or try another seed |
 | Worse in large images | The LoRA's maker advises 2 megapixels at most, such as 1664 × 1216. Make it larger afterwards with [Upscale](#upscaling) |
