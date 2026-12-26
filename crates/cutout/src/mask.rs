@@ -15,6 +15,8 @@ pub enum Wanted {
     Face,
     Hair,
     Clothes,
+    /// Everybody who is there, with all they wear and hold.
+    People,
 }
 
 impl Wanted {
@@ -24,6 +26,7 @@ impl Wanted {
             Wanted::Face => &[Part::Face],
             Wanted::Hair => &[Part::Hair],
             Wanted::Clothes => &[Part::Clothes],
+            Wanted::People => &PERSON,
         }
     }
 
@@ -32,7 +35,8 @@ impl Wanted {
     fn holes(self) -> f32 {
         match self {
             Wanted::Head | Wanted::Face => 1.0,
-            Wanted::Hair => 0.01,
+            // Between an arm and the body, one can see through.
+            Wanted::Hair | Wanted::People => 0.01,
             Wanted::Clothes => 0.03,
         }
     }
@@ -41,7 +45,7 @@ impl Wanted {
     fn least(self) -> f32 {
         match self {
             Wanted::Head | Wanted::Face | Wanted::Hair => 0.25,
-            Wanted::Clothes => 0.05,
+            Wanted::Clothes | Wanted::People => 0.05,
         }
     }
 }
@@ -216,6 +220,69 @@ fn paste([w, h]: [u32; 2], [x, y, width, height]: Area, sure: &[f32], on: &[bool
     mask
 }
 
+/// Lets a mask follow the outlines in its picture, softly: a guided filter (He, Sun and Tang).
+/// For cutting something out, where a rough line would show.
+pub fn refined(picture: &RgbImage, mask: &GrayImage) -> GrayImage {
+    /// The filter works on a copy with no side longer than this.
+    const SMALL: u32 = 1024;
+    /// How far around it looks, in shares of the longer side, and how flat a place may be.
+    const FAR: f32 = 0.008;
+    const FLAT: f32 = 1e-4;
+    /// What is nearly nothing or nearly all becomes just that.
+    const HAZE: f32 = 0.15;
+    let (w, h) = mask.dimensions();
+    let grey = |p: &image::Rgb<u8>| (0.299 * p.0[0] as f32 + 0.587 * p.0[1] as f32 + 0.114 * p.0[2] as f32) / 255.0;
+    let scale = (SMALL as f32 / w.max(h) as f32).min(1.0);
+    let (sw, sh) = (((w as f32 * scale) as u32).max(1), ((h as f32 * scale) as u32).max(1));
+    let guide: Vec<f32> = resize(picture, sw, sh, FilterType::Triangle).pixels().map(grey).collect();
+    let wanted: Vec<f32> = resize(mask, sw, sh, FilterType::Triangle).iter().map(|v| *v as f32 / 255.0).collect();
+    let far = ((SMALL as f32 * FAR) as usize).max(2);
+    let mean = |v: Vec<f32>| boxed(&v, sw as usize, sh as usize, far);
+    let both = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(a, b)| a * b).collect::<Vec<f32>>();
+    let clear = |v: f32| ((v - HAZE) / (1.0 - 2.0 * HAZE)).clamp(0.0, 1.0);
+    let mg = mean(guide.clone());
+    let gg = mean(both(&guide, &guide));
+    let lines = |wanted: &[f32]| {
+        let (mw, gw) = (mean(wanted.to_vec()), mean(both(&guide, wanted)));
+        let slope: Vec<f32> = (0..mg.len()).map(|i| (gw[i] - mg[i] * mw[i]) / (gg[i] - mg[i] * mg[i] + FLAT)).collect();
+        let start: Vec<f32> = (0..mg.len()).map(|i| mw[i] - slope[i] * mg[i]).collect();
+        (mean(slope), mean(start))
+    };
+    // Twice: the first pass finds the outline, the second one starts from it.
+    let (slope, start) = lines(&wanted);
+    let closer: Vec<f32> = (0..guide.len()).map(|i| clear(slope[i] * guide[i] + start[i])).collect();
+    let (slope, start) = lines(&closer);
+    let at = |v: &[f32], x: f32, y: f32| {
+        let (x, y) = (x.clamp(0.0, sw as f32 - 1.0), y.clamp(0.0, sh as f32 - 1.0));
+        let (x0, y0) = (x as usize, y as usize);
+        let (x1, y1) = ((x0 + 1).min(sw as usize - 1), (y0 + 1).min(sh as usize - 1));
+        let (fx, fy) = (x - x0 as f32, y - y0 as f32);
+        let row = |y: usize| v[y * sw as usize + x0] * (1.0 - fx) + v[y * sw as usize + x1] * fx;
+        row(y0) * (1.0 - fy) + row(y1) * fy
+    };
+    GrayImage::from_fn(w, h, |x, y| {
+        let (sx, sy) = ((x as f32 + 0.5) * sw as f32 / w as f32 - 0.5, (y as f32 + 0.5) * sh as f32 / h as f32 - 0.5);
+        let v = at(&slope, sx, sy) * grey(picture.get_pixel(x, y)) + at(&start, sx, sy);
+        Luma([(clear(v) * 255.0).round() as u8])
+    })
+}
+
+/// The mean of all that is at most `far` away, up and down and to the sides.
+fn boxed(v: &[f32], w: usize, h: usize, far: usize) -> Vec<f32> {
+    let line = |get: &dyn Fn(usize) -> f32, n: usize, put: &mut dyn FnMut(usize, f32)| {
+        let mut sums = vec![0f64; n + 1];
+        (0..n).for_each(|i| sums[i + 1] = sums[i] + get(i) as f64);
+        for i in 0..n {
+            let (a, b) = (i.saturating_sub(far), (i + far + 1).min(n));
+            put(i, ((sums[b] - sums[a]) / (b - a) as f64) as f32);
+        }
+    };
+    let (mut across, mut out) = (vec![0.0; v.len()], vec![0.0; v.len()]);
+    (0..h).for_each(|y| line(&|x| v[y * w + x], w, &mut |x, m| across[y * w + x] = m));
+    (0..w).for_each(|x| line(&|y| across[y * w + x], h, &mut |y, m| out[y * w + x] = m));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -269,6 +336,17 @@ mod tests {
         }
         with_beard(&mut face, &hair);
         assert_eq!(face.iter().filter(|s| **s >= 0.5).count(), 75 * 80);
+    }
+
+    #[test]
+    fn a_rough_line_follows_the_picture() {
+        // A dark figure on a bright wall, and a mask that is a few pixels off.
+        let picture = RgbImage::from_fn(400, 300, |x, _| image::Rgb([if x < 200 { 30 } else { 220 }; 3]));
+        let mask = GrayImage::from_fn(400, 300, |x, _| Luma([if x < 205 { 255 } else { 0 }]));
+        let fine = refined(&picture, &mask);
+        assert!(fine.get_pixel(190, 150).0[0] > 240 && fine.get_pixel(198, 150).0[0] > 200);
+        assert!(fine.get_pixel(202, 150).0[0] < 100 && fine.get_pixel(230, 150).0[0] < 10, "{:?}", fine.get_pixel(202, 150));
+        assert_eq!((fine.get_pixel(20, 20).0[0], fine.get_pixel(380, 280).0[0]), (255, 0));
     }
 
     #[test]

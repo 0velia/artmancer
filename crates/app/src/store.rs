@@ -223,6 +223,8 @@ pub struct Settings {
     /// These two are not remembered: every start shows both panels.
     #[serde(skip)]
     pub hide_sidebar: bool,
+    /// Studio is open in place of Canvas.
+    pub studio: bool,
     #[serde(skip)]
     pub hide_prompt: bool,
     /// A text model writes a full prompt first.

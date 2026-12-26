@@ -20,7 +20,7 @@ const CREDITS: [(&str, &[Credit]); 5] = [
             ("FLUX.2 Klein", "Black Forest Labs", "Images. The 9B is not for commercial use", "4B: Apache 2.0", "https://github.com/black-forest-labs/flux2"),
             ("SeedVR2", "ByteDance Seed", "Upscale", "Apache 2.0", "https://github.com/ByteDance-Seed/SeedVR"),
             ("Kandinsky ImageSR 2.0", "Kandinsky Lab", "Upscale", "MIT", "https://github.com/kandinskylab/kandinsky-image-sr"),
-            ("MediaPipe Selfie Multiclass", "Google", "Finds the face, hair and clothes for a RefMod", "Apache 2.0", "https://ai.google.dev/edge/mediapipe/solutions/vision/image_segmenter"),
+            ("MediaPipe Selfie Multiclass", "Google", "Finds people, faces, hair and clothes", "Apache 2.0", "https://ai.google.dev/edge/mediapipe/solutions/vision/image_segmenter"),
             ("Qwen3, Qwen3-VL and Qwen3.5", "Qwen", "Reading and writing prompts", "Apache 2.0", "https://github.com/QwenLM"),
         ],
     ),
@@ -34,10 +34,11 @@ const CREDITS: [(&str, &[Credit]); 5] = [
     (
         "Ideas and texts from the ComfyUI community",
         &[
-            ("ComfyUI-Pixaroma", "pixaroma", "Styles, instructions for Enhance prompt, Prompt boost, image sizes", "MIT", "https://github.com/pixaroma/ComfyUI-Pixaroma"),
+            ("ComfyUI-Pixaroma", "pixaroma", "Styles, instructions for Enhance prompt, Prompt boost, image sizes, the idea to compose a scene", "MIT", "https://github.com/pixaroma/ComfyUI-Pixaroma"),
             ("ComfyUI-Krea2T-Enhancer", "capitan01R", "The method behind Prompt boost", "MIT", "https://github.com/capitan01R/ComfyUI-Krea2T-Enhancer"),
             ("Krea 2 Identity Edit", "conradlocke", "How Krea 2 edits images. Its LoRAs are not part of the app", "See its page", "https://huggingface.co/conradlocke/krea2-identity-edit"),
             ("comfyui-krea2edit", "lbouaraba", "The method behind editing with Krea 2", "Apache 2.0", "https://github.com/lbouaraba/comfyui-krea2edit"),
+            ("ComfyUI_VNCCS_Utils", "AHEKOT", "The idea of Studio: layers, cutting out, blending", "MIT", "https://github.com/AHEKOT/ComfyUI_VNCCS_Utils"),
             ("Nougan_Nodes", "Winnougan", "RefMods: the idea and the file format", "MIT", "https://github.com/Winnougan/Nougan_Nodes"),
             ("ComfyUI-CharacterArchitect", "InspectaGadget", "The lists and rules of Character", "MIT", "https://github.com/InspectaGadget/ComfyUI-CharacterArchitect"),
             ("comfyui-identity-forge", "EnragedAntelope", "The archetypes and costumes of Character and Gambit", "MIT", "https://github.com/EnragedAntelope/comfyui-identity-forge"),

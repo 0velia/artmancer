@@ -26,6 +26,7 @@ mod refmod_panel;
 mod refmods;
 mod sizes;
 mod store;
+mod studio;
 mod styles;
 mod tasks;
 mod theme;

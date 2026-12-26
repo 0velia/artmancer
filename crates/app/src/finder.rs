@@ -50,6 +50,8 @@ pub type Found = (RgbImage, Result<Option<GrayImage>, String>);
 
 pub struct Finder {
     wanted: Wanted,
+    /// The outline follows the picture, for cutting it out.
+    fine: bool,
     step: Step,
     all: usize,
     done: usize,
@@ -62,10 +64,10 @@ enum Step {
 }
 
 impl Finder {
-    pub fn start(ctx: &Context, pictures: Vec<RgbImage>, wanted: Wanted) -> Self {
+    pub fn start(ctx: &Context, pictures: Vec<RgbImage>, wanted: Wanted, fine: bool) -> Self {
         let all = pictures.len();
-        let step = if ready() { look(ctx, pictures, wanted) } else { Step::Fetch(Download::start(&model(), store::models()), pictures) };
-        Self { wanted, step, all, done: 0 }
+        let step = if ready() { look(ctx, pictures, wanted, fine) } else { Step::Fetch(Download::start(&model(), store::models()), pictures) };
+        Self { wanted, fine, step, all, done: 0 }
     }
 
     /// What it does right now.
@@ -88,7 +90,7 @@ impl Finder {
                 return Ok((Vec::new(), false));
             }
             match d.progress().phase {
-                Phase::Done => self.step = look(ctx, std::mem::take(pictures), self.wanted),
+                Phase::Done => self.step = look(ctx, std::mem::take(pictures), self.wanted, self.fine),
                 Phase::Failed(e) => return Err(e),
                 _ => return Err("The download was stopped.".into()),
             }
@@ -108,13 +110,14 @@ impl Finder {
 }
 
 /// On a thread of its own. Each takes about a second on the processor.
-fn look(ctx: &Context, pictures: Vec<RgbImage>, wanted: Wanted) -> Step {
+fn look(ctx: &Context, pictures: Vec<RgbImage>, wanted: Wanted, fine: bool) -> Step {
     let (out, inbox) = channel();
     let ctx = ctx.clone();
     std::thread::spawn(move || {
         let model = Cutout::open(&file()).map_err(|e| e.to_string());
         for picture in pictures {
             let found = model.as_ref().map_err(String::clone).and_then(|c| c.mask(&picture, wanted).map_err(|e| e.to_string()));
+            let found = found.map(|m| m.map(|m| if fine { cutout::refined(&picture, &m) } else { m }));
             if let Err(e) = &found {
                 store::log(&format!("finding {wanted:?} failed: {e}"));
             }

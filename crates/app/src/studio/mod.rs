@@ -1,0 +1,1157 @@
+//! Studio: a scene is put together from pictures on top of each other, and a model makes one
+//! image of it. The idea to compose first and to blend later is Pixaroma's (Image Composer,
+//! MIT) and VNCCS's (UniCanvas, MIT). The code is our own.
+
+mod scene;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, Receiver, TryRecvError};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use cutout::Wanted;
+use eframe::egui::{
+    self, Align, Align2, Color32, ColorImage, Context, CursorIcon, FontId, Key, Layout, Modifiers, PointerButton, Popup, Pos2, Rect, RichText, Sense, Stroke, TextureHandle, TextureOptions, UiBuilder, Vec2,
+};
+use image::{GrayImage, RgbImage, RgbaImage};
+
+use crate::app::{action, choices, fit, icon_button, rail, shape_chip, size_row};
+use crate::finder::Finder;
+use crate::gallery;
+use crate::icons::{self, Icon};
+use crate::painter::Painter;
+use crate::sizes::{self, Size};
+use crate::store;
+use crate::theme;
+use scene::{Layer, Scene};
+
+/// How many times one can go back.
+const BACK: usize = 60;
+/// Layers are drawn with no side longer than this. The image is made from the whole picture.
+const SHARP: u32 = 1536;
+const TOOLS: f32 = 96.0;
+const LAYERS: f32 = 328.0;
+/// The words below the stage.
+const WORDS: f32 = 104.0;
+const ROW: f32 = 60.0;
+/// How near the pointer has to be to a handle.
+const NEAR: f32 = 13.0;
+/// How far the handle to turn it stands above a layer.
+const ABOVE: f32 = 28.0;
+/// The scene is kept by itself when nothing has changed for so long.
+const REST: Duration = Duration::from_secs(4);
+const ENDING: &str = "scene";
+
+/// What the model is asked to do with the scene, before the words of the user.
+const BLEND: &str = "Turn this collage into one seamless image. Keep every person and every object at the same place, with the same size, pose, face and clothes, and keep the background. Match the light, the shadows, the reflections, the colours and the sharpness of everything, so that nothing looks cut out and pasted.";
+
+/// What is asked of the model that blends.
+pub fn wish(words: &str) -> String {
+    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    if words.is_empty() { BLEND.into() } else { format!("{BLEND} {words}") }
+}
+
+const CUTS: [(Wanted, &str); 5] = [(Wanted::People, "The person"), (Wanted::Head, "Face and hair"), (Wanted::Face, "Only the face"), (Wanted::Hair, "Only the hair"), (Wanted::Clothes, "Only the clothes")];
+
+/// How a layer looks on the stage, and what it was made from.
+struct Look {
+    from: (usize, usize, [u32; 4]),
+    small: Layer,
+    soft: f32,
+    texture: TextureHandle,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Part {
+    Inside,
+    Corner,
+    Turn,
+}
+
+/// What the pointer holds: the layer as it was, and where it was taken.
+struct Grab {
+    layer: Layer,
+    part: Part,
+    from: [f32; 2],
+}
+
+/// The image that was made of the scene.
+struct Made {
+    texture: TextureHandle,
+    file: Option<PathBuf>,
+}
+
+type Read = Result<(String, RgbaImage), String>;
+/// Without a file it is the last one, which comes back by itself.
+type Opened = (Option<PathBuf>, Result<Scene, String>);
+/// Paints how far a new image is.
+type Making<'a> = Option<&'a dyn Fn(&egui::Painter, Rect)>;
+
+#[derive(Default)]
+pub struct Studio {
+    scene: Scene,
+    /// Its file, once it has one.
+    file: Option<PathBuf>,
+    pub words: String,
+    /// As it was when the pointer let go the last time.
+    settled: Scene,
+    before: Vec<Scene>,
+    after: Vec<Scene>,
+    picked: Option<u64>,
+    looks: BTreeMap<u64, Look>,
+    grab: Option<Grab>,
+    /// The new name of a layer, while it is typed.
+    naming: Option<(u64, String)>,
+    /// `None` fits the scene to its place.
+    zoom: Option<f32>,
+    offset: Vec2,
+    reading: Vec<Receiver<Read>>,
+    opening: Option<Receiver<Opened>>,
+    finder: Option<(u64, Finder)>,
+    painter: Option<(u64, Painter)>,
+    made: Option<Made>,
+    /// The last scene was asked for.
+    began: bool,
+    /// When it changed, if that is not kept yet.
+    changed: Option<Instant>,
+    keeping: Option<Receiver<Result<(), String>>>,
+    saving: Option<Receiver<Result<(), String>>>,
+    /// Scenes in the folder, read when the menu opens.
+    all: Option<Vec<(PathBuf, String, Option<TextureHandle>)>>,
+    problem: Option<String>,
+    said: Option<(&'static str, Instant)>,
+}
+
+fn folder() -> PathBuf {
+    store::home().join("user/scenes")
+}
+
+/// The scene that was there when the app was closed.
+fn last() -> PathBuf {
+    store::home().join("user/last.scene")
+}
+
+pub fn is_scene(file: &Path) -> bool {
+    file.extension().is_some_and(|e| e.eq_ignore_ascii_case(ENDING))
+}
+
+/// Without what no file name may have.
+fn file_name(name: &str) -> String {
+    let name: String = name.chars().map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { ' ' } else { c }).collect();
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    let name: String = name.trim_matches('.').chars().take(80).collect();
+    if name.trim().is_empty() { "Scene".into() } else { name.trim().into() }
+}
+
+/// What a picture is called as a layer: the start of its prompt, if we made it.
+fn name_for(file: &Path) -> String {
+    let words = gallery::prompt_in(file).unwrap_or_default();
+    let words: Vec<&str> = words.split_whitespace().take(4).collect();
+    let name = if words.is_empty() { file.file_stem().unwrap_or_default().to_string_lossy().into_owned() } else { words.join(" ") };
+    name.trim_end_matches([',', '.', ';', ':']).chars().take(40).collect()
+}
+
+fn rgb(picture: &RgbaImage) -> RgbImage {
+    RgbImage::from_fn(picture.width(), picture.height(), |x, y| {
+        // Where nothing is there may be any colour.
+        let [r, g, b, a] = picture.get_pixel(x, y).0.map(u32::from);
+        image::Rgb([r, g, b].map(|c| ((c * a + scene::BACK as u32 * (255 - a)) / 255) as u8))
+    })
+}
+
+impl Studio {
+    pub fn is_empty(&self) -> bool {
+        !self.scene.layers.iter().any(|l| l.shown && l.opacity > 0.0)
+    }
+
+    pub fn size(&self) -> Size {
+        self.scene.size
+    }
+
+    /// While this is open, it lies over everything.
+    pub fn covers(&self) -> bool {
+        self.painter.is_some()
+    }
+
+    /// The scene as a file, for the model.
+    pub fn flat(&self) -> Result<PathBuf, String> {
+        let file = store::home().join("user/scene.png");
+        std::fs::create_dir_all(store::home().join("user")).map_err(|e| e.to_string())?;
+        let img = self.scene.flat();
+        store::write_png(&file, &img, img.width(), img.height(), "", "", "").map_err(|e| e.to_string())?;
+        Ok(file)
+    }
+
+    pub fn made(&mut self, texture: TextureHandle, file: Option<PathBuf>) {
+        self.made = Some(Made { texture, file });
+    }
+
+    /// Something new is being made.
+    pub fn begin(&mut self) {
+        (self.made, self.problem) = (None, None);
+    }
+
+    /// Each becomes a layer, a scene becomes the scene.
+    pub fn add_files(&mut self, ctx: &Context, files: Vec<PathBuf>) {
+        let (scenes, pictures): (Vec<_>, Vec<_>) = files.into_iter().partition(|f| is_scene(f));
+        if let Some(f) = scenes.into_iter().next() {
+            self.open(ctx, f);
+        }
+        if pictures.is_empty() {
+            return;
+        }
+        self.problem = None;
+        let (out, inbox) = channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            for f in pictures {
+                let read = gallery::open(&f).map(|i| (name_for(&f), scene::at_most(i.into_rgba8(), scene::LONGEST)));
+                let _ = out.send(read.map_err(|e| format!("{} can't be read: {e}", f.file_name().unwrap_or_default().to_string_lossy())));
+                ctx.request_repaint();
+            }
+        });
+        self.reading.push(inbox);
+    }
+
+    fn open(&mut self, ctx: &Context, file: PathBuf) {
+        let (out, inbox) = channel();
+        let (ctx, file) = (ctx.clone(), Some(file).filter(|f| *f != last()).ok_or(last()));
+        std::thread::spawn(move || {
+            let from = match &file {
+                Ok(f) | Err(f) => f.clone(),
+            };
+            let _ = out.send((file.ok(), Scene::open(&from)));
+            ctx.request_repaint();
+        });
+        self.opening = Some(inbox);
+    }
+
+    fn put_on_stage(&mut self, scene: Scene, file: Option<PathBuf>) {
+        self.scene = scene.clone();
+        self.settled = scene;
+        self.file = file;
+        (self.before, self.after) = (Vec::new(), Vec::new());
+        (self.picked, self.grab, self.naming, self.made, self.finder) = (None, None, None, None, None);
+        (self.zoom, self.offset) = (None, Vec2::ZERO);
+        self.looks.clear();
+    }
+
+    /// What goes on beside the window, once in every frame.
+    pub fn tend(&mut self, ctx: &Context) {
+        if !std::mem::replace(&mut self.began, true) && last().is_file() {
+            self.open(ctx, last());
+        }
+        if let Some((file, scene)) = self.opening.as_ref().and_then(|o| o.try_recv().ok()) {
+            self.opening = None;
+            match scene {
+                Ok(s) => self.put_on_stage(s, file),
+                // Nobody asked for it.
+                Err(e) if file.is_none() => store::log(&format!("the last scene was not opened: {e}")),
+                Err(e) => self.problem = Some(format!("This scene can't be opened: {e}")),
+            }
+        }
+        let mut read = Vec::new();
+        self.reading.retain(|r| loop {
+            match r.try_recv() {
+                Ok(p) => read.push(p),
+                Err(end) => return end == TryRecvError::Empty,
+            }
+        });
+        for r in read {
+            match r {
+                Ok((name, picture)) => {
+                    self.picked = Some(self.scene.add(name, picture));
+                    self.made = None;
+                }
+                Err(e) => self.problem = Some(e),
+            }
+        }
+        self.tend_finder(ctx);
+        if let Some((id, mut painter)) = self.painter.take() {
+            if painter.show(ctx) {
+                self.painter = Some((id, painter));
+            } else {
+                let mask = painter.done().1.map(|p| p.mask.0);
+                if let Some(l) = self.scene.layer_mut(id) {
+                    let (w, h) = l.picture.dimensions();
+                    let mask = mask.map(|m| if m.dimensions() == (w, h) { m } else { image::imageops::resize(&m, w, h, image::imageops::FilterType::Triangle) });
+                    l.set_cut(mask);
+                }
+            }
+        }
+        for (inbox, words) in [(&mut self.keeping, None), (&mut self.saving, Some("Saved"))] {
+            if let Some(done) = inbox.as_ref().and_then(|k| k.try_recv().ok()) {
+                *inbox = None;
+                match done {
+                    Ok(()) => self.said = words.map(|w| (w, Instant::now())).or(self.said),
+                    Err(e) => self.problem = Some(format!("The scene could not be saved: {e}")),
+                }
+            }
+        }
+        self.settle(ctx);
+    }
+
+    fn tend_finder(&mut self, ctx: &Context) {
+        let Some((id, finder)) = &mut self.finder else { return };
+        let id = *id;
+        match finder.tend(ctx) {
+            Ok((found, done)) => {
+                if done {
+                    self.finder = None;
+                }
+                for (_, mask) in found {
+                    match mask {
+                        Ok(Some(mask)) => {
+                            if let Some(l) = self.scene.layer_mut(id) {
+                                l.set_cut(Some(mask));
+                            }
+                        }
+                        Ok(None) => self.problem = Some("Nothing like that was found in this image. Cut out, By hand always works.".into()),
+                        Err(e) => self.problem = Some(e),
+                    }
+                }
+            }
+            Err(e) => {
+                self.finder = None;
+                self.problem = Some(e);
+            }
+        }
+    }
+
+    /// Once nothing is held or typed, what has changed can be undone, and is kept.
+    fn settle(&mut self, ctx: &Context) {
+        if !ctx.input(|i| i.pointer.any_down()) && self.naming.is_none() && !self.scene.same(&self.settled) {
+            self.before.push(std::mem::replace(&mut self.settled, self.scene.clone()));
+            if self.before.len() > BACK {
+                self.before.remove(0);
+            }
+            self.after.clear();
+            self.changed = Some(Instant::now());
+        }
+        match self.changed {
+            Some(when) if when.elapsed() >= REST && self.keeping.is_none() => {
+                self.changed = None;
+                self.keeping = Some(save(ctx, self.scene.clone(), last()));
+            }
+            Some(_) => ctx.request_repaint_after(REST),
+            None => {}
+        }
+    }
+
+    /// Before the app closes.
+    pub fn keep(&mut self) {
+        if self.changed.take().is_some() {
+            if let Some(k) = self.keeping.take() {
+                let _ = k.recv();
+            }
+            if let Err(e) = self.scene.save(&last()) {
+                store::log(&format!("the last scene was not kept: {e}"));
+            }
+        }
+    }
+
+    fn undo(&mut self, forth: bool) {
+        let (from, to) = if forth { (&mut self.after, &mut self.before) } else { (&mut self.before, &mut self.after) };
+        if let Some(s) = from.pop() {
+            to.push(std::mem::replace(&mut self.scene, s));
+            // No id may be used again.
+            self.scene.follow(&self.settled);
+            self.settled = self.scene.clone();
+            self.changed = Some(Instant::now());
+            self.made = None;
+        }
+    }
+
+    fn save_scene(&mut self, ctx: &Context) {
+        let name = file_name(&self.scene.name);
+        if self.scene.name.trim().is_empty() {
+            self.scene.name = name.clone();
+        }
+        // Its own file is written again, another scene's never.
+        let own = self.file.as_ref().filter(|f| f.file_stem().is_some_and(|s| s.to_string_lossy() == name)).cloned();
+        let file = own.unwrap_or_else(|| {
+            let names = std::iter::once(name.clone()).chain((2..).map(|n| format!("{name} {n}")));
+            names.map(|n| folder().join(format!("{n}.{ENDING}"))).find(|f| !f.exists()).expect("there is no end of numbers")
+        });
+        self.saving = Some(save(ctx, self.scene.clone(), file.clone()));
+        self.file = Some(file);
+    }
+
+    fn cut_out(&mut self, ctx: &Context, wanted: Wanted) {
+        if let Some(l) = self.picked.and_then(|id| self.scene.layer(id)) {
+            self.problem = None;
+            self.finder = Some((l.id, Finder::start(ctx, vec![rgb(&l.picture)], wanted, true)));
+        }
+    }
+
+    fn cut_by_hand(&mut self, ctx: &Context) {
+        if let Some(l) = self.picked.and_then(|id| self.scene.layer(id)) {
+            let old = l.cut.as_ref().map(|c| GrayImage::clone(c));
+            self.painter = Some((l.id, Painter::choosing(ctx, rgb(&l.picture), old, "Paint over what stays. The rest is cut away, and can come back.")));
+        }
+    }
+
+    fn remove(&mut self) {
+        if let Some(id) = self.picked.take() {
+            self.scene.layers.retain(|l| l.id != id);
+        }
+    }
+
+    /// The scene's name and what is done with all of it, for the bar at the top.
+    pub fn top(&mut self, ui: &mut egui::Ui) {
+        let name = egui::TextEdit::singleline(&mut self.scene.name).hint_text("Name this scene").font(FontId::proportional(15.0)).margin(egui::Margin::symmetric(8, 6)).desired_width(160.0);
+        ui.add(name);
+        let ctx = ui.ctx().clone();
+        ui.add_enabled_ui(!self.before.is_empty(), |ui| {
+            if icon_button(ui, "Undo (Ctrl+Z)", &icons::UNDO).clicked() {
+                self.undo(false);
+            }
+        });
+        ui.add_enabled_ui(!self.after.is_empty(), |ui| {
+            if icon_button(ui, "Redo (Ctrl+Y)", &icons::REDO).clicked() {
+                self.undo(true);
+            }
+        });
+        let open = icon_button(ui, "Open a scene", &icons::FOLDER);
+        self.scenes_menu(&open);
+        let busy = self.saving.is_some();
+        ui.add_enabled_ui(!busy && !self.scene.layers.is_empty(), |ui| {
+            if icon_button(ui, "Save this scene, with all its layers (Ctrl+S)", &icons::SAVE).clicked() {
+                self.save_scene(&ctx);
+            }
+        });
+        if icon_button(ui, "Start a new scene. This one can come back with Undo.", &icons::FILE).clicked() {
+            let size = self.scene.size;
+            self.scene.layers.clear();
+            self.scene.name.clear();
+            self.scene.size = size;
+            (self.file, self.picked, self.made) = (None, None, None);
+        }
+        if let Some((words, when)) = self.said {
+            let left = 2.5 - when.elapsed().as_secs_f32();
+            if left > 0.0 {
+                ui.label(RichText::new(words).color(theme::YELLOW));
+                ctx.request_repaint_after(Duration::from_secs_f32(left));
+            } else {
+                self.said = None;
+            }
+        }
+    }
+
+    fn scenes_menu(&mut self, button: &egui::Response) {
+        let mut open = None;
+        let shown = Popup::menu(button).align(egui::RectAlign::BOTTOM_START).gap(6.0).show(|ui| {
+            ui.set_width(280.0);
+            let ctx = ui.ctx().clone();
+            let all = self.all.get_or_insert_with(|| {
+                let mut files: Vec<_> = std::fs::read_dir(folder()).into_iter().flatten().flatten().map(|f| f.path()).filter(|f| is_scene(f)).collect();
+                files.sort_by_key(|f| std::cmp::Reverse(f.metadata().and_then(|m| m.modified()).ok()));
+                files
+                    .into_iter()
+                    .map(|f| {
+                        let small = scene::small_picture(&f).map(|i| ctx.load_texture("scene", gallery::at_most(i, 160), TextureOptions::LINEAR));
+                        (f.clone(), f.file_stem().unwrap_or_default().to_string_lossy().into_owned(), small)
+                    })
+                    .collect()
+            });
+            if all.is_empty() {
+                ui.label(theme::muted("Scenes that you save are listed here."));
+            }
+            egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                for (file, name, small) in all.iter() {
+                    let (rect, r) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 58.0), Sense::click());
+                    if r.hovered() || r.has_focus() {
+                        ui.painter().rect_filled(rect, 0.0, theme::HOVER);
+                    }
+                    if let Some(t) = small {
+                        let place = fit(t.resolution_vec2(), Rect::from_min_size(rect.min + Vec2::splat(4.0), Vec2::new(72.0, 50.0)));
+                        egui::Image::from_texture(t).paint_at(ui, place);
+                    }
+                    let text = Rect::from_min_max(Pos2::new(rect.left() + 88.0, rect.top()), rect.max);
+                    ui.painter().with_clip_rect(text).text(text.left_center(), Align2::LEFT_CENTER, name, FontId::proportional(14.5), theme::TEXT);
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+                    if r.clicked() {
+                        open = Some(file.clone());
+                        ui.close();
+                    }
+                }
+            });
+            if action(ui, &icons::LOAD, "From another folder…", true).clicked() {
+                open = rfd::FileDialog::new().set_title("Open a scene").add_filter("Scene", &[ENDING]).pick_file();
+                ui.close();
+            }
+        });
+        if shown.is_none() {
+            // It may be another list the next time.
+            self.all = None;
+        }
+        if let Some(f) = open {
+            self.open(&button.ctx, f);
+        }
+    }
+
+    /// Everything below the bar at the top. `go` is where the button stands. `making` paints how
+    /// far a new image is, once it is on its way.
+    pub fn show(&mut self, ui: &mut egui::Ui, area: Rect, go: Rect, by: Result<&str, &str>, notice: &mut Option<String>, making: Making) {
+        self.keys(ui.ctx());
+        let part = |name: &'static str, rect: Rect| UiBuilder::new().id_salt(name).max_rect(rect);
+        let tools = Rect::from_min_size(area.min, Vec2::new(TOOLS, area.height() - WORDS));
+        ui.scope_builder(part("studio tools", tools), |ui| self.tools(ui));
+        let right = Rect::from_min_max(Pos2::new(area.right() - LAYERS, area.top()), Pos2::new(area.right(), go.top() - 18.0));
+        ui.painter().rect_filled(right, 0.0, theme::PANEL);
+        ui.scope_builder(part("studio layers", right.shrink2(Vec2::new(16.0, 14.0))), |ui| {
+            ui.shrink_clip_rect(right);
+            self.panel(ui);
+        });
+        let mut stage = Rect::from_min_max(Pos2::new(tools.right() + 16.0, area.top()), Pos2::new(right.left() - 20.0, area.bottom() - WORDS - 16.0));
+        // Ours first: the notice may be about something older.
+        if let Some(text) = self.problem.as_ref().or(notice.as_ref()) {
+            let text = ui.painter().layout(text.clone(), FontId::proportional(15.0), theme::YELLOW, stage.width() - 48.0);
+            stage.max.y -= text.size().y + 14.0;
+            let corner = stage.left_bottom() + Vec2::new(0.0, 12.0);
+            ui.painter().rect_filled(Rect::from_min_size(corner, Vec2::new(4.0, text.size().y)), 0.0, theme::YELLOW);
+            let high = text.size().y;
+            ui.painter().galley(corner + Vec2::new(14.0, 0.0), text, theme::YELLOW);
+            let close = Rect::from_center_size(Pos2::new(stage.right() - 15.0, corner.y + high / 2.0), Vec2::splat(30.0));
+            if ui.scope_builder(part("studio problem", close), |ui| icon_button(ui, "Close", &icons::CLOSE).clicked()).inner {
+                (self.problem, *notice) = (None, None);
+            }
+        }
+        self.stage(ui, stage, making);
+        let words = Rect::from_min_max(Pos2::new(stage.left(), area.bottom() - WORDS), Pos2::new(go.left() - 24.0, area.bottom()));
+        ui.scope_builder(part("studio words", words), |ui| {
+            ui.horizontal(|ui| {
+                match by {
+                    Ok(model) => ui.label(theme::muted(format!("{model} makes one image of your scene. Words are optional."))),
+                    Err(missing) => ui.label(RichText::new(missing).color(theme::WARN)),
+                };
+            });
+            let edit = egui::TextEdit::multiline(&mut self.words).hint_text("Two friends on a rainy neon street at night, a photograph").font(FontId::proportional(16.0)).desired_width(f32::INFINITY).desired_rows(3).margin(egui::Margin::symmetric(12, 8));
+            ui.add(edit);
+        });
+    }
+
+    fn keys(&mut self, ctx: &Context) {
+        if self.covers() {
+            return;
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::S)) && !self.scene.layers.is_empty() && self.saving.is_none() {
+            self.save_scene(ctx);
+        }
+        if ctx.egui_wants_keyboard_input() || Popup::is_any_open(ctx) {
+            return;
+        }
+        let pressed = |m, k| ctx.input_mut(|i| i.consume_key(m, k));
+        if pressed(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z) || pressed(Modifiers::COMMAND, Key::Y) {
+            self.undo(true);
+        } else if pressed(Modifiers::COMMAND, Key::Z) {
+            self.undo(false);
+        }
+        if self.made.is_some() {
+            if pressed(Modifiers::NONE, Key::Escape) {
+                self.made = None;
+            }
+            return;
+        }
+        let Some(id) = self.picked else { return };
+        if pressed(Modifiers::COMMAND, Key::D) {
+            self.picked = self.scene.copy(id);
+        }
+        if pressed(Modifiers::NONE, Key::Delete) || pressed(Modifiers::NONE, Key::Backspace) {
+            self.remove();
+        }
+        if pressed(Modifiers::NONE, Key::Escape) {
+            self.picked = None;
+        }
+        for (key, x, y) in [(Key::ArrowLeft, -1.0, 0.0), (Key::ArrowRight, 1.0, 0.0), (Key::ArrowUp, 0.0, -1.0), (Key::ArrowDown, 0.0, 1.0)] {
+            for (keys, far) in [(Modifiers::SHIFT, 20.0), (Modifiers::NONE, 2.0)] {
+                let times = ctx.input_mut(|i| i.count_and_consume_key(keys, key)) as f32;
+                if let Some(l) = self.scene.layer_mut(id).filter(|_| times > 0.0) {
+                    l.place.at = [l.place.at[0] + x * far * times, l.place.at[1] + y * far * times];
+                }
+            }
+        }
+    }
+
+    fn tools(&mut self, ui: &mut egui::Ui) {
+        ui.spacing_mut().item_spacing.y = 6.0;
+        let ctx = ui.ctx().clone();
+        if tool(ui, &icons::LOAD, "Add image", "Pictures from your computer, each as a layer. You can also drop them on the window.", true).clicked() {
+            self.ask_for_files(&ctx);
+        }
+        let ready = self.picked.is_some() && self.made.is_none();
+        let cut = tool(ui, &icons::SCISSORS, "Cut out", "Keeps a part of the layer and hides the rest", ready && self.finder.is_none());
+        if ready {
+            let mut wanted = None;
+            let mut hand = false;
+            let whole = self.picked.and_then(|id| self.scene.layer(id)).is_some_and(|l| l.cut.is_some());
+            let mut back = false;
+            Popup::menu(&cut).align(egui::RectAlign::RIGHT_START).gap(8.0).show(|ui| {
+                ui.set_width(170.0);
+                for (what, name) in CUTS {
+                    if ui.button(name).clicked() {
+                        wanted = Some(what);
+                    }
+                }
+                ui.separator();
+                hand = ui.button(if whole { "Change it by hand…" } else { "By hand…" }).on_hover_text("Paint over what should stay").clicked();
+                if whole {
+                    back = ui.button("Show all of it again").clicked();
+                }
+            });
+            if let Some(w) = wanted {
+                self.cut_out(&ctx, w);
+            }
+            if hand {
+                self.cut_by_hand(&ctx);
+            }
+            if let (true, Some(l)) = (back, self.picked.and_then(|id| self.scene.layer_mut(id))) {
+                l.set_cut(None);
+            }
+        }
+        if tool(ui, &icons::FLIP, "Flip", "Left becomes right", ready).clicked() {
+            if let Some(l) = self.picked.and_then(|id| self.scene.layer_mut(id)) {
+                l.place.flip = !l.place.flip;
+            }
+        }
+        if tool(ui, &icons::COPY, "Copy", "The same layer once more (Ctrl+D)", ready).clicked() {
+            self.picked = self.picked.and_then(|id| self.scene.copy(id));
+        }
+        if tool(ui, &icons::TRASH, "Delete", "Takes the layer away (Delete)", ready).clicked() {
+            self.remove();
+        }
+    }
+
+    fn ask_for_files(&mut self, ctx: &Context) {
+        let files = rfd::FileDialog::new().set_title("Images for your scene").add_filter("Image", &["png", "jpg", "jpeg", "webp"]).pick_files();
+        self.add_files(ctx, files.unwrap_or_default());
+    }
+
+    fn panel(&mut self, ui: &mut egui::Ui) {
+        let head = |ui: &mut egui::Ui, text: &str| {
+            let text = theme::heavy(ui.painter(), text, 17.0, theme::YELLOW);
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), Sense::hover());
+            ui.painter().galley(rect.left_center() - Vec2::new(0.0, text.size().y / 2.0), text, theme::YELLOW);
+        };
+        ui.horizontal(|ui| {
+            ui.scope(|ui| {
+                ui.set_max_width(110.0);
+                head(ui, "LAYERS");
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let Size { w, h } = self.scene.size;
+                let button = crate::app::dropdown(ui, &format!("{w} × {h}"), theme::TEXT).on_hover_text("The size of the scene, and of your image");
+                self.size_menu(&button);
+            });
+        });
+        // The choices for one layer stay in sight below the list.
+        let below = if self.picked.is_some() { 200.0 } else { 0.0 };
+        let high = (ui.available_height() - below).max(ROW);
+        egui::ScrollArea::vertical().max_height(high).auto_shrink([false, true]).show(ui, |ui| self.list(ui));
+        ui.add_space(6.0);
+        if let Some(l) = self.picked.and_then(|id| self.scene.layer_mut(id)) {
+            let name = l.name.chars().take(18).collect::<String>().to_uppercase();
+            head(ui, &name);
+            let line = |ui: &mut egui::Ui, name: &str, slider: egui::Slider, hint: &str| {
+                ui.horizontal(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(Vec2::new(66.0, 30.0), Sense::hover());
+                    ui.painter().text(rect.left_center(), Align2::LEFT_CENTER, name, FontId::proportional(14.5), theme::MUTED);
+                    ui.spacing_mut().slider_width = ui.available_width() - 66.0;
+                    rail(ui, slider).on_hover_text(hint);
+                });
+            };
+            let mut size = l.place.scale * 100.0;
+            line(ui, "Size", egui::Slider::new(&mut size, 2.0..=400.0).logarithmic(true).suffix("%").max_decimals(0), "100% is one pixel of the picture for one of the scene. Above that it gets blurry.");
+            if size != l.place.scale * 100.0 {
+                l.resize(size / 100.0);
+            }
+            let round = |v: f32| (v + 180.0).rem_euclid(360.0) - 180.0;
+            let before = round(l.place.turn.to_degrees());
+            let mut turn = before;
+            line(ui, "Turn", egui::Slider::new(&mut turn, -180.0..=180.0).suffix("°").max_decimals(0), "You can also pull the handle above it. Hold Shift for steps of 15°.");
+            if turn != before {
+                l.place.turn = turn.to_radians();
+            }
+            let mut solid = l.opacity * 100.0;
+            line(ui, "Opacity", egui::Slider::new(&mut solid, 0.0..=100.0).suffix("%").max_decimals(0), "How solid it is");
+            if solid != l.opacity * 100.0 {
+                l.opacity = solid / 100.0;
+            }
+            line(ui, "Soft edge", egui::Slider::new(&mut l.soft, 0.0..=100.0).max_decimals(0), "Lets its edge fade into what is below");
+        }
+    }
+
+    fn size_menu(&mut self, button: &egui::Response) {
+        let now = self.scene.size;
+        let mut new = None;
+        Popup::menu(button).align(egui::RectAlign::BOTTOM_END).gap(6.0).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+            ui.set_width(300.0);
+            let shape = sizes::shape_of(now);
+            for (r, three) in sizes::SHAPES.chunks(3).enumerate() {
+                ui.columns(3, |uis| {
+                    for (i, s) in three.iter().enumerate() {
+                        if shape_chip(&mut uis[i], *s, shape == Some(r * 3 + i)).clicked() {
+                            // About as large as before.
+                            let far = |s: &Size| (s.megapixels() - now.megapixels()).abs();
+                            new = sizes::of_shape(*s).into_iter().min_by(|a, b| far(a).total_cmp(&far(b)));
+                        }
+                    }
+                });
+            }
+            for s in shape.map(|i| sizes::of_shape(sizes::SHAPES[i])).into_iter().flatten() {
+                if size_row(ui, s, s == now).clicked() {
+                    new = Some(s);
+                }
+            }
+        });
+        if let Some(s) = new.filter(|s| *s != now) {
+            self.scene.set_size(s);
+            self.made = None;
+        }
+    }
+
+    /// The uppermost layer comes first. Pull one up or down to change the order.
+    fn list(&mut self, ui: &mut egui::Ui) {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        if self.scene.layers.is_empty() {
+            ui.label(theme::muted("Nothing here yet. The first image becomes the background."));
+            return;
+        }
+        let count = self.scene.layers.len();
+        let top = ui.cursor().top();
+        let mut put = None;
+        for n in (0..count).rev() {
+            let id = self.scene.layers[n].id;
+            let (rect, r) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW), Sense::hover());
+            let on = self.picked == Some(id);
+            let eye = Rect::from_center_size(Pos2::new(rect.left() + 18.0, rect.center().y), Vec2::splat(30.0));
+            let rest = rect.with_min_x(eye.right());
+            let row = ui.interact(rest, egui::Id::unique(("layer", id)), Sense::click_and_drag());
+            if on || row.hovered() {
+                ui.painter().rect_filled(rect, 0.0, if on { theme::RAISED } else { Color32::from_gray(0x1c) });
+            }
+            if on {
+                ui.painter().rect_filled(rect.with_max_x(rect.left() + 3.0), 0.0, theme::YELLOW);
+            }
+            let l = &mut self.scene.layers[n];
+            let see = ui.interact(eye, egui::Id::unique(("layer shown", id)), Sense::click());
+            see.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, l.shown, "Shown"));
+            let ink = if see.hovered() { theme::TEXT } else if l.shown { theme::YELLOW } else { theme::MUTED };
+            theme::icon(ui.painter(), if l.shown { &icons::EYE } else { &icons::EYE_OFF }, eye.center(), theme::ICON, ink);
+            if see.on_hover_text(if l.shown { "Hide it" } else { "Show it" }).clicked() {
+                l.shown = !l.shown;
+            }
+            let place = Rect::from_min_size(Pos2::new(rest.left() + 4.0, rect.top() + 6.0), Vec2::splat(ROW - 12.0));
+            ui.painter().rect_filled(place, 0.0, Color32::from_gray(0x50));
+            if let Some(look) = self.looks.get(&id) {
+                egui::Image::from_texture(&look.texture).paint_at(ui, fit(look.texture.resolution_vec2(), place));
+            }
+            let text = Rect::from_min_max(Pos2::new(place.right() + 12.0, rect.top()), Pos2::new(rect.right() - 6.0, rect.bottom()));
+            if let Some((_, name)) = self.naming.as_mut().filter(|(i, _)| *i == id) {
+                let edit = ui.put(text.shrink2(Vec2::new(0.0, 15.0)), egui::TextEdit::singleline(name));
+                edit.request_focus();
+                if edit.lost_focus() || ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Escape)) || ui.input(|i| i.pointer.primary_pressed()) && !edit.contains_pointer() {
+                    let name = self.naming.take().map(|n| n.1.trim().to_string()).unwrap_or_default();
+                    if !name.is_empty() {
+                        l.name = name;
+                    }
+                }
+            } else {
+                let p = ui.painter().with_clip_rect(text.intersect(ui.clip_rect()));
+                p.text(Pos2::new(text.left(), text.center().y - 9.0), Align2::LEFT_CENTER, &l.name, FontId::proportional(15.0), if l.shown { theme::TEXT } else { theme::MUTED });
+                let what = if l.cut.is_some() { "Cut out" } else { "Image" };
+                p.text(Pos2::new(text.left(), text.center().y + 10.0), Align2::LEFT_CENTER, what, FontId::proportional(13.0), theme::MUTED);
+            }
+            row.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &self.scene.layers[n].name));
+            if row.double_clicked() {
+                self.naming = Some((id, self.scene.layers[n].name.clone()));
+            }
+            if row.clicked() || row.drag_started() {
+                self.picked = Some(id);
+            }
+            if let (true, Some(at)) = (row.dragged(), row.interact_pointer_pos()) {
+                ui.set_cursor_icon(CursorIcon::Grabbing);
+                let from_top = ((at.y - top) / ROW).floor().clamp(0.0, (count - 1) as f32) as usize;
+                put = Some((id, count - 1 - from_top));
+            }
+            r.on_hover_text("Drag it up or down to change the order. Double-click to rename it.");
+        }
+        if let Some((id, to)) = put {
+            self.scene.put(id, to);
+        }
+    }
+
+    /// Textures for all layers, made again only for what has changed.
+    fn follow_looks(&mut self, ctx: &Context) {
+        self.looks.retain(|id, _| self.scene.layers.iter().any(|l| l.id == *id));
+        for l in &self.scene.layers {
+            let from = (Arc::as_ptr(&l.picture) as usize, l.cut.as_ref().map_or(0, |c| Arc::as_ptr(c) as usize), l.frame);
+            let old = self.looks.get(&l.id);
+            if old.is_some_and(|o| o.from == from && o.soft == l.soft) {
+                continue;
+            }
+            let mut small = old.filter(|o| o.from == from).map_or_else(|| l.small(SHARP), |o| o.small.clone());
+            small.soft = l.soft;
+            let img = small.look();
+            let pixels = img.pixels().map(|p| Color32::from_rgba_premultiplied(p.0[0], p.0[1], p.0[2], p.0[3])).collect();
+            let color = ColorImage::new([img.width() as usize, img.height() as usize], pixels);
+            let options = TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..TextureOptions::LINEAR };
+            let texture = ctx.load_texture("layer", color, options);
+            self.looks.insert(l.id, Look { from, small, soft: l.soft, texture });
+        }
+    }
+
+    fn stage(&mut self, ui: &mut egui::Ui, area: Rect, making: Making) {
+        self.follow_looks(&ui.ctx().clone());
+        ui.painter().rect_filled(area, 0.0, Color32::from_black_alpha(150));
+        let size = Vec2::new(self.scene.size.w as f32, self.scene.size.h as f32);
+        let whole = fit(size, area.shrink(18.0));
+        let least = whole.width() / size.x;
+        let r = ui.interact(area, egui::Id::unique("stage"), Sense::click_and_drag());
+        if let Some(at) = r.hover_pos().filter(|_| making.is_none()) {
+            let turned = ui.input(|i| i.smooth_scroll_delta().y / 300.0 + i.zoom_delta().ln());
+            if turned != 0.0 {
+                let old = self.zoom.unwrap_or(least);
+                let new = (old * turned.exp()).clamp(least, 8.0);
+                // What is under the pointer stays there.
+                let middle = area.center() + self.offset;
+                self.offset += (at - middle) * (1.0 - new / old);
+                self.zoom = (new > least * 1.001).then_some(new);
+            }
+        }
+        if self.zoom.is_none() {
+            self.offset = Vec2::ZERO;
+        }
+        if r.dragged_by(PointerButton::Middle) || r.dragged_by(PointerButton::Secondary) {
+            self.offset += r.drag_delta();
+        }
+        let zoom = self.zoom.unwrap_or(least);
+        let canvas = Rect::from_center_size(area.center() + self.offset, size * zoom);
+        let to_screen = |p: [f32; 2]| canvas.min + Vec2::new(p[0], p[1]) * zoom;
+        let to_scene = |p: Pos2| [(p.x - canvas.min.x) / zoom, (p.y - canvas.min.y) / zoom];
+        let p = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
+        let inside = p.with_clip_rect(canvas.intersect(p.clip_rect()));
+
+        if self.made.is_some() && making.is_none() {
+            return self.show_made(ui, area, canvas);
+        }
+        if self.scene.layers.is_empty() && making.is_none() {
+            return self.invite(ui, canvas, &r);
+        }
+        inside.rect_filled(canvas, 0.0, Color32::from_gray(scene::BACK));
+        let draw = |p: &egui::Painter, l: &Layer, solid: f32| {
+            let Some(look) = self.looks.get(&l.id) else { return };
+            let mut mesh = egui::Mesh::with_texture(look.texture.id());
+            let ink = Color32::from_white_alpha((l.opacity * solid * 255.0).round() as u8);
+            for (at, uv) in l.corners().into_iter().zip([(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]) {
+                mesh.vertices.push(egui::epaint::Vertex { pos: to_screen(at), uv: uv.into(), color: ink });
+            }
+            mesh.indices = vec![0, 1, 2, 0, 2, 3];
+            p.add(mesh);
+        };
+        // What is not in the image can still be seen while it is moved.
+        if let Some(l) = self.picked.and_then(|id| self.scene.layer(id)).filter(|l| l.shown && making.is_none()) {
+            draw(&p, l, 0.22);
+            inside.rect_filled(canvas, 0.0, Color32::from_gray(scene::BACK));
+        }
+        for l in self.scene.layers.iter().filter(|l| l.shown) {
+            draw(&inside, l, 1.0);
+        }
+        if let Some(making) = making {
+            inside.rect_filled(canvas, 0.0, Color32::from_black_alpha(130));
+            return making(&inside, canvas);
+        }
+        let words = self.finder.as_ref().map(|f| f.1.words()).or((!self.reading.is_empty()).then(|| "Reading…".into())).or(self.opening.is_some().then(|| "Opening…".into()));
+        if let Some(text) = words {
+            let text = p.layout_no_wrap(text, FontId::proportional(14.0), theme::TEXT);
+            let around = Rect::from_min_size(canvas.min.max(area.min), text.size() + Vec2::new(20.0, 10.0));
+            p.rect_filled(around, 0.0, Color32::from_black_alpha(200));
+            p.galley(around.min + Vec2::new(10.0, 5.0), text, theme::TEXT);
+        }
+
+        self.hold(ui, &r, to_scene, zoom);
+        if let Some(l) = self.picked.and_then(|id| self.scene.layer(id)) {
+            let corners = l.corners().map(to_screen);
+            let handle = turn_handle(&corners, l.place.flip);
+            let line = Stroke::new(1.5, theme::YELLOW);
+            p.add(egui::Shape::closed_line(corners.to_vec(), line));
+            p.line_segment([(corners[0] + corners[1].to_vec2()) / 2.0, handle], line);
+            for c in corners.into_iter().chain([handle]) {
+                let spot = Rect::from_center_size(c, Vec2::splat(11.0));
+                p.rect_filled(spot, 0.0, theme::INK);
+                p.rect_filled(spot.shrink(2.0), 0.0, theme::YELLOW);
+            }
+        }
+    }
+
+    /// Takes, moves, scales and turns what is under the pointer.
+    fn hold(&mut self, ui: &egui::Ui, r: &egui::Response, to_scene: impl Fn(Pos2) -> [f32; 2], zoom: f32) {
+        let ctx = ui.ctx();
+        let (pressed, down, shift) = ctx.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down(), i.modifiers.shift));
+        if !down {
+            self.grab = None;
+        }
+        let Some(at) = ctx.pointer_latest_pos() else { return };
+        let point = to_scene(at);
+        if r.contains_pointer() && !down || pressed && r.is_pointer_button_down_on() {
+            let near = |c: [f32; 2]| (c[0] - point[0]).hypot(c[1] - point[1]) * zoom < NEAR;
+            let picked = self.picked.and_then(|id| self.scene.layer(id));
+            let part = picked.and_then(|l| {
+                let corners = l.corners();
+                let handle = turn_handle(&corners.map(|c| Pos2::new(c[0], c[1]) * zoom), l.place.flip) / zoom;
+                if near([handle.x, handle.y]) {
+                    Some(Part::Turn)
+                } else {
+                    corners.into_iter().any(near).then_some(Part::Corner)
+                }
+            });
+            let under = self.scene.at(point);
+            ctx.set_cursor_icon(match (part, under) {
+                (Some(Part::Turn), _) => CursorIcon::Alias,
+                (Some(_), _) => CursorIcon::ResizeNwSe,
+                (None, Some(_)) => CursorIcon::Move,
+                _ => CursorIcon::Default,
+            });
+            if pressed {
+                ctx.memory_mut(|m| m.stop_text_input());
+                if part.is_none() {
+                    self.picked = under;
+                }
+                let layer = self.picked.and_then(|id| self.scene.layer(id)).cloned();
+                self.grab = layer.map(|layer| Grab { layer, part: part.unwrap_or(Part::Inside), from: point });
+            }
+        }
+        let Some(g) = &self.grab else { return };
+        let Some(l) = self.scene.layer_mut(g.layer.id) else { return };
+        let old = g.layer.place;
+        let from_middle = |p: [f32; 2]| Vec2::new(p[0] - old.at[0], p[1] - old.at[1]);
+        match g.part {
+            Part::Inside => {
+                let mut by = Vec2::new(point[0] - g.from[0], point[1] - g.from[1]);
+                if shift {
+                    // Straight, whichever way it goes further.
+                    by = if by.x.abs() > by.y.abs() { Vec2::new(by.x, 0.0) } else { Vec2::new(0.0, by.y) };
+                }
+                // A click alone moves nothing.
+                if by.length() * zoom > 2.0 || l.place.at != old.at {
+                    l.place.at = [old.at[0] + by.x, old.at[1] + by.y];
+                }
+            }
+            Part::Corner => l.resize(old.scale * from_middle(point).length() / from_middle(g.from).length().max(1.0)),
+            Part::Turn => {
+                let turn = old.turn + from_middle(point).angle() - from_middle(g.from).angle();
+                let step = 15f32.to_radians();
+                l.place.turn = if shift { (turn / step).round() * step } else { turn };
+            }
+        }
+    }
+
+    /// An empty stage.
+    fn invite(&mut self, ui: &mut egui::Ui, canvas: Rect, r: &egui::Response) {
+        theme::brackets(ui.painter(), canvas, theme::YELLOW);
+        let busy = !self.reading.is_empty() || self.opening.is_some();
+        let (large, small) = if busy { ("ONE MOMENT", "") } else { ("BUILD A SCENE", "Drop images here, or click to choose them. The first one becomes the background.") };
+        let text = theme::heavy(ui.painter(), large, 30.0, theme::YELLOW);
+        ui.painter().galley(canvas.center() - Vec2::new(text.size().x / 2.0, text.size().y), text, theme::YELLOW);
+        ui.painter().text(canvas.center() + Vec2::new(0.0, 14.0), Align2::CENTER_TOP, small, FontId::proportional(15.0), theme::MUTED);
+        if r.hovered() && !busy {
+            ui.set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if r.clicked() && !busy {
+            self.ask_for_files(&ui.ctx().clone());
+        }
+    }
+
+    /// The new image, in the place of the scene.
+    fn show_made(&mut self, ui: &mut egui::Ui, area: Rect, canvas: Rect) {
+        let Some(made) = &self.made else { return };
+        let p = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
+        let place = fit(made.texture.resolution_vec2(), canvas);
+        p.image(made.texture.id(), place, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+        let bar = Rect::from_min_max(Pos2::new(place.left().max(area.left()), place.bottom().min(area.bottom()) - 44.0), Pos2::new(place.right().min(area.right()), place.bottom().min(area.bottom())));
+        p.rect_filled(bar, 0.0, Color32::from_black_alpha(200));
+        let (mut back, mut join) = (false, None);
+        ui.scope_builder(UiBuilder::new().id_salt("studio made").max_rect(bar.shrink2(Vec2::new(8.0, 7.0))), |ui| {
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                back = action(ui, &icons::UNDO, "Back to the scene", true).on_hover_text("Everything is still there (Esc)").clicked();
+                if let Some(f) = &made.file {
+                    if action(ui, &icons::PLUS, "Add as a layer", true).on_hover_text("On top of the scene, to go on from here").clicked() {
+                        join = Some(f.clone());
+                    }
+                }
+                ui.label(theme::muted("It is in your gallery, too."));
+            });
+        });
+        if let Some(f) = join {
+            self.add_files(&ui.ctx().clone(), vec![f]);
+        }
+        if back {
+            self.made = None;
+        }
+    }
+
+    /// A scene to look at, without a click.
+    #[cfg(debug_assertions)]
+    pub fn demo(&mut self, ctx: &Context, files: &[PathBuf], mode: &str) {
+        self.began = true;
+        for (i, f) in files.iter().enumerate() {
+            let id = self.scene.add(name_for(f), gallery::open(f).expect("a picture").into_rgba8());
+            if i > 0 {
+                let wide = self.scene.size.w as f32;
+                let far = wide * (0.2 + 0.4 * i as f32 / files.len() as f32);
+                let l = self.scene.layer_mut(id).expect("just added");
+                l.place.at[0] += far - wide * 0.35;
+                l.place.turn = if mode == "studio-turned" { 0.2 } else { 0.0 };
+                self.picked = Some(id);
+            }
+        }
+        self.scene.name = if files.is_empty() { String::new() } else { "Rainy night".into() };
+        self.words = if files.is_empty() { String::new() } else { "a woman in a green raincoat on a rainy neon street at night, a photograph".into() };
+        if let (Some(id), "studio-cut") = (self.picked, mode) {
+            // Beside the middle, on the ground.
+            let Size { w, h } = self.scene.size;
+            let l = self.scene.layer_mut(id).expect("picked");
+            l.place.at = [w as f32 * 0.33, h as f32 - l.sides()[1] * l.place.scale / 2.0];
+            self.cut_out(ctx, Wanted::People);
+        }
+        self.settled = self.scene.clone();
+    }
+}
+
+/// On a thread of its own: large pictures take a while.
+fn save(ctx: &Context, scene: Scene, to: PathBuf) -> Receiver<Result<(), String>> {
+    let (out, inbox) = channel();
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        let _ = out.send(scene.save(&to));
+        ctx.request_repaint();
+    });
+    inbox
+}
+
+/// Above the middle of the upper edge, in line with it.
+fn turn_handle(corners: &[Pos2; 4], flip: bool) -> Pos2 {
+    let middle = (corners[0] + corners[1].to_vec2()) / 2.0;
+    let along = (corners[1] - corners[0]).normalized() * if flip { -1.0 } else { 1.0 };
+    middle + Vec2::new(along.y, -along.x) * ABOVE
+}
+
+/// A large button with its name below.
+fn tool(ui: &mut egui::Ui, icon: &Icon, name: &str, hint: &str, ready: bool) -> egui::Response {
+    let (rect, r) = ui.allocate_exact_size(Vec2::new(TOOLS, 74.0), if ready { Sense::click() } else { Sense::hover() });
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ready, name));
+    let on = ready && (r.hovered() || r.has_focus());
+    if on {
+        ui.painter().rect_filled(rect, 0.0, theme::RAISED);
+    }
+    let ink = if ready { theme::YELLOW } else { theme::HOVER };
+    theme::icon(ui.painter(), icon, rect.center() - Vec2::new(0.0, 12.0), 30.0, ink);
+    ui.painter().text(rect.center() + Vec2::new(0.0, 20.0), Align2::CENTER_CENTER, name, FontId::proportional(14.0), if ready { theme::TEXT } else { theme::RAIL });
+    r.on_hover_text(hint)
+}
+
+/// Between making single images and building a scene.
+pub fn switch(ui: &mut egui::Ui, studio: bool) -> Option<bool> {
+    choices(ui, studio, &[(false, "Canvas", "Write a prompt, get an image"), (true, "Studio", "Build a scene from images, then blend it into one")])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_make_good_files() {
+        assert_eq!(file_name("  Night: the  chase? "), "Night the chase");
+        assert_eq!(file_name("../.."), "Scene");
+        assert_eq!(file_name(""), "Scene");
+        assert!(is_scene(Path::new("a/Night.SCENE")) && !is_scene(Path::new("a/scene.png")));
+    }
+
+    #[test]
+    fn the_wish_ends_with_the_words() {
+        assert_eq!(wish(" \n"), BLEND);
+        assert!(wish("a rainy\n night").ends_with("pasted. a rainy night"));
+    }
+
+    #[test]
+    fn undo_goes_back_and_forth() {
+        let ctx = Context::default();
+        let mut s = Studio { began: true, ..Default::default() };
+        let id = s.scene.add("A".into(), RgbaImage::from_pixel(8, 8, image::Rgba([1, 2, 3, 255])));
+        s.settle(&ctx);
+        s.scene.layer_mut(id).unwrap().opacity = 0.5;
+        s.settle(&ctx);
+        s.settle(&ctx);
+        assert_eq!(s.before.len(), 2);
+        s.undo(false);
+        assert_eq!(s.scene.layers[0].opacity, 1.0);
+        s.settle(&ctx);
+        s.undo(true);
+        assert_eq!(s.scene.layers[0].opacity, 0.5);
+        s.undo(false);
+        s.undo(false);
+        assert!(s.scene.layers.is_empty() && s.before.is_empty());
+        // Something new gets an id that nobody had.
+        assert!(s.scene.add("B".into(), RgbaImage::new(8, 8)) > id);
+    }
+
+    /// The pointer does on the stage what it promises.
+    #[test]
+    fn layers_move_grow_and_turn_under_the_pointer() {
+        let ctx = Context::default();
+        theme::install(&ctx);
+        let mut s = Studio { began: true, ..Default::default() };
+        let back = s.scene.add("Back".into(), RgbaImage::from_pixel(1664, 1248, image::Rgba([9, 9, 9, 255])));
+        let id = s.scene.add("Box".into(), RgbaImage::from_pixel(400, 400, image::Rgba([200, 9, 9, 255])));
+        s.scene.layer_mut(id).unwrap().resize(1.0);
+        s.settled = s.scene.clone();
+        let window = Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 1000.0));
+        let mut time = 0.0;
+        let mut frame = |s: &mut Studio, events: Vec<egui::Event>| {
+            time += 0.1;
+            let input = egui::RawInput { screen_rect: Some(window), time: Some(time), focused: true, events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                let go = Rect::from_min_size(Pos2::new(1484.0, 740.0), Vec2::new(92.0, 236.0));
+                s.show(ui, window.shrink(24.0).with_min_y(76.0), go, Ok("Qwen"), &mut None, None);
+                s.settle(ui.ctx());
+            });
+            out.textures_delta.clear();
+        };
+        frame(&mut s, vec![]);
+        frame(&mut s, vec![]);
+        // The stage of this window, worked out as `show` and `stage` do.
+        let stage = Rect::from_min_max(Pos2::new(24.0 + TOOLS + 16.0, 76.0), Pos2::new(1576.0 - LAYERS - 20.0, 976.0 - WORDS - 16.0));
+        let canvas = fit(Vec2::new(1664.0, 1248.0), stage.shrink(18.0));
+        let zoom = canvas.width() / 1664.0;
+        let on = |p: [f32; 2]| canvas.min + Vec2::new(p[0], p[1]) * zoom;
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        let mut drag = |s: &mut Studio, from: [f32; 2], to: [f32; 2]| {
+            let (a, b) = (on(from), on(to));
+            frame(s, vec![egui::Event::PointerMoved(a)]);
+            frame(s, vec![button(a, true)]);
+            frame(s, vec![egui::Event::PointerMoved(a + (b - a) / 2.0)]);
+            frame(s, vec![egui::Event::PointerMoved(b)]);
+            frame(s, vec![button(b, false)]);
+            frame(s, vec![]);
+        };
+        let place = |s: &Studio| s.scene.layer(id).unwrap().place;
+        let near = |a: f32, b: f32| assert!((a - b).abs() < 0.02 * b.abs().max(10.0), "{a} is not {b}");
+        // Taken in its middle.
+        drag(&mut s, [832.0, 624.0], [632.0, 524.0]);
+        assert_eq!(s.picked, Some(id));
+        near(place(&s).at[0], 632.0);
+        near(place(&s).at[1], 524.0);
+        // At a corner, to twice the distance.
+        drag(&mut s, [832.0, 724.0], [1032.0, 924.0]);
+        near(place(&s).scale, 2.0);
+        // By the handle above it, to its right side.
+        let above = 400.0 + ABOVE / zoom;
+        drag(&mut s, [632.0, 524.0 - above], [632.0 + above, 524.0]);
+        near(place(&s).turn.to_degrees(), 90.0);
+        assert_eq!(s.before.len(), 3);
+        // Beside it is the background, which goes along when it is taken.
+        drag(&mut s, [1500.0, 100.0], [1500.0, 100.0]);
+        assert_eq!((s.picked, s.before.len()), (Some(back), 3));
+    }
+}

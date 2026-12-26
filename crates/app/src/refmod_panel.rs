@@ -197,7 +197,7 @@ impl Form {
     fn find(&mut self, ctx: &Context, wanted: Wanted) {
         self.problem = None;
         let pictures = self.pages.iter().filter(|p| !p.0.by_hand).map(|p| p.0.picture.clone()).collect();
-        self.finder = Some(Finder::start(ctx, pictures, wanted));
+        self.finder = Some(Finder::start(ctx, pictures, wanted, false));
     }
 
     fn tend_finder(&mut self, ctx: &Context) {

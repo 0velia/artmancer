@@ -24,6 +24,7 @@ use crate::refmod_panel::{Act, RefModPanel};
 use crate::refmods::{self, RefMod};
 use crate::sizes::{self, Size};
 use crate::store::{self, AttentionMode, BackendChoice, Length, Settings};
+use crate::studio::{self, Studio};
 use crate::styles::{self, Library, Picker, Shelf, Style};
 use crate::tasks::{self, Tasks, BUILT_IN};
 use crate::painter::{self, Painter};
@@ -188,6 +189,9 @@ pub struct App {
     /// A finished picture, large, in front of everything else.
     viewer: Option<Viewer>,
     painter: Option<Painter>,
+    studio: Studio,
+    /// The image that is being made comes from Studio.
+    blending: bool,
     info: Option<Info>,
     /// The texts for whoever writes the prompts.
     tasks: Tasks,
@@ -298,6 +302,8 @@ impl App {
             gallery: Gallery::new(&cc.egui_ctx, store::pictures()),
             viewer: None,
             painter: None,
+            studio: Studio::default(),
+            blending: false,
             info: None,
             tasks,
             naming: None,
@@ -528,6 +534,19 @@ impl App {
             self.prompt = "2 robots, a duck".into();
             self.drawer = Some(Drawer::Character);
         }
+        if mode.starts_with("studio") {
+            self.settings.studio = true;
+            let files: Vec<PathBuf> = std::env::var("APP_DEMO_LAYERS").unwrap_or_default().split(';').filter(|f| !f.is_empty()).map(PathBuf::from).collect();
+            self.studio.demo(ctx, &files, &mode);
+            self.gallery.shown = None;
+            if mode == "studio-making" {
+                (self.blending, self.stage) = (true, Stage::Working(Progress::Step(3)));
+            }
+            if mode == "studio-made" {
+                let img = image::open(files.last().expect("a file")).expect("a picture").into_rgb8();
+                self.studio.made(ctx.load_texture("made", gallery::for_screen(img), egui::TextureOptions::LINEAR), files.last().cloned());
+            }
+        }
         if mode == "gambit" {
             self.settings.zen = true;
             self.prompt = "2 robots, a duck".into();
@@ -659,7 +678,11 @@ impl App {
 
     /// The LoRAs in use for the chosen model, without changing anything.
     fn using_loras(&self) -> &[(PathBuf, f64)] {
-        match self.family() {
+        self.loras_of(self.family())
+    }
+
+    fn loras_of(&self, family: Family) -> &[(PathBuf, f64)] {
+        match family {
             Family::Krea2 => &self.settings.loras,
             Family::Moss => &self.settings.moss_loras,
             Family::Qwen21 => &self.settings.qwen21_loras,
@@ -1133,6 +1156,77 @@ impl App {
         self.worker.start_job(Job::Picture(order));
     }
 
+    /// The model for Studio: the chosen one, if it can change images, or the best that can.
+    fn blender(&self) -> Option<Family> {
+        let now = self.family();
+        let ready = now.edits() && self.capabilities().families.contains(&now) && now.parts().iter().all(|p| self.chosen(*p).is_some());
+        if ready { Some(now) } else { self.better_family().map(|f| f.0) }
+    }
+
+    /// Makes one image of the scene in Studio.
+    fn blend(&mut self) {
+        self.notice = None;
+        if let (None, Some(e)) = (self.backend_status.active, &self.backend_status.error) {
+            self.notice = Some(e.clone());
+            return;
+        }
+        let Some(family) = self.blender() else {
+            if self.looking.is_some() {
+                self.notice = Some("Still looking for your models. Try again in a moment.".into());
+            } else {
+                self.open_downloads();
+            }
+            return;
+        };
+        let [Some(model), Some(text), Some(vae)] = family.parts().map(|p| self.chosen(p).cloned()) else { return };
+        let scene = match self.studio.flat() {
+            Ok(f) => f,
+            Err(e) => {
+                self.notice = Some(format!("The scene could not be written: {e}"));
+                return;
+            }
+        };
+        let loras = if family_supports_lora(self.active_backend_kind(), family) { self.loras_of(family).to_vec() } else { Vec::new() };
+        // The user's own numbers are for the model in Canvas.
+        let usual = family.usual(std::iter::once(&model).chain(loras.iter().map(|l| &l.0)).map(PathBuf::as_path));
+        let (steps, guidance) = if family == self.family() { self.pace() } else { usual };
+        self.seed = if self.keeps_seed() { self.seed } else { new_seed() };
+        self.last_seed = Some(self.seed);
+        let size = self.studio.size();
+        let order = Order {
+            backend: self.settings.backend,
+            attention_mode: self.settings.attention_mode,
+            family,
+            files: Files { image_model: model, text_encoder: vec![text], decoder: vae },
+            loras,
+            prompt: studio::wish(&self.studio.words),
+            recipe: String::new(),
+            style: None,
+            look: None,
+            character: None,
+            size,
+            steps,
+            guidance,
+            negative: String::new(),
+            vsf: 0.0,
+            boost: 0.0,
+            variety: 0.0,
+            seed: self.seed.into(),
+            edit: vec![scene],
+            refmod: None,
+            over: None,
+            painted: None,
+            upscale: None,
+        };
+        (self.order, self.turn) = (None, (1, 1));
+        self.batch.begin(1);
+        self.studio.begin();
+        self.blending = true;
+        self.stage = Stage::Loading("the model", 0.0);
+        self.making = Some((size, steps));
+        self.worker.start_job(Job::Picture(Box::new(order)));
+    }
+
     /// The next of several, if there is one. It is like the first, whatever was changed since.
     fn next_image(&mut self) {
         let Some(mut order) = self.order.take() else {
@@ -1270,6 +1364,8 @@ impl App {
     fn refer_to(&mut self, ctx: &egui::Context, file: PathBuf) {
         let before = std::mem::take(&mut self.references);
         self.unfollow();
+        // It is shown there.
+        self.settings.studio = false;
         if !self.add_reference(ctx, file) {
             self.references = before;
         }
@@ -1774,6 +1870,9 @@ impl App {
                     if remark.is_some() {
                         self.notice = remark;
                     }
+                    if std::mem::take(&mut self.blending) {
+                        self.studio.made(texture.clone(), file.clone());
+                    }
                     let held = self.batch.held(&self.gallery).and_then(|i| self.gallery.pictures[i].file.clone());
                     self.batch.add(file.clone(), self.last_seed, self.style().map(|s| s.name.as_str()), self.picked_words());
                     self.gallery.add(file, prompt, size, self.last_seed.map(u64::from), texture, before);
@@ -1807,6 +1906,7 @@ impl App {
                     }
                     self.preview = None;
                     self.stage = Stage::Idle;
+                    self.blending = false;
                     // Stop is for all of them.
                     (self.order, self.turn) = (None, (1, 1));
                     self.batch.end();
@@ -2354,19 +2454,17 @@ impl App {
                 None => {}
             }
             ui.add_space(20.0);
-            let hidden = self.settings.hide_sidebar;
-            let (hint, icon) = if hidden { ("Show the choices (Ctrl+B)", &icons::RIGHT) } else { ("Hide the choices (Ctrl+B)", &icons::LEFT) };
-            let keys = ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::B));
-            if icon_button(ui, hint, icon).clicked() || keys {
-                self.settings.hide_sidebar = !hidden;
+            if let Some(studio) = studio::switch(ui, self.settings.studio) {
+                self.settings.studio = studio;
                 self.gallery.open = false;
+                self.drawer = None;
+                self.save_settings();
             }
-            let hidden = self.settings.hide_prompt;
-            let (hint, icon) = if hidden { ("Show the prompt (Ctrl+J)", &icons::UP) } else { ("Hide the prompt (Ctrl+J)", &icons::DOWN) };
-            let keys = ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::J));
-            if icon_button(ui, hint, icon).clicked() || keys {
-                self.settings.hide_prompt = !hidden;
-                self.gallery.open = false;
+            ui.add_space(12.0);
+            if self.settings.studio {
+                self.studio.top(ui);
+            } else {
+                self.hide_buttons(ui);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if icon_button(ui, "Settings", &icons::SETTINGS).clicked() {
@@ -2390,14 +2488,35 @@ impl App {
         });
     }
 
+    /// For more room around the image.
+    fn hide_buttons(&mut self, ui: &mut egui::Ui) {
+        let hidden = self.settings.hide_sidebar;
+        let (hint, icon) = if hidden { ("Show the choices (Ctrl+B)", &icons::RIGHT) } else { ("Hide the choices (Ctrl+B)", &icons::LEFT) };
+        let keys = ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::B));
+        if icon_button(ui, hint, icon).clicked() || keys {
+            self.settings.hide_sidebar = !hidden;
+            self.gallery.open = false;
+        }
+        let hidden = self.settings.hide_prompt;
+        let (hint, icon) = if hidden { ("Show the prompt (Ctrl+J)", &icons::UP) } else { ("Hide the prompt (Ctrl+J)", &icons::DOWN) };
+        let keys = ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::J));
+        if icon_button(ui, hint, icon).clicked() || keys {
+            self.settings.hide_prompt = !hidden;
+            self.gallery.open = false;
+        }
+    }
+
     /// Generate, or Stop while a picture is being made.
     fn go_button(&mut self, ui: &mut egui::Ui, area: Rect) {
         let working = !matches!(self.stage, Stage::Idle);
         let caps = self.capabilities();
         let can_stop = working && caps.cancel;
-        let ready = if working { can_stop } else { self.has_words() };
-        let label = match self.to_make() {
+        let studio = self.settings.studio;
+        let ready = if working { can_stop } else if studio { !self.studio.is_empty() } else { self.has_words() };
+        let count = if studio { 1 } else { self.to_make() };
+        let label = match count {
             _ if working => "STOP".to_string(),
+            _ if studio => "BLEND".into(),
             1 => "GENERATE".into(),
             n => format!("GENERATE {n}"),
         };
@@ -2408,8 +2527,9 @@ impl App {
         let p = ui.painter();
         p.rect_filled(area, 0.0, fill);
         // The longer word is smaller and higher, so that both have stripes below them.
-        let (size, up) = match self.to_make() {
+        let (size, up) = match count {
             _ if working => (25.0, 0.0),
+            _ if studio => (25.0, 30.0),
             1 => (22.0, 14.0),
             2..=9 => (18.0, 16.0),
             _ => (16.0, 14.0),
@@ -2431,7 +2551,7 @@ impl App {
         let hint = if working {
             if can_stop { "Stop" } else { "Cancellation is not supported on this backend" }
         } else {
-            "Generate (Ctrl+Enter)"
+            if studio { "Makes one image of your scene (Ctrl+Enter)" } else { "Generate (Ctrl+Enter)" }
         };
         let keys = ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
         if r.on_hover_text(hint).clicked() || (ready && !working && keys) {
@@ -2439,8 +2559,9 @@ impl App {
                 if can_stop {
                     self.worker.stop();
                 }
+            } else if studio {
+                self.blend();
             } else {
-                let count = self.to_make();
                 self.turn = (1, count);
                 self.batch.begin(count);
                 self.go();
@@ -4183,6 +4304,7 @@ impl App {
         let side = ((width + GAP) / columns - GAP).floor();
         let columns = columns as usize;
         let (mut away, mut reuse, mut play, mut about) = (None, None, None, None);
+        let mut layer = None;
         egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, side, count.div_ceil(columns), |ui, rows| {
             for row in rows {
                 ui.horizontal(|ui| {
@@ -4231,11 +4353,16 @@ impl App {
                             if self.card_of(i).is_some() && play_again(ui) {
                                 play = Some(i);
                             }
+                            if ui.button("Add to the scene").on_hover_text("As a layer in Studio").clicked() {
+                                layer = p.file.clone();
+                            }
                             if ui.button("Delete").on_hover_text(DELETE).clicked() {
                                 away = Some(i);
                             }
                         });
-                        if r.clicked() && !broken {
+                        if r.clicked() && !broken && self.settings.studio && p.file.is_some() {
+                            layer = p.file.clone();
+                        } else if r.clicked() && !broken {
                             self.gallery.show(i);
                             self.gallery.open = false;
                         }
@@ -4245,6 +4372,9 @@ impl App {
         });
         if let Some(i) = away {
             self.notice = self.gallery.throw_away(i).err();
+        } else if let Some(file) = layer {
+            (self.settings.studio, self.gallery.open) = (true, false);
+            self.studio.add_files(ui.ctx(), vec![file]);
         } else if let Some(i) = reuse {
             self.reuse_prompt(i);
         } else if let Some(i) = play {
@@ -4491,6 +4621,7 @@ impl App {
 
     /// Puts a picture's prompt in the box, as it was and not to be enhanced once more.
     fn reuse_prompt(&mut self, i: usize) {
+        self.settings.studio = false;
         self.prompt = self.gallery.pictures[i].prompt.clone();
         self.idea = None;
         self.enhanced = Some(self.prompt.clone());
@@ -4507,6 +4638,7 @@ impl App {
     /// The look of an image for the next ones. What happens in them is up to the user.
     fn bring_back(&mut self, ctx: &egui::Context, i: usize) {
         let Some(card) = self.card_of(i) else { return };
+        self.settings.studio = false;
         // A whole prompt from an image already has a costume and a style in it.
         let whole = self.enhanced.as_ref() == Some(&self.prompt) && self.idea.is_none();
         self.forget_enhanced();
@@ -4867,7 +4999,7 @@ pub fn new_seed() -> u32 {
 }
 
 /// The largest rectangle of this shape inside `area`, centred.
-fn fit(shape: Vec2, area: Rect) -> Rect {
+pub fn fit(shape: Vec2, area: Rect) -> Rect {
     let scale = (area.width() / shape.x).min(area.height() / shape.y);
     Rect::from_center_size(area.center(), shape * scale)
 }
@@ -4991,7 +5123,7 @@ fn picture_or_words(ui: &mut egui::Ui, picture: &mut bool) -> egui::Response {
 }
 
 /// A shape to click, drawn as it is.
-fn shape_chip(ui: &mut egui::Ui, (name, a, b): (&str, u32, u32), on: bool) -> egui::Response {
+pub fn shape_chip(ui: &mut egui::Ui, (name, a, b): (&str, u32, u32), on: bool) -> egui::Response {
     let (rect, r) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 78.0), Sense::click());
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, format!("{name} {a}:{b}")));
     let paint = ui.painter();
@@ -5006,7 +5138,7 @@ fn shape_chip(ui: &mut egui::Ui, (name, a, b): (&str, u32, u32), on: bool) -> eg
     r
 }
 
-fn size_row(ui: &mut egui::Ui, s: Size, on: bool) -> egui::Response {
+pub fn size_row(ui: &mut egui::Ui, s: Size, on: bool) -> egui::Response {
     choice_row(ui, &format!("{} × {}", s.w, s.h), &format!("{:.1} MP", s.megapixels()), on)
 }
 
@@ -5029,6 +5161,7 @@ pub fn choice_row(ui: &mut egui::Ui, name: &str, end: &str, on: bool) -> egui::R
 
 impl eframe::App for App {
     fn on_exit(&mut self) {
+        self.studio.keep();
         self.save_settings();
     }
 
@@ -5047,6 +5180,9 @@ impl eframe::App for App {
         let dropped: Vec<PathBuf> = ui.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
         if !dropped.is_empty() && self.show_settings && self.page == Page::Lists {
             self.list_editor.take(&mut self.lists, &dropped);
+        } else if !dropped.is_empty() && (self.settings.studio || dropped.iter().any(|f| studio::is_scene(f))) {
+            (self.settings.studio, self.gallery.open) = (true, false);
+            self.studio.add_files(ui.ctx(), dropped);
         } else if !dropped.is_empty() && !self.writing() {
             let (refmods, pictures) = dropped.into_iter().partition(|f| self.drawer == Some(Drawer::RefMods) || refmods::is_refmod_file(f));
             self.drop_on_refmods(ui.ctx(), refmods);
@@ -5056,6 +5192,9 @@ impl eframe::App for App {
         let idle = matches!(self.stage, Stage::Idle);
         self.viewer = self.viewer.take().filter(|_| idle).and_then(|mut v| v.show(ui.ctx()).then_some(v));
         self.tend_painter(&ui.ctx().clone());
+        if self.settings.studio {
+            self.studio.tend(ui.ctx());
+        }
         self.info = self.info.take().filter(|i| i.show(ui.ctx()));
         self.settings_window(ui.ctx());
         let ctx = ui.ctx().clone();
@@ -5064,7 +5203,7 @@ impl eframe::App for App {
         self.background(ui.painter(), window);
         self.tend_downloads(ui.ctx());
         self.tend_update(ui.ctx());
-        frame::show(ui, TOP, self.show_settings || self.viewer.is_some() || self.painter.is_some() || self.info.is_some());
+        frame::show(ui, TOP, self.show_settings || self.viewer.is_some() || self.painter.is_some() || self.info.is_some() || self.settings.studio && self.studio.covers());
         // How much of each is there: both slide out over their edge of the window. The
         // gallery takes their place for as long as it is open.
         let part = |name: &str, shown| egui::emath::easing::cubic_in_out(ctx.animate_bool_with_time(egui::Id::unique(name), shown && !self.gallery.open, 0.22));
@@ -5075,6 +5214,9 @@ impl eframe::App for App {
         let part_of = |name: &'static str, area: Rect| UiBuilder::new().id_salt(name).max_rect(area);
         ui.scope_builder(part_of("top", Rect::from_min_max(window.min + Vec2::new(EDGE, 17.0), Pos2::new(window.right() - if frame::OWN { frame::WIDE } else { EDGE - 3.0 }, window.top() + 47.0))), |ui| self.top_bar(ui));
 
+        if self.settings.studio && !self.gallery.open {
+            return self.studio_screen(ui, window);
+        }
         // Where the choices and the prompt end, and the picture begins.
         let wide = (window.width() * 0.46).clamp(430.0, 680.0);
         // A drawer pushes everything else to the left, or covers the picture in a small window.
@@ -5160,6 +5302,25 @@ impl eframe::App for App {
 }
 
 impl App {
+    fn studio_screen(&mut self, ui: &mut egui::Ui, window: Rect) {
+        let area = Rect::from_min_max(window.min + Vec2::new(24.0, TOP + 12.0), window.max - Vec2::splat(BELOW_GO));
+        let go = Rect::from_min_size(area.max - GO, GO);
+        let by = self.blender().map(Family::name).ok_or(if self.looking.is_some() { "Looking for your models…" } else { "Blending needs Qwen Image 2.1 or FLUX.2 Klein. Settings, Downloads has them." });
+        let mut notice = self.notice.take();
+        let mut studio = std::mem::take(&mut self.studio);
+        let making = |p: &egui::Painter, place: Rect| {
+            match &self.preview {
+                Some(t) => drop(p.image(t.id(), place, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE)),
+                None => theme::brackets(p, place, theme::YELLOW),
+            }
+            self.paint_count(p, place);
+        };
+        let working = self.blending && !matches!(self.stage, Stage::Idle);
+        studio.show(ui, area, go, by, &mut notice, if working { Some(&making) } else { None });
+        (self.studio, self.notice) = (studio, notice);
+        self.go_button(ui, go);
+    }
+
     /// The picture itself, very dark and blurred, behind everything.
     fn background(&self, p: &egui::Painter, window: Rect) {
         let glass = self.is_glass(p.ctx());

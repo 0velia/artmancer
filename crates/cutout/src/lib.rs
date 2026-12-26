@@ -13,7 +13,7 @@ use std::path::Path;
 use candle_core::{bail, Result};
 use file::Table;
 use layers::{Array, Layer};
-pub use mask::Wanted;
+pub use mask::{refined, Wanted};
 
 /// The sides of the picture that the model sees.
 pub const SIDE: usize = 256;
