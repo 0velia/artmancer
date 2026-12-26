@@ -174,6 +174,8 @@ impl Family {
     }
 }
 
+pub const IDENTITY_EDIT_PAGE: &str = "https://huggingface.co/conradlocke/krea2-identity-edit";
+
 /// Whether this LoRA teaches Krea 2 to edit, by its name, and how many times the new picture
 /// has to look at the old one for it. The numbers are those of conradlocke, who made the
 /// Identity Edit and General Edit LoRAs.

@@ -13,6 +13,7 @@ Everything the app can do, from the first start to fixing problems. You need onl
 - [Gambit: cards for days without an idea](#gambit)
 - [Words by chance](#words-by-chance)
 - [RefMods: your own characters and looks](#refmods)
+  - [RefMods with Krea 2](#refmods-with-krea-2)
 - [LoRAs](#loras)
 - [Editing an image](#editing-an-image)
 - [Combining several images](#combining-several-images)
@@ -205,7 +206,7 @@ A RefMod keeps the same person, animal, thing, hairstyle, outfit, light or look 
 
 RefMods work with **Qwen Image 2.1**, **FLUX.2 Klein** and **Krea 2**. With another model, the app offers to change.
 
-**With Krea 2** only the first picture counts, so put the best one first: for a character, a sharp one from the front. An editing LoRA such as [Identity Edit by conradlocke](https://huggingface.co/conradlocke/krea2-identity-edit) keeps the face, and the app offers to add it if you have one. Without a LoRA it's only roughly alike: the same kind of person in the same clothes, but younger, smoother, or without a scar. There is no slider for it.
+**Using Krea 2?** It needs one more file to keep a face. See [RefMods with Krea 2](#refmods-with-krea-2) first.
 
 **Make one**
 
@@ -237,6 +238,39 @@ RefMods work with **Qwen Image 2.1**, **FLUX.2 Klein** and **Krea 2**. With anot
 **RefMods from ComfyUI.** Choose a RefMod file under New RefMod, or drop it on the window. The app makes a copy and leaves yours as it is. It opens all that have their pictures inside, such as those for Qwen Image 2.1. Those for Krea 2 only have tiny copies in them, so make a new one from the original pictures.
 
 **The other way round.** Yours are in `user\refmods`, one file for each, so you can copy and share them. After its first image with Qwen Image 2.1, a RefMod can be opened by Nougan's nodes for that model too. The pictures are inside the file, so whoever gets it can see them.
+
+### RefMods with Krea 2
+
+Krea 2 alone can't copy a face. It makes someone similar. To get **the same person**, it needs a small extra file, an editing LoRA. You set this up once:
+
+1. Open the page of [Identity Edit by conradlocke](https://huggingface.co/conradlocke/krea2-identity-edit) and go to **Files and versions**.
+2. Download **one** file whose name begins with `krea2_identity_edit`, such as `krea2_identity_edit_v2_r128.safetensors` (0.9 GB). Not `general_edit`: that one is for other changes. Version 2 is not for commercial use, so check the licence on its page.
+3. Put it into the folder where your LoRAs are. No such folder yet? Use `models` beside Artmancer.exe.
+4. In Artmancer, open Settings, **Folders** and click **Look again**, so that it finds the file.
+
+Then, for each character:
+
+1. Choose **Krea 2** in the Model line, and click the card of your RefMod.
+2. Below its name, click **Keep the same face, adds a LoRA**. The LoRA now stands in the LoRA line, at 1.00. If you don't see this button, look at the LoRA line: it may be there already.
+3. Write what the character does and where, with the name: `Bram cooks noodles at a night market, neon light`. Leave the face and hair out. The RefMod has them.
+4. Press Generate.
+
+**Only the first picture counts.** Krea 2 looks at that one and leaves the others. Make it a sharp one from the front, with the whole face, soft light and nobody else in it. With several good pictures from different sides, Qwen Image 2.1 or FLUX.2 Klein get more out of your RefMod.
+
+**It doesn't work? Look here:**
+
+| What you see | What helps |
+|---|---|
+| Someone similar, but not the same person | The LoRA isn't on. Click **Keep the same face, adds a LoRA**, and leave it at 1.00 |
+| The button isn't there, and no LoRA either | Artmancer hasn't found the file. It must have `edit` in its name, and lie in one of the folders in Settings, **Folders** |
+| Noise or a broken image | Two editing LoRAs are on at the same time. Take one off |
+| Always the same portrait | Say what the character does, where, and how much is in view: `sits on a bench, seen from far away` |
+| The same clothes every time | Name others: `wearing a red raincoat` |
+| The face is still off | Use a better first picture: larger, sharper, from the front. Or try another seed |
+| Worse in large images | The LoRA's maker advises 2 megapixels at most, such as 1664 × 1216. Make it larger afterwards with [Upscale](#upscaling) |
+| It takes longer | That's normal. With the LoRA, an image takes about half as long again |
+
+There is no slider for a RefMod with Krea 2.
 
 ## LoRAs
 

@@ -3266,6 +3266,11 @@ impl App {
                                 self.enhanced = None;
                                 self.save_settings();
                             }
+                        } else {
+                            let hint = "Krea 2 needs an editing LoRA for that. Opens the page of Identity Edit by conradlocke in your browser. Put the file beside your other LoRAs, then click Look again in Settings, Folders. The help page has every step.";
+                            if action(ui, &icons::DOWN, "Get what keeps the same face", true).on_hover_text(hint).clicked() {
+                                ui.ctx().open_url(egui::OpenUrl::new_tab(models::IDENTITY_EDIT_PAGE));
+                            }
                         }
                     } else if krea && r.pictures > 1 {
                         ui.label(theme::muted("Krea 2 looks at its first picture"));
