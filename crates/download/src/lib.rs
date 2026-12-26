@@ -277,7 +277,7 @@ fn release(text: &str) -> Option<Release> {
         (plain && sound).then(|| RemoteFile { path: name.into(), size, sha256: sha256.to_lowercase(), elsewhere: None, url: Some(url.into()) })
     }).collect();
     let zip = files.iter().find(|f| f.path.ends_with("-windows.zip")).cloned();
-    // artmancer-0.28.1-update-1a2b3c4d.zip
+    // for-the-update-button-only-0.29.0-update-1a2b3c4d.zip
     let small = files.iter().find_map(|f| {
         let mark = f.path.strip_suffix(".zip")?.rsplit_once("-update-")?.1;
         Some((mark.to_string(), f.clone()))

@@ -274,7 +274,7 @@ fn reads_what_github_says_about_a_release() {
     let good = release(&text("artmancer-0.28.0-windows.zip", &format!("\"sha256:{sha}\""))).unwrap();
     assert_eq!((good.version.as_str(), good.zip.as_ref().map(|z| (z.size, z.sha256.clone()))), ("0.28.0", Some((7, sha.clone()))));
     assert_eq!(good.small, None);
-    let small = release(&text("artmancer-0.28.0-update-1a2b3c4d.zip", &format!("\"sha256:{sha}\""))).unwrap();
+    let small = release(&text("for-the-update-button-only-0.28.0-update-1a2b3c4d.zip", &format!("\"sha256:{sha}\""))).unwrap();
     assert_eq!((small.zip, small.small.map(|s| s.0).as_deref()), (None, Some("1a2b3c4d")));
     // Without a checksum, or with a name that leads elsewhere, there is nothing to install.
     assert_eq!(release(&text("artmancer-0.28.0-windows.zip", "null")).unwrap().zip, None);

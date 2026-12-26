@@ -55,7 +55,8 @@ Copy-Item $nvidia "$to\licences\NVIDIA-CUDA-LICENSE.txt"
 if (-not $NoZip) {
     $zip = "out\artmancer-$version-windows.zip"
     # Both go to the release. People take the first, the update button mostly the second.
-    $small = "out\artmancer-$version-update-$mark.zip"
+    # Its name says so and comes after the other in the list. The button looks for -update-MARK.zip.
+    $small = "out\for-the-update-button-only-$version-update-$mark.zip"
     $without = $libraries | ForEach-Object { "--exclude"; "Artmancer/$_" }
     foreach ($z in @(@($zip, @()), @($small, $without))) {
         $name, $leave = $z
