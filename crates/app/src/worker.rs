@@ -42,6 +42,8 @@ pub enum Job {
         task: Option<String>,
         words: (usize, usize),
         idea: String,
+        /// What the picture should not have.
+        avoid: String,
         /// A picture to write from as well.
         reference: Option<(PathBuf, First)>,
         seed: u64,
@@ -161,8 +163,8 @@ impl Worker {
             for job in inbox {
                 let (made, what) = match job {
                     Job::Picture(order) => (make(&mut model, &mut upscaler, read.take(), *order, &stopped, &tell), "The image could not be made"),
-                    Job::Enhance { text_encoder, task, words, idea, reference, seed } => {
-                        let mut write = || enhance(&text_encoder, &mut read, task.as_deref(), words, &idea, reference.clone(), seed, &stopped, &tell);
+                    Job::Enhance { text_encoder, task, words, idea, avoid, reference, seed } => {
+                        let mut write = || enhance(&text_encoder, &mut read, task.as_deref(), words, &idea, &avoid, reference.clone(), seed, &stopped, &tell);
                         let mut made = write();
                         if made.as_ref().is_err_and(BackendError::is_full) && model.is_some() {
                             log("the GPU is too full, again without the image model on it");
@@ -881,6 +883,7 @@ fn enhance(
     task: Option<&str>,
     length: (usize, usize),
     idea: &str,
+    avoid: &str,
     picture: Option<(PathBuf, First)>,
     seed: u64,
     stop: &AtomicBool,
@@ -896,7 +899,7 @@ fn enhance(
         log(&format!("with a reference picture, seen at {} x {}, {:?} first", r.width, r.height, r.first));
     }
     let (mut words, mut first) = (0, 0.0);
-    let made = krea2::write::enhance(&[text_encoder.to_path_buf()], task, length, idea, picture.as_ref(), seed, device, |text| {
+    let made = krea2::write::enhance(&[text_encoder.to_path_buf()], task, length, idea, avoid, picture.as_ref(), seed, device, |text| {
         words += 1;
         if words == 1 {
             first = start.elapsed().as_secs_f32();

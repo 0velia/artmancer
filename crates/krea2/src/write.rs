@@ -30,6 +30,16 @@ const PICTURE_FIRST: &str = "\n\nTHE USER ALSO WROTE WHAT TO CHANGE, AND THE PIC
 const WORDS_WIN: &str = "\n\nWhere the picture and the user's words differ, their words win.";
 const PICTURE_WINS: &str = "\n\nWhere the picture and the user's words differ, the picture wins.";
 
+/// A request with what the picture should not have. The writer only sees words, and would
+/// otherwise ask for the very thing that the image model is kept away from.
+fn without(request: String, avoid: &str) -> String {
+    let avoid = avoid.trim();
+    if avoid.is_empty() {
+        return request;
+    }
+    format!("{request}\n\nTHE PICTURE MUST STAY AWAY FROM THIS: {avoid}\nNever name it or anything like it in your paragraph. Describe what is there in its place: if an empty background is on that list, fill the background with what belongs to the place in the idea, and if a realistic look is, write of simple shapes and flat colours.")
+}
+
 /// Which one wins where a reference picture and the user's words differ.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum First {
@@ -197,13 +207,14 @@ pub struct Enhanced {
 }
 
 /// Writes a full prompt from an idea, a picture or both. `task` has the user's own
-/// instructions, and `words` is the length for the built-in ones. `None` when `each` stopped it.
+/// instructions, `words` is the length for the built-in ones, and `avoid` is what the picture should not have. `None` when `each` stopped it.
 #[allow(clippy::too_many_arguments)]
 pub fn enhance(
     text_encoder: &[PathBuf],
     task: Option<&str>,
     words: (usize, usize),
     idea: &str,
+    avoid: &str,
     reference: Option<&Reference>,
     seed: u64,
     device: &Device,
@@ -214,7 +225,7 @@ pub fn enhance(
     // The eyes leave before the rest needs the room.
     let eyes = if own { vision::Config::qwen35() } else { vision::Config::qwen3_vl_4b() };
     let sight = reference.map(|r| see(text_encoder, eyes, r, device)).transpose()?;
-    let request = request(task, words, idea.trim(), reference.map(|r| r.first));
+    let request = without(request(task, words, idea.trim(), reference.map(|r| r.first)), avoid);
     device.synchronize()?;
     let start = Instant::now();
     if own {
@@ -325,6 +336,8 @@ mod tests {
         assert_eq!(request(Some("Mine.\n"), "a cat", None), "Mine.\na cat");
         assert_eq!(request(Some("  "), "a cat", None), request(None, "a cat", None));
         assert!(!request(None, "", Some(First::Prompt)).contains("USER"));
+        assert_eq!(without("a cat".into(), " "), "a cat");
+        assert!(without("a cat".into(), "text, fish").starts_with("a cat\n\nTHE PICTURE MUST STAY AWAY FROM THIS: text, fish\n"));
         let both = [First::Prompt, First::Picture].map(|f| request(Some("Mine."), "blonde hair", Some(f)));
         assert!(both[0].contains("their words win") && both[1].contains("the picture wins"));
         let usual = [First::Prompt, First::Picture].map(|f| request(None, "blonde hair", Some(f)));

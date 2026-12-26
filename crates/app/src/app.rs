@@ -580,6 +580,14 @@ impl App {
         !self.zen() && if self.can_flip() { self.settings.vsf } else { self.family() != Family::Krea2 && self.guidance > 1.0 }
     }
 
+    /// What the image should not have, without weights.
+    fn unwanted(&self) -> String {
+        if !self.avoids() {
+            return String::new();
+        }
+        words::against(&self.settings.negative, 1.0).into_iter().map(|(word, _)| word).collect::<Vec<_>>().join(", ")
+    }
+
     /// Zen mode shows only what an image needs. What it hides counts as if nobody had touched
     /// it, so nothing unseen changes an image, and is back in Advanced mode.
     fn zen(&self) -> bool {
@@ -887,6 +895,7 @@ impl App {
             task: self.task().map(String::from),
             words: self.settings.length.words(),
             idea: words::plain(&self.styled()),
+            avoid: self.unwanted(),
             reference: self.references.first().map(|r| (r.file.clone(), first)),
             seed: new_seed().into(),
         });
