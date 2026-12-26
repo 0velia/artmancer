@@ -257,7 +257,7 @@ Then, for each character:
 3. Write what the character does and where. **The name of the RefMod must be in the prompt**, also in Gambit: `Bram cooks noodles at a night market, neon light`. Leave the face and hair out. The RefMod has them.
 4. Press Generate.
 
-**Only the first picture counts.** Krea 2 looks at that one and leaves the others. Make it a sharp one from the front, with the whole face, soft light and nobody else in it. With several good pictures from different sides, Qwen Image 2.1 or FLUX.2 Klein get more out of your RefMod.
+**Only the first picture counts.** Krea 2 looks at that one and leaves the others. Its hairstyle and jewellery come along too, so choose the one with the hair you want: open the RefMod with the pencil on its card, point at a picture and click **Put first**. For other hair in one image, describe it in the **Character** panel. What you fill in there mostly wins over the picture, and what you leave empty stays as in the RefMod. So leave the face empty. Make it a sharp one from the front, with the whole face, soft light and nobody else in it. With several good pictures from different sides, Qwen Image 2.1 or FLUX.2 Klein get more out of your RefMod.
 
 **It doesn't work? Look here:**
 
@@ -268,6 +268,7 @@ Then, for each character:
 | The button isn't there, and no LoRA either | Artmancer hasn't found the file. It must have `edit` in its name, and lie in one of the folders in Settings, **Folders** |
 | Noise or a broken image | Two editing LoRAs are on at the same time. Take one off |
 | Always the same portrait | Say what the character does, where, and how much is in view: `sits on a bench, seen from far away` |
+| The same hair every time | Describe the hair you want in the **Character** panel, or put another picture first |
 | The same clothes every time | Name others: `wearing a red raincoat` |
 | The face is still off | Use a better first picture: larger, sharper, from the front. Or try another seed |
 | Worse in large images | The LoRA's maker advises 2 megapixels at most, such as 1664 × 1216. Make it larger afterwards with [Upscale](#upscaling) |

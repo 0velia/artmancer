@@ -3340,6 +3340,10 @@ impl App {
         let text = self.dressed(&self.prompt);
         let mut who = self.settings.character.clone();
         let open = !self.writing();
+        if self.refmod_name().is_some() {
+            ui.label(theme::muted("Your RefMod brings the face. Choose only what should be different."));
+            ui.add_space(6.0);
+        }
         ui.add_enabled_ui(open, |ui| self.character.show(ui, &mut who, &text));
         if who != self.settings.character {
             // A choice is for the images, so it also turns the character on.

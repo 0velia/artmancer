@@ -345,7 +345,7 @@ impl RefModPanel {
 /// The pictures in the form. Returns whether more are wanted.
 fn pages(ui: &mut egui::Ui, form: &mut Form) -> bool {
     const SIDE: f32 = 96.0;
-    let (mut gone, mut more) = (None, false);
+    let (mut gone, mut first, mut more) = (None, None, false);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::splat(6.0);
         for (i, (_, small, texture)) in form.pages.iter().enumerate() {
@@ -355,6 +355,21 @@ fn pages(ui: &mut egui::Ui, form: &mut Form) -> bool {
                 ui.painter().rect_stroke(area, 0.0, Stroke::new(2.0, theme::WARN), StrokeKind::Inside);
             }
             r.on_hover_ui(|ui| drop(ui.add(egui::Image::from_texture(texture).max_size(Vec2::splat(256.0)))));
+            // Krea 2 only looks at the first one, and it is the one on the card.
+            let foot = Rect::from_min_max(area.left_bottom() - Vec2::new(0.0, 22.0), area.right_bottom());
+            let front = ui.interact(foot, ui.scope_id().with(("first", i)), if i > 0 { Sense::click() } else { Sense::hover() });
+            if form.pages.len() > 1 && (i == 0 || ui.rect_contains_pointer(area) || front.has_focus()) {
+                let lit = i > 0 && (front.hovered() || front.has_focus());
+                let (words, ink) = if i == 0 { ("First", theme::YELLOW) } else { ("Put first", if lit { theme::TEXT } else { theme::YELLOW }) };
+                ui.painter().rect_filled(foot, 0.0, Color32::from_black_alpha(200));
+                ui.painter().text(foot.center(), Align2::CENTER_CENTER, words, FontId::proportional(13.0), ink);
+            }
+            if i > 0 {
+                front.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Put picture {} first", i + 1)));
+            }
+            if front.on_hover_text("Krea 2 only looks at the first picture, and it is the one on the card").clicked() {
+                first = Some(i);
+            }
             let corner = Rect::from_min_size(area.right_top() - Vec2::new(24.0, 0.0), Vec2::splat(24.0));
             let close = ui.interact(corner, ui.scope_id().with(("page", i)), Sense::click());
             close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Take picture {} out", i + 1)));
@@ -380,6 +395,8 @@ fn pages(ui: &mut egui::Ui, form: &mut Form) -> bool {
     if let Some(i) = gone {
         drop(form.pages.remove(i));
         form.problem = None;
+    } else if let Some(i) = first {
+        form.pages[..=i].rotate_right(1);
     }
     more
 }

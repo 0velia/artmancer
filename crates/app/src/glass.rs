@@ -5,7 +5,7 @@ use eframe::{egui, wgpu};
 
 /// How much of what is behind stays hidden, on top of `TINT`. White text must be readable
 /// with a white window behind.
-pub const DARK: u8 = 140;
+pub const DARK: u8 = 165;
 /// The blurred picture behind everything, of which less is seen then.
 pub const PICTURE: u8 = 48;
 

@@ -408,7 +408,7 @@ pub fn introduced(words: &str, name: &str) -> String {
 pub fn for_writer(name: &str, kind: Kind) -> String {
     let name = name.trim();
     match kind {
-        Kind::Character => format!("{name} is a character that the image model knows from pictures you cannot see. Whoever the idea is mainly about is {name}, so write the name {name} in your first sentence. Write only what {name} does and feels, where that is, and what the light is like. The face, hair, skin, age and body of {name} are known already, so leave them out, and write of clothes only when the idea does."),
+        Kind::Character => format!("{name} is a character that the image model knows from pictures you cannot see. Whoever the idea is mainly about is {name}, so write the name {name} in your first sentence. Write only what {name} does and feels, where that is, and what the light is like. The face, hair, skin, age and body of {name} are known already, so leave out each of them that the idea says nothing about. When the idea does name one, such as long red hair, the user wants it changed: keep it, in the same words. Write of clothes only when the idea does."),
         Kind::Hairstyle => "The image model knows the hairstyle of the main character from pictures you cannot see. Leave the hair out of your paragraph.".into(),
         Kind::Clothing => "The image model knows the clothes of the main character from pictures you cannot see. Leave the clothes out of your paragraph.".into(),
         Kind::Light => "The image model knows the light from pictures you cannot see. Leave light, shadow and brightness out of your paragraph, and describe only what is there.".into(),
