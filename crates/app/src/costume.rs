@@ -149,6 +149,18 @@ impl Worn {
         self.end(text)
     }
 
+    /// Only what is worn, without naming whose it is: a name brings a face of its own. One
+    /// that the user typed has nothing but its name.
+    pub fn costume(&self, words: &str) -> String {
+        let words = words.trim().trim_end_matches(['.', ',']);
+        let words = if words.is_empty() { "someone" } else { words };
+        if self.wears.is_empty() {
+            return format!("{words}, wearing the costume of {}", self.said);
+        }
+        let mask = if self.mask.is_empty() { String::new() } else { format!(", with {}", self.mask) };
+        format!("{words}, wearing {}{mask}", clothes(&self.wears)).replacen("someone, ", "someone ", 1)
+    }
+
     /// The whole picture, for an empty prompt.
     pub fn alone(&self) -> String {
         let who = match self.who.as_str() {
@@ -179,6 +191,30 @@ impl Worn {
         }
         text
     }
+}
+
+/// Without the parts of a description that are about the body below.
+fn clothes(wears: &str) -> String {
+    const BODY: [&str; 6] = ["hair", "skin", "beard", "mustache", "ears", "eyebrows"];
+    // These are worn there.
+    const WORN: [&str; 14] = ["ribbon", "ribbons", "band", "clip", "clips", "pin", "pins", "tied", "headphones", "earrings", "cat", "paint", "painted", "leaves"];
+    let is_body = |part: &str| {
+        let has = |words: &[&str]| part.split(|c: char| !c.is_alphabetic()).any(|w| words.contains(&w));
+        has(&BODY) && !has(&WORN)
+    };
+    let wears = wears.replace("smooth, flawless", "flawless").replace("an even, all-over", "an all-over").replace("uniform, all-over", "all-over");
+    let mut parts = Vec::new();
+    for (i, part) in wears.split(", ").enumerate() {
+        let part = match part.split_once(" over ") {
+            Some((above, below)) if is_body(below) || below.contains("all-over") => above,
+            _ => part,
+        };
+        // Whatever comes first is the costume itself.
+        if i == 0 || !is_body(part) {
+            parts.push(part);
+        }
+    }
+    parts.join(", ")
 }
 
 /// A choice, and what came out of it.
@@ -260,6 +296,11 @@ mod tests {
         assert!(w.alone().starts_with("an adult dressed as a swashbuckling pirate, wearing "));
         let w = Worn::new(Kind::Cosplay, &Wish::This("my own hero".into()), 1, &mut not);
         assert_eq!(w.on("a duck"), "a duck, dressed as my own hero");
+        assert_eq!(w.costume("a duck"), "a duck, wearing the costume of my own hero");
+        let w = Worn::new(Kind::Cosplay, &Wish::This("Chun-Li".into()), 1, &mut not);
+        assert!(w.costume("a duck.").starts_with("a duck, wearing ") && !w.costume("a duck").contains("Chun"));
+        assert!(w.costume("").starts_with("someone wearing "));
+        assert_eq!(clothes("a crisp robe over smooth, flawless blue skin, a belt, with long dark hair, and a ribbon in the hair"), "a crisp robe, a belt, and a ribbon in the hair");
     }
 
     #[test]

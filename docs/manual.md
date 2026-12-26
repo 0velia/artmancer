@@ -157,7 +157,11 @@ At the top of the Character panel are two lists for ready-made looks:
 - **Archetype** is a whole character with clothes and props: a pirate, a wizard, a chef.
 - **Cosplay** is the costume of a known character. Search by name, game or series. If yours isn't there, type its name and choose Use.
 
-They dress whoever is in your prompt. "Two robots and a duck" with the pirate gives you two robots and a duck dressed as pirates. With an empty prompt you get the character itself. The dice picks another one for every image, and the lock keeps the one you have.
+They dress whoever is in your prompt. "Two robots and a duck" with the pirate gives you two robots and a duck dressed as pirates. With an empty prompt you get the character itself.
+
+**Only the costume** takes the clothes without naming who they belong to. Use it for your own character, a RefMod or a loaded image, so that no other face gets in. It works for Gambit's cards, too.
+
+The dice picks another one for every image, and the lock keeps the one you have.
 
 ## Gambit
 

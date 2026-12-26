@@ -147,6 +147,8 @@ pub struct Character {
     pub order: Order,
     /// Worn by this person, or by whoever is in the prompt.
     pub outfit: Option<Outfit>,
+    /// Without naming who it is from.
+    pub only_costume: bool,
     /// Names that the user typed, because they are in no list.
     pub own: Vec<(Kind, String)>,
 }
@@ -154,7 +156,7 @@ pub struct Character {
 impl Default for Character {
     fn default() -> Self {
         let picks = FIRST.map(|k| (k.to_string(), Pick::Random)).into();
-        Character { on: false, every: false, order: Order { picks, seed: new_seed().into(), ..Order::default() }, outfit: None, own: Vec::new() }
+        Character { on: false, every: false, order: Order { picks, seed: new_seed().into(), ..Order::default() }, outfit: None, only_costume: false, own: Vec::new() }
     }
 }
 
@@ -184,13 +186,22 @@ impl Character {
             };
         };
         if !self.on {
-            return if words.is_empty() { worn.alone() } else { worn.on(words) };
+            return match (self.only_costume, words.is_empty()) {
+                (true, _) => worn.costume(words),
+                (false, true) => worn.alone(),
+                (false, false) => worn.on(words),
+            };
         }
         let mut order = self.order.clone();
         for (key, _) in SECTIONS.iter().filter(|s| WORN.contains(&s.0)).flat_map(|s| s.1) {
             order.picks.remove(*key);
         }
-        let words = worn.on(words);
+        let words = match (self.only_costume, words.is_empty()) {
+            (false, _) => worn.on(words),
+            (true, false) => worn.costume(words),
+            // The person is described around it.
+            (true, true) => worn.costume("").trim_start_matches("someone").trim_start_matches([',', ' ']).to_string(),
+        };
         if styled { order.subject(&words) } else { order.prompt(&words) }
     }
 
@@ -276,6 +287,10 @@ impl Panel {
     pub fn show(&mut self, ui: &mut egui::Ui, who: &mut Character, text: &str) {
         const TEXT: f32 = 128.0;
         self.outfits(ui, who);
+        ui.horizontal(|ui| {
+            let hint = "Takes the clothes and leaves out who they belong to, their props and the place. For your own character, a RefMod or a loaded image, so that nobody else's face gets in. Also for the cards of Gambit.";
+            switch(ui, &mut who.only_costume, true, "Only the costume", "Only the costume").on_hover_text(hint);
+        });
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             switch(ui, &mut who.on, true, "Use this character", "Use this character").on_hover_text("Your words go in too. They can say what the lists don't.");
@@ -622,7 +637,11 @@ mod tests {
         let words = |who: &Character, text| who.words(text, true, outfit.as_ref());
         assert!(words(&who, "").starts_with("a woman dressed as a geisha, "), "{}", words(&who, ""));
         assert!(words(&who, "a duck").starts_with("a duck, dressed as a geisha: "));
+        who.only_costume = true;
+        assert!(words(&who, "a duck").starts_with("a duck, wearing ") && !words(&who, "a duck").contains("dressed as"));
         who.on = true;
+        assert!(words(&who, "").contains("wearing ") && !words(&who, "").contains("someone"), "{}", words(&who, ""));
+        who.only_costume = false;
         let all = words(&who, "she laughs");
         assert!(all.contains("she laughs, dressed as a geisha: ") && !all.contains("polo"), "{all}");
     }

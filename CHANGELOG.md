@@ -5,7 +5,7 @@ Every version that is sent out for testing gets its own number. It is in the win
 ## 0.31.0
 
 - Gambit, in Zen mode: eight cards, each a character with a style. Type only what you want to see, such as two robots and a duck, or nothing at all, pick one or more cards, and every card makes one image. Deal throws new ones on the table, and a card shows what you made with it. Just for giggles and awe
-- Archetypes and cosplay in the Character panel: 306 ready-made characters from pirate to astronaut, and 2,115 costumes from games, anime, films and comics, with a search. They dress whoever is in your prompt. If yours is missing, type its name. The dice picks another one for every image. The descriptions are from Identity Forge by EnragedAntelope
+- Archetypes and cosplay in the Character panel: 306 ready-made characters from pirate to astronaut, and 2,115 costumes from games, anime, films and comics, with a search. They dress whoever is in your prompt, and Only the costume leaves the character's name out, so your own keep their faces. If yours is missing, type its name. The dice picks another one for every image. The descriptions are from Identity Forge by EnragedAntelope
 - Words by chance: {red|blue|golden} in the prompt picks one of them, another for each image. Type __ to choose from lists such as places, weather and animals. Settings, Lists is for lists of your own, and takes wildcard files you already have. They are decks in Gambit, too. The images of a batch show what was picked. Wished for by jello-the-opera on Reddit
 - Every image also keeps its recipe: your own words, the costume, the person and the style, each on its own
 
