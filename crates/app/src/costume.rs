@@ -132,6 +132,33 @@ impl Whom {
     }
 }
 
+/// Whether the words name a child. Rather once too often: all that happens is that a costume
+/// showing a lot of skin stays off.
+pub fn names_a_child(text: &str) -> bool {
+    const YOUNG: [&str; 40] = [
+        "child", "children", "childs", "kid", "kids", "girl", "girls", "boy", "boys", "baby", "babies", "toddler", "toddlers", "infant", "infants", "teen", "teens", "teenage",
+        "teenager", "teenagers", "preteen", "tween", "underage", "minor", "minors", "schoolgirl", "schoolgirls", "schoolboy", "schoolboys", "loli", "shota", "daughter",
+        "son", "kindergartner", "anak", "bocah", "bayi", "balita", "remaja", "gadis",
+    ];
+    const NUMBERS: [&str; 18] = [
+        "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen",
+    ];
+    let text = text.to_lowercase();
+    // `12yo` is a number and a word.
+    let mut apart = String::new();
+    for c in text.chars() {
+        if apart.chars().last().is_some_and(|l| l.is_ascii_digit()) && c.is_alphabetic() {
+            apart.push(' ');
+        }
+        apart.push(c);
+    }
+    let words: Vec<&str> = apart.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let young = |w: &str| w.parse::<u32>().is_ok_and(|n| n < 18) || NUMBERS.contains(&w);
+    words.iter().any(|w| YOUNG.contains(w))
+        || words.windows(2).any(|w| young(w[0]) && ["yo", "yr", "yrs", "tahun"].contains(&w[1]) || ["age", "aged"].contains(&w[0]) && young(w[1]))
+        || words.windows(3).any(|w| young(w[0]) && ["year", "years", "y"].contains(&w[1]) && ["old", "o"].contains(&w[2]))
+}
+
 /// What the user chose.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Wish {
@@ -210,6 +237,18 @@ impl Worn {
                 c.worn(&mut dice)
             }
         }
+    }
+
+    /// Whether it shows a lot of skin. `tools/costumes.py` has the same words.
+    pub fn shows_skin(&self) -> bool {
+        const SKIN: [&str; 44] = [
+            "bikini", "swimsuit", "swimwear", "lingerie", "cleavage", "midriff", "thigh", "thighs", "navel", "bare", "bared", "baring", "barefoot", "shirtless", "topless",
+            "naked", "nude", "leotard", "bodysuit", "corset", "miniskirt", "cropped", "crop", "sheer", "translucent", "strapless", "bodice", "bustier", "loincloth", "skintight",
+            "skimpy", "revealing", "plunging", "bra", "bralette", "briefs", "underwear", "thong", "speedo", "trunks", "bondage", "fishnet", "succubus", "bunny",
+        ];
+        let text = format!("{} {}", self.said, self.wears).to_lowercase();
+        ["skin-tight", "low-cut", "high-cut", "short skirt", "short dress", "open at the chest", "open over the chest", "open-chested", "mawashi", "dhoti"].iter().any(|w| text.contains(w))
+            || text.split(|c: char| !c.is_alphabetic()).any(|w| SKIN.contains(&w))
     }
 
     /// `dressed as …` for whoever is in the prompt, be it a person, two robots or a duck:
@@ -481,6 +520,20 @@ mod tests {
         assert!(robes.contains("robes") && !["head", "skin", "teeth", "nails"].iter().any(|w| robes.contains(w)), "{robes}");
         assert!(worn("Wolverine").contains("cowl"));
         assert_eq!(clothes("a crisp robe over smooth, flawless blue skin, a belt, with long dark hair, and a ribbon in the hair"), "a crisp robe, a belt, and a ribbon in the hair");
+    }
+
+    #[test]
+    fn a_child_never_shows_skin() {
+        for child in ["a little girl", "two kids, a duck", "a 12-year-old wizard", "a 9yo pirate", "a boy aged seven", "Schoolgirl"] {
+            assert!(names_a_child(child), "{child}");
+        }
+        for not in ["a woman", "2 robots, a duck", "a 25-year-old man", "a 12 storey house", "", "a photographer aged 60"] {
+            assert!(!names_a_child(not), "{not}");
+        }
+        let mut not = Vec::new();
+        let mut skin = |kind, name: &str| Worn::new(kind, &Wish::This(name.into()), 1, &mut not).shows_skin();
+        assert!(skin(Kind::Cosplay, "Sagat") && skin(Kind::Cosplay, "Tarzan") && skin(Kind::Archetype, "Sumo Wrestler") && skin(Kind::Cosplay, "a red Bikini"));
+        assert!(!skin(Kind::Cosplay, "Ron Weasley") && !skin(Kind::Archetype, "Swashbuckling Pirate"));
     }
 
     #[test]

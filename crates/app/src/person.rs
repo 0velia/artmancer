@@ -6,7 +6,7 @@ use eframe::egui::{self, Align, FontId, Layout, Margin, Rect, RichText, Sense, V
 use serde::{Deserialize, Serialize};
 
 use crate::app::{action, choice_row, dropdown, icon_button, line, new_seed, switch};
-use crate::costume::{Kind, Outfit, Whom, Wish};
+use crate::costume::{names_a_child, Kind, Outfit, Whom, Wish};
 use crate::{icons, theme};
 
 /// Every field, with a name that fits in front of its choice.
@@ -178,7 +178,7 @@ impl Character {
     /// own words for the medium, `nobody` when no picture shows who it is.
     pub fn words(&self, words: &str, styled: bool, outfit: Option<&Outfit>, nobody: bool) -> String {
         let words = words.trim();
-        let Some(worn) = outfit.map(Outfit::worn) else {
+        let Some(worn) = outfit.map(Outfit::worn).filter(|w| !(w.shows_skin() && names_a_child(words))) else {
             return match (self.on, styled) {
                 (false, _) => words.to_string(),
                 (true, false) => self.order.prompt(words),
