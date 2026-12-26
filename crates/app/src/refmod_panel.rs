@@ -442,7 +442,7 @@ impl RefModPanel {
             if let (Some(_), Some((first, ..))) = (task(form.kind), form.pages.first()) {
                 let masked = first.mask.is_some();
                 ui.label(theme::muted(if masked {
-                    "Krea 2 sees only the bright part of the first picture."
+                    "Only the bright part counts. Krea 2 looks at the first picture, Qwen Image 2.1 and FLUX.2 Klein at all of them."
                 } else {
                     "Krea 2 copies everything in the first picture, also what is around it. Mask what it should take, and the rest stays out."
                 }));

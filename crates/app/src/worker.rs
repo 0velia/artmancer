@@ -915,6 +915,28 @@ fn heart(mask: &GrayImage) -> Option<[u32; 4]> {
     (best.0 > 0).then(|| best.1.map(|v| v as u32 * step))
 }
 
+/// Cut to what the mask keeps, with plain grey around it. For models that can't leave parts of a
+/// picture out: with a cut alone, a bit of collar was enough to bring the whole sweater back.
+/// Krea 2 must not get this, since it paints the grey.
+fn only(img: &RgbaImage, mask: &GrayImage) -> Option<RgbaImage> {
+    const GREY: u32 = 128;
+    let mut sides: Option<[u32; 4]> = None;
+    for (x, y, _) in mask.enumerate_pixels().filter(|p| p.2 .0[0] >= 128) {
+        let [l, t, r, b] = sides.unwrap_or([x, y, x, y]);
+        sides = Some([l.min(x), t.min(y), r.max(x), b.max(y)]);
+    }
+    let [l, t, r, b] = sides?;
+    let (w, h) = (r + 1 - l, b + 1 - t);
+    let mut part = image::imageops::crop_imm(img, l, t, w, h).to_image();
+    for (x, y, p) in part.enumerate_pixels_mut() {
+        let keep = mask.get_pixel(l + x, t + y).0[0] as u32;
+        for c in &mut p.0[..3] {
+            *c = ((*c as u32 * keep + GREY * (255 - keep)) / 255) as u8;
+        }
+    }
+    Some(part)
+}
+
 /// Cut to the shape of the new picture if it is nearly the same, or else inside it.
 fn within<P>(img: &ImageBuffer<P, Vec<u8>>, new: Size) -> ImageBuffer<P, Vec<u8>>
 where
@@ -1608,7 +1630,7 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
                 besides.push(beside_small(&page, mask, made, pull));
             }
         } else {
-            edited.extend(pages.map(|p| as_it_is(p.0)));
+            edited.extend(pages.map(|(page, mask)| as_it_is(mask.and_then(|m| only(&page, m)).unwrap_or(page))));
         }
         let strength = if family == Family::Krea2 { String::new() } else { format!(", strength {:.2}", r.strength) };
         log(&format!("RefMod {}, {} of {} pictures{strength}", r.name, edited.len() + besides.len() - loaded, all.pages.len()));
@@ -1817,6 +1839,17 @@ mod tests {
         assert_eq!(b.view.height.max(b.view.width), 768);
         // Black everywhere is no mask.
         assert!(beside(&img, Some(&GrayImage::new(1000, 1500)), Size { w: 832, h: 1248 }, 1).mask.is_none());
+    }
+
+    #[test]
+    fn other_models_get_grey_around_the_mask() {
+        let mask = GrayImage::from_fn(100, 150, |x, y| image::Luma([if (30..70).contains(&x) && (10..60).contains(&y) && x + y > 50 { 255 } else { 0 }]));
+        let img = RgbaImage::from_pixel(100, 150, image::Rgba([255, 0, 0, 255]));
+        let part = only(&img, &mask).expect("a part");
+        assert_eq!(part.dimensions(), (40, 50));
+        assert_eq!(part.get_pixel(0, 0).0, [128, 128, 128, 255]);
+        assert_eq!(part.get_pixel(39, 49).0, [255, 0, 0, 255]);
+        assert!(only(&img, &GrayImage::new(100, 150)).is_none());
     }
 
     #[test]

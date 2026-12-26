@@ -275,6 +275,7 @@ Then, for each character:
 | Noise or a broken image | Two editing LoRAs are on at the same time. Take one off |
 | Always the same portrait | Say what the character does, where, and how much is in view: `sits on a bench, seen from far away` |
 | The same hair every time | Open the RefMod, click **Face only**, and describe the hair you want in your prompt or the **Character** panel |
+| The same calm face, even with `laughing` | The expression comes from the first picture as well. Put one first with the expression you want |
 | The body isn't right | The model makes up what the first picture doesn't show. Choose a **Build** in the **Character** panel, under **Body**, or put a picture first that shows more than the face |
 | The same clothes, place or signs every time | They come from the first picture. Open the RefMod and click **Find the face and hair** |
 | The face is still off | Switch **Enhance prompt** off, and use few words. Use a better first picture: larger, sharper, from the front. Or try another seed |
@@ -282,7 +283,9 @@ Then, for each character:
 | Out of memory | Make the image smaller, such as 832 × 1248, and larger afterwards with [Upscale](#upscaling) |
 | It takes longer | That's normal with the LoRA, because Krea 2 looks at your picture in every step. Smaller images suffer less |
 
-There is no slider for a RefMod with Krea 2.
+The only slider for a RefMod with Krea 2 is **Likeness**, in Advanced mode.
+
+**Masks with Qwen Image 2.1 and FLUX.2 Klein.** They look at all pictures of a RefMod, and go by the mask of each one. So **Find the face and hair** is worth it for them too: clothes from your pictures then don't show up below a new jacket.
 
 ## LoRAs
 

@@ -20,6 +20,7 @@ Every version that is sent out for testing gets its own number. It is in the win
 - With a RefMod of a character, the Character panel leaves out the age and the face, which come from there. Hair, clothes and everything else can still be changed
 - A RefMod with one of Gambit's cards: with Krea 2 the app writes the name, and the card brings the costume, the style, a new pose for every image and often the place. Enhance prompt rests then, because its words take the likeness away. A few words of your own say what happens, and a long text waits
 - A character's RefMod can say whether Gambit's cards bring it outfits for a woman, for a man, or any
+- Qwen Image 2.1 and FLUX.2 Klein go by the masks of a RefMod as well, in all of its pictures, so old clothes no longer show below new ones
 - Put first, on the pictures of a RefMod you edit, chooses the one that Krea 2 looks at
 - The name of a RefMod's character goes into your prompt by itself, like the trigger words of a LoRA. It stands above the prompt as a label, and a click on it leaves it out
 - When the graphics card runs out of memory, the app says what helps, in place of the driver's error
