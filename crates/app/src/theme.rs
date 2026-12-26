@@ -206,15 +206,15 @@ pub fn logo(p: &Painter, corner: Pos2, size: f32) {
 
 /// Warning stripes: how far the work is. They move slowly to the right, so that work
 /// is seen to go on.
-pub fn stripes(p: &Painter, area: Rect, ink: Color32) {
+pub fn stripes(p: &Painter, area: Rect, ink: Color32, working: bool) {
     const WIDE: f32 = 15.0;
     let p = p.with_clip_rect(area.intersect(p.clip_rect()));
     let high = area.height();
     // Points a second. Thirty pictures a second are enough for this.
     const SPEED: f64 = 14.0;
     let moved = (p.ctx().input(|i| i.time) * SPEED).rem_euclid(2.0 * WIDE as f64) as f32;
-    // They rest while another window is in front.
-    if p.ctx().input(|i| i.focused) {
+    // Without work, they rest while another window is in front.
+    if working || p.ctx().input(|i| i.focused || i.pointer.has_pointer()) {
         p.ctx().request_repaint_after(std::time::Duration::from_millis(33));
     }
     let mut x = area.left() + moved - ((high / (2.0 * WIDE)).ceil() + 1.0) * 2.0 * WIDE;

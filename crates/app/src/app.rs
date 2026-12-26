@@ -1780,7 +1780,7 @@ impl App {
         if ready {
             // Behind Stop they show how far the work is; Generate has them at its foot.
             let full = if working { self.done() } else { 0.375 };
-            theme::stripes(p, area.with_min_y(area.bottom() - area.height() * full), theme::INK);
+            theme::stripes(p, area.with_min_y(area.bottom() - area.height() * full), theme::INK, working);
             p.rect_filled(place.expand2(Vec2::new(4.0, 12.0)).intersect(area), 0.0, fill);
         }
         p.add(egui::epaint::TextShape::new(place.left_bottom(), text, ink).with_angle(-std::f32::consts::FRAC_PI_2));
