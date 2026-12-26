@@ -35,13 +35,13 @@ pub fn ready() -> bool {
     model().status(&store::models()).to_fetch == 0
 }
 
-/// What is looked for in a RefMod of this kind, and how to say so.
-pub fn wanted(kind: Kind) -> Option<(Wanted, &'static str)> {
+/// What can be looked for in a RefMod of this kind, and how to say so.
+pub fn wanted(kind: Kind) -> &'static [(Wanted, &'static str)] {
     match kind {
-        Kind::Character => Some((Wanted::Head, "face and hair")),
-        Kind::Hairstyle => Some((Wanted::Hair, "hair")),
-        Kind::Clothing => Some((Wanted::Clothes, "clothes")),
-        Kind::Light | Kind::Style => None,
+        Kind::Character => &[(Wanted::Head, "Find the face and hair"), (Wanted::Face, "Face only")],
+        Kind::Hairstyle => &[(Wanted::Hair, "Find the hair")],
+        Kind::Clothing => &[(Wanted::Clothes, "Find the clothes")],
+        Kind::Light | Kind::Style => &[],
     }
 }
 

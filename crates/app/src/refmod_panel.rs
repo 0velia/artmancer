@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver};
 
+use cutout::Wanted;
 use eframe::egui::{self, Align, Align2, Color32, Context, FontId, Layout, Margin, Pos2, Rect, Sense, Stroke, StrokeKind, UiBuilder, Vec2};
 
 use crate::app::{action, choices, icon_button, square};
@@ -192,11 +193,10 @@ impl Form {
         }
     }
 
-    /// In every picture that has no mask yet. Those that the user made stay.
-    fn find(&mut self, ctx: &Context) {
-        let Some((wanted, _)) = finder::wanted(self.kind) else { return };
+    /// In every picture. The masks that the user made stay.
+    fn find(&mut self, ctx: &Context, wanted: Wanted) {
         self.problem = None;
-        let pictures = self.pages.iter().filter(|p| p.0.mask.is_none()).map(|p| p.0.picture.clone()).collect();
+        let pictures = self.pages.iter().filter(|p| !p.0.by_hand).map(|p| p.0.picture.clone()).collect();
         self.finder = Some(Finder::start(ctx, pictures, wanted));
     }
 
@@ -214,16 +214,18 @@ impl Form {
             self.finder = None;
         }
         for (picture, mask) in found {
-            // It may have moved, be painted by now, or be gone.
-            let Some(at) = self.pages.iter().position(|p| p.0.mask.is_none() && p.0.picture == picture) else { continue };
+            // It may have moved, be painted by now, or be gone. The same one can be there twice.
+            let places: Vec<_> = (0..self.pages.len()).filter(|i| !self.pages[*i].0.by_hand && self.pages[*i].0.picture == picture).collect();
+            let Some(&at) = places.first() else { continue };
             if let Some(mask) = mask.ok().flatten().and_then(refmods::worth_it) {
-                let (page, _, texture) = &mut self.pages[at];
-                page.mask = Some(mask);
-                *texture = thumbnail(ctx, page);
+                for i in places {
+                    let (page, _, texture) = &mut self.pages[i];
+                    page.mask = Some(mask.clone());
+                    *texture = thumbnail(ctx, page);
+                }
                 continue;
             }
-            let what = finder::wanted(self.kind).map_or("nothing", |w| w.1);
-            let words = format!("Found no {what} in picture {}.", at + 1);
+            let words = format!("Found nobody in picture {}.", at + 1);
             let before = self.problem.take().map(|p| p.replace(ONLY_PEOPLE, "")).unwrap_or_default();
             self.problem = Some(format!("{before}{}{words}{ONLY_PEOPLE}", if before.is_empty() { "" } else { " " }));
         }
@@ -240,6 +242,7 @@ impl Form {
         let mask = painter.done().1.map(|p| p.mask.0);
         let mask = mask.map(|m| if m.dimensions() == (w, h) { m } else { resize(&m, w, h, FilterType::Triangle) });
         page.mask = mask.and_then(refmods::worth_it);
+        page.by_hand = page.mask.is_some();
         *texture = thumbnail(ctx, page);
     }
 
@@ -443,18 +446,24 @@ impl RefModPanel {
                 } else {
                     "Krea 2 copies everything in the first picture, also what is around it. Mask what it should take, and the rest stays out."
                 }));
-                let (mut find, mut paint, mut frame, mut clear) = (false, false, false, false);
+                let (mut find, mut paint, mut frame, mut clear) = (None, false, false, false);
                 ui.horizontal_wrapped(|ui| {
-                    let left = form.pages.iter().filter(|p| p.0.mask.is_none()).count();
+                    let open = form.pages.iter().any(|p| !p.0.by_hand);
                     if let Some(finder) = &form.finder {
                         ui.label(theme::muted(finder.words()));
-                    } else if let (Some((_, what)), true) = (finder::wanted(form.kind), left > 0) {
+                    } else if open {
                         let (size, more) = if finder::ready() { ("", "") } else { (" (16 MB)", " The first time, it fetches a small model by Google, free for any use.") };
-                        let hint = format!("Makes a mask for every picture that has none, if there are people in it. Change it with the brush if something is missing.{more}");
-                        find = ui.button(format!("Find the {what}{size}")).on_hover_text(hint).clicked();
+                        let hint = format!("Makes a mask for every picture with people in it. Change it with the brush if something is missing. What you painted stays.{more}");
+                        for (i, (wanted, what)) in finder::wanted(form.kind).iter().enumerate() {
+                            let r = ui.button(format!("{what}{}", if i == 0 { size } else { "" }));
+                            let r = if *wanted == Wanted::Face { r.on_hover_text(format!("Leaves the hair to your prompt or the Character panel. {hint}")) } else { r.on_hover_text(&hint) };
+                            if r.clicked() {
+                                find = Some(*wanted);
+                            }
+                        }
                     }
                     paint = ui.button(if masked { "Change the mask" } else { "Paint what to take" }).on_hover_text("If a mask such as photo-masklabel.png lies beside your photo, it comes along by itself").clicked();
-                    let masks = form.pages.len() - left;
+                    let masks = form.pages.iter().filter(|p| p.0.mask.is_some()).count();
                     if masks > 0 && form.finder.is_none() {
                         clear = ui.button(if masks == 1 { "No mask" } else { "No masks" }).on_hover_text("Takes the masks of all pictures away").clicked();
                     }
@@ -462,15 +471,15 @@ impl RefModPanel {
                         frame = ui.button("Frame the face").on_hover_text("Cuts the picture. Good when the face is small in it").clicked();
                     }
                 });
-                if find {
-                    form.find(ui.ctx());
+                if let Some(wanted) = find {
+                    form.find(ui.ctx(), wanted);
                 } else if paint {
                     form.paint(ui.ctx());
                 } else if frame {
                     form.frame = Some(Frame::new(ui.ctx(), &form.pages[0].0));
                 } else if clear {
                     for (page, _, texture) in form.pages.iter_mut().filter(|p| p.0.mask.is_some()) {
-                        page.mask = None;
+                        (page.mask, page.by_hand) = (None, false);
                         *texture = thumbnail(ui.ctx(), page);
                     }
                 }
@@ -550,7 +559,8 @@ impl RefModPanel {
                 form.frame = Some(Frame::new(ctx, &form.pages[0].0));
                 form.keep_frame(ctx);
             }
-            Ok("find") => form.find(ctx),
+            Ok("find") => form.find(ctx, Wanted::Head),
+            Ok("face") => form.find(ctx, Wanted::Face),
             Ok("paint") => {
                 form.paint(ctx);
                 form.painter.iter_mut().for_each(Painter::demo);

@@ -9,7 +9,10 @@ use crate::{Cutout, Found, Part, SIDE};
 /// What is wanted from a picture of a person.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Wanted {
+    /// Face and hair.
     Head,
+    /// With the beard, but without the hair.
+    Face,
     Hair,
     Clothes,
 }
@@ -18,6 +21,7 @@ impl Wanted {
     fn parts(self) -> &'static [Part] {
         match self {
             Wanted::Head => &[Part::Hair, Part::Face],
+            Wanted::Face => &[Part::Face],
             Wanted::Hair => &[Part::Hair],
             Wanted::Clothes => &[Part::Clothes],
         }
@@ -27,7 +31,7 @@ impl Wanted {
     /// The face inside of the hair is no such hole.
     fn holes(self) -> f32 {
         match self {
-            Wanted::Head => 1.0,
+            Wanted::Head | Wanted::Face => 1.0,
             Wanted::Hair => 0.01,
             Wanted::Clothes => 0.03,
         }
@@ -36,7 +40,7 @@ impl Wanted {
     /// Smaller patches than this share of the largest one belong to someone else, or are mistakes.
     fn least(self) -> f32 {
         match self {
-            Wanted::Head | Wanted::Hair => 0.25,
+            Wanted::Head | Wanted::Face | Wanted::Hair => 0.25,
             Wanted::Clothes => 0.05,
         }
     }
@@ -60,8 +64,11 @@ impl Cutout {
         for _ in 0..LOOKS {
             let found = self.look(picture, area)?;
             let mut sure = found.sure_of(wanted.parts());
-            if wanted == Wanted::Head {
+            if matches!(wanted, Wanted::Head | Wanted::Face) {
                 with_glasses(&mut sure, &found.sure_of(&[Part::Other]));
+            }
+            if wanted == Wanted::Face {
+                with_beard(&mut sure, &found.sure_of(&[Part::Hair]));
             }
             let on = tidy(sure.iter().map(|s| *s >= 0.5).collect(), wanted);
             // From far away it can miss the head, but still sees that someone is there.
@@ -128,6 +135,19 @@ fn with_glasses(sure: &mut [f32], other: &[f32]) {
         let edge: Vec<usize> = p.iter().flat_map(|i| around(*i)).filter(|j| !on[*j]).collect();
         if 2 * edge.iter().filter(|j| head[**j]).count() > edge.len() {
             p.iter().for_each(|i| sure[*i] = both[*i]);
+        }
+    }
+}
+
+/// A beard is hair for the model: what is in the lower half of the face, and a little below.
+fn with_beard(sure: &mut [f32], hair: &[f32]) {
+    let face = tidy(sure.iter().map(|s| *s >= 0.5).collect(), Wanted::Face);
+    let Some([x0, y0, x1, y1]) = bounds(&face) else { return };
+    let (middle, end) = ((y0 + y1) / 2.0, y1 + (y1 - y0) / 3.0);
+    for (i, (s, h)) in sure.iter_mut().zip(hair).enumerate() {
+        let (x, y) = ((i % SIDE) as f32 / SIDE as f32, (i / SIDE) as f32 / SIDE as f32);
+        if (x0..x1).contains(&x) && (middle..end).contains(&y) {
+            *s = (*s + h).min(1.0);
         }
     }
 }
@@ -231,6 +251,24 @@ mod tests {
         let mut sure = share(head);
         with_glasses(&mut sure, &share(other));
         assert_eq!(sure.iter().filter(|s| **s >= 0.5).count(), 10_000);
+    }
+
+    #[test]
+    fn a_beard_belongs_to_the_face_but_the_hair_does_not() {
+        let (mut face, mut hair) = (vec![0.0; SIDE * SIDE], vec![0.0; SIDE * SIDE]);
+        for y in 40..180 {
+            let row = y * SIDE;
+            match y {
+                40..60 => hair[row + 60..][..80].fill(0.9),
+                60..120 => face[row + 60..][..80].fill(0.9),
+                120..135 => hair[row + 60..][..80].fill(0.9),
+                _ => {}
+            }
+            // Long hair at the side.
+            hair[row + 30..][..30].fill(0.9);
+        }
+        with_beard(&mut face, &hair);
+        assert_eq!(face.iter().filter(|s| **s >= 0.5).count(), 75 * 80);
     }
 
     #[test]

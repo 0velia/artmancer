@@ -104,6 +104,8 @@ pub struct Page {
     pub from: Option<PathBuf>,
     /// White where it counts, in the size of the picture. For now, only Krea 2 goes by it.
     pub mask: Option<GrayImage>,
+    /// The user made the mask just now, or it came along with the picture.
+    pub by_hand: bool,
 }
 
 /// How masks are called that lie beside a picture, as OneTrainer does it: `photo.jpg` has
@@ -134,7 +136,7 @@ impl Page {
         let small = img.width() * img.height() < SMALL;
         let picture = fitted(img);
         let mask = mask_beside(file, picture.width(), picture.height());
-        Ok((Self { picture, latent: None, from: Some(file.into()), mask }, small))
+        Ok((Self { picture, latent: None, from: Some(file.into()), by_hand: mask.is_some(), mask }, small))
     }
 
     /// Only a part of it, given in shares of its sides: left, top, right and bottom. Also
@@ -153,7 +155,7 @@ impl Page {
             let part = image::imageops::crop_imm(m, (left * w) as u32, (top * h) as u32, pw, ph).to_image();
             worth_it(resize(&part, picture.width(), picture.height(), FilterType::Triangle))
         });
-        (Self { picture, latent: None, from: None, mask }, small)
+        (Self { picture, latent: None, from: None, by_hand: self.by_hand && mask.is_some(), mask }, small)
     }
 
     /// For looking at: what doesn't count is dark.
@@ -221,7 +223,7 @@ impl Album {
             let latent = latent.filter(|l| notes.contains_key(QWEN) && l.dtype() == Dtype::F32 && l.shape() == [1, 64, picture.height() as usize / 16, picture.width() as usize / 16]);
             let mask = all.tensor(&format!("mask_{}", pages.len())).ok().filter(|t| t.dtype() == Dtype::U8 && t.shape() == [1, picture.height() as usize, picture.width() as usize]);
             let mask = mask.and_then(|t| GrayImage::from_raw(picture.width(), picture.height(), t.data().to_vec()));
-            pages.push(Page { mask, latent: latent.map(|l| Latent { shape: l.shape().to_vec(), bytes: l.data().to_vec() }), picture, from: None });
+            pages.push(Page { mask, latent: latent.map(|l| Latent { shape: l.shape().to_vec(), bytes: l.data().to_vec() }), picture, from: None, by_hand: false });
             if pages.len() == MOST {
                 break;
             }
@@ -552,7 +554,7 @@ mod tests {
     fn page(w: u32, h: u32, latent: bool) -> Page {
         let shape = vec![1, 64, h as usize / 16, w as usize / 16];
         let bytes = 0.5f32.to_le_bytes().repeat(shape.iter().product());
-        Page { picture: RgbImage::from_pixel(w, h, image::Rgb([200, 100, 50])), latent: latent.then_some(Latent { shape, bytes }), from: None, mask: None }
+        Page { picture: RgbImage::from_pixel(w, h, image::Rgb([200, 100, 50])), latent: latent.then_some(Latent { shape, bytes }), from: None, mask: None, by_hand: false }
     }
 
     #[test]
