@@ -1,5 +1,6 @@
 [workspace]
 resolver = "2"
+exclude = ["vendor/egui-winit"]
 members = ["crates/flash", "crates/krea2", "crates/seedvr2", "crates/kandinsky", "crates/download", "crates/character", "crates/app"]
 
 [workspace.package]
@@ -14,3 +15,7 @@ opt-level = 2
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+# See vendor/README.md.
+[patch.crates-io]
+egui-winit = { path = "vendor/egui-winit" }

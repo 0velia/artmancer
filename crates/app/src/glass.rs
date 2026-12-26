@@ -3,16 +3,21 @@
 
 use eframe::{egui, wgpu};
 
-/// How much of what is behind stays hidden, on top of what Windows darkens.
-pub const DARK: u8 = 110;
+/// How much of what is behind stays hidden, on top of `TINT`. White text must be readable
+/// with a white window behind.
+pub const DARK: u8 = 140;
 /// The blurred picture behind everything, of which less is seen then.
 pub const PICTURE: u8 = 48;
 
-/// Windows blurs behind a window since version 22H2 of Windows 11.
+/// What Windows itself lays over the blur: how solid, then blue, green and red.
+#[cfg(windows)]
+const TINT: u32 = 0x5514_1414;
+
+/// From Windows 11 on. Windows 10 could do it too, but windows with it drag behind the mouse.
 pub fn can() -> bool {
     #[cfg(windows)]
     {
-        build().is_some_and(|b| b >= 22621)
+        build().is_some_and(|b| b >= 22000)
     }
     #[cfg(not(windows))]
     // For looking at the design.
@@ -40,25 +45,43 @@ pub fn prepare(options: &mut eframe::NativeOptions) {
 }
 
 /// Asks Windows for the blur. False when it says no.
+///
+/// This is the older way, which has no documentation but which many programs use. The newer
+/// one, `DWMWA_SYSTEMBACKDROP_TYPE`, turns solid grey as soon as another window has the
+/// focus, and draws the title bar that we don't want.
 #[cfg(windows)]
 pub fn ask(cc: &eframe::CreationContext<'_>) -> bool {
+    use std::ffi::c_void;
     use wgpu::rwh::{HasWindowHandle, RawWindowHandle};
-    use windows_sys::Win32::Graphics::Dwm::{
-        DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
-    };
-    use windows_sys::Win32::UI::Controls::MARGINS;
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
+    /// What goes behind the window: 4 is a blur with a tint.
+    #[repr(C)]
+    struct Accent {
+        state: i32,
+        flags: i32,
+        colour: u32,
+        animation: i32,
+    }
+    #[repr(C)]
+    struct Attribute {
+        what: u32,
+        data: *mut c_void,
+        size: usize,
+    }
+    const ACCENT: u32 = 19;
+    type Any = unsafe extern "system" fn() -> isize;
+    type Set = unsafe extern "system" fn(*mut c_void, *mut Attribute) -> i32;
     let Ok(RawWindowHandle::Win32(window)) = cc.window_handle().map(|h| h.as_raw()) else { return false };
-    let window = window.hwnd.get() as *mut std::ffi::c_void;
-    let set = |what: i32, value: i32| {
-        // SAFETY: both attributes are four bytes, and the window is there.
-        unsafe { DwmSetWindowAttribute(window, what as u32, (&raw const value).cast(), size_of::<i32>() as u32) >= 0 }
+    let mut accent = Accent { state: 4, flags: 0, colour: TINT, animation: 0 };
+    let mut attribute = Attribute { what: ACCENT, data: (&raw mut accent).cast(), size: size_of::<Accent>() };
+    // SAFETY: the function has had this shape since Windows 10, the window is there, and both
+    // structures outlive the call.
+    let blur = unsafe {
+        let set = GetProcAddress(GetModuleHandleA(c"user32.dll".as_ptr().cast()), c"SetWindowCompositionAttribute".as_ptr().cast());
+        set.is_some_and(|f| std::mem::transmute::<Any, Set>(f)(window.hwnd.get() as *mut c_void, &mut attribute) != 0)
     };
-    let all = MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 };
-    // SAFETY: as above.
-    let whole = unsafe { DwmExtendFrameIntoClientArea(window, &all) >= 0 };
-    let (dark, blur) = (set(DWMWA_USE_IMMERSIVE_DARK_MODE, 1), set(DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_TRANSIENTWINDOW));
-    crate::store::log(&format!("glass: whole window {whole}, dark {dark}, blur {blur}"));
-    whole && blur
+    crate::store::log(&format!("glass: blur {blur}"));
+    blur
 }
 
 #[cfg(not(windows))]
