@@ -695,6 +695,11 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
     };
     krea2::laps::take_notes().iter().for_each(|n| log(&format!("         {n}")));
     time(&format!("done, {} blocks stayed on the GPU", model.resident()));
+    // What numbers that are none turn into.
+    if p.rgb.iter().all(|v| *v == 0) {
+        log("the image is black in every place, so something went wrong on the way");
+        candle_core::bail!("The image came out all black, so it wasn't kept. This is a problem of the app with this model or graphics card, not of your prompt. Please report it with user\\logs\\log.txt");
+    }
     let mut settings = format!("seed {seed}, {} x {}, {steps} steps, model {}", size.w, size.h, models::name(&files.image_model));
     for (path, strength) in &loras {
         settings += &format!(", LoRA {} at {strength}", models::name(path));

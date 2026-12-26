@@ -9,7 +9,7 @@ use crate::theme;
 /// Name, by whom, what for, licence, page.
 type Credit = (&'static str, &'static str, &'static str, &'static str, &'static str);
 
-const CREDITS: [(&str, &[Credit]); 4] = [
+const CREDITS: [(&str, &[Credit]); 5] = [
     (
         "Models the app can run. It brings none of them along",
         &[
@@ -21,6 +21,10 @@ const CREDITS: [(&str, &[Credit]); 4] = [
             ("SeedVR2", "ByteDance Seed", "Upscale", "Apache 2.0", "https://github.com/ByteDance-Seed/SeedVR"),
             ("Qwen3, Qwen3-VL and Qwen3.5", "Qwen", "Reading and writing prompts", "Apache 2.0", "https://github.com/QwenLM"),
         ],
+    ),
+    (
+        "People who helped to build Artmancer",
+        &[("RTX 50 cards", "faiezyacob", "Found out why they gave black images, and made them work", "Apache 2.0", "https://github.com/0velia/artmancer/pull/5")],
     ),
     (
         "Ideas and texts from the ComfyUI community",

@@ -1687,8 +1687,10 @@ impl App {
                     });
                 });
                 ui.spacing_mut().slider_width = 150.0;
-                let slider = rail(ui, egui::Slider::new(strength, 0.0..=2.0).step_by(0.05).fixed_decimals(2));
-                changed |= settled(&slider.on_hover_text("How strongly it changes the image. 1 is the usual strength."));
+                // Most need this short way. The number beside it goes further.
+                let slider = rail(ui, egui::Slider::new(strength, 0.0..=2.0).step_by(0.05).fixed_decimals(2).clamping(egui::SliderClamping::Never));
+                *strength = strength.clamp(-15.0, 15.0);
+                changed |= settled(&slider.on_hover_text("How strongly it changes the image. 1 is the usual strength. Some LoRAs are made to be sliders and take much more, or less than 0: click the number and type from -15 to 15."));
             }
             if let Some(i) = gone {
                 store::log("a LoRA was taken off with its button");

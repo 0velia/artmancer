@@ -27,7 +27,7 @@ Hold the pointer still over any button in the app and it tells you what it does.
 
 ## First start
 
-You need Windows 10 or 11 and an NVIDIA card, RTX 30 series or newer, with a recent driver. RTX 50 cards need a build made with CUDA 12.8 or newer.
+You need Windows 10 or 11 and an NVIDIA card, RTX 30 series or newer, with a recent driver. RTX 50 cards need version 0.27.1 or newer.
 
 1. Get the zip from the [Releases page](https://github.com/0velia/artmancer/releases) and unzip **all** of it into one folder. The program needs the files beside it.
 2. Start `Artmancer.exe`. If Windows warns about an unknown publisher, choose **More info**, then **Run anyway**.
@@ -191,7 +191,7 @@ RefMods work with **Qwen Image 2.1** and **FLUX.2 Klein**. With another model, t
 
 A LoRA is a small file that teaches a model a style, a person or a trick. Put them in one of your model folders, and you can choose them in the **LoRA** line. It only offers the ones made for the model you have chosen.
 
-Click **Add** and pick one, or several. The slider sets how strongly it changes the image. 1 is usual. Go lower if it takes over.
+Click **Add** and pick one, or several. The slider sets how strongly it changes the image. 1 is usual. Go lower if it takes over. Some LoRAs are made to be sliders themselves, such as young to old, and take much more, or less than 0 for the other direction. Click the number beside the slider and type anything from -15 to 15.
 
 Some LoRAs are there for speed, with names like "turbo" or "8 steps". When the name says how many steps it needs, Artmancer sets them for you. Use only one of these, and none with a model that is a turbo already.
 

@@ -2,6 +2,12 @@
 
 Every version that is sent out for testing gets its own number. It is in the window title, next to the app's name, in the log and in the zip's name.
 
+## 0.27.1
+
+- Runs on RTX 50 cards, which only gave black images before. Found, fixed and tested on an RTX 5070 Ti by faiezyacob
+- LoRAs made to be sliders work in both directions: click the number beside the slider and type anything from -15 to 15
+- An image that comes out all black is not kept, and the app says so
+
 ## 0.27.0 (2026-12-24)
 
 - RefMods, in a panel of their own on the right edge (Ctrl+R): keep a person, an animal, a thing, a hairstyle, clothes, light or a look across your images, from 1 to 10 pictures and without any training. Works with Qwen Image 2.1 and FLUX.2 Klein
