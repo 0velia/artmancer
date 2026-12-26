@@ -105,7 +105,7 @@ pub struct Gambit {
     aside: bool,
     /// Whom the costumes are for, and what that was read from.
     whom: Option<Whom>,
-    read: Option<(String, Character)>,
+    read: Option<(String, Character, Option<Whom>)>,
     /// Any costume for anybody.
     mixed: bool,
     /// A card came back, so the table should be in sight.
@@ -230,13 +230,14 @@ impl Gambit {
     }
 
     /// Other costumes for the cards that nobody picked, once it is clear whom they are for.
-    fn look_whom(&mut self, words: &str, who: &Character) {
+    /// `shown` is what the RefMod in use says about its character, which comes first.
+    fn look_whom(&mut self, words: &str, who: &Character, shown: Option<Whom>) {
         let who = Character { on: who.on && !self.aside, ..who.clone() };
-        if self.read.as_ref().is_some_and(|(w, c)| w == words && *c == who) {
+        if self.read.as_ref().is_some_and(|(w, c, s)| w == words && *c == who && *s == shown) {
             return;
         }
-        self.whom = who.whom(words).filter(|_| !self.mixed);
-        self.read = Some((words.into(), who));
+        self.whom = shown.or_else(|| who.whom(words)).filter(|_| !self.mixed);
+        self.read = Some((words.into(), who, shown));
         for card in self.cards.iter_mut().filter(|c| !c.picked) {
             if let Who::Outfit(o) = &mut card.who {
                 if !o.suits(self.whom) {
@@ -249,13 +250,13 @@ impl Gambit {
     }
 
     /// `words` are the user's own.
-    pub fn show(&mut self, ui: &mut egui::Ui, styles: &[&'static Style], lists: &Lists, who: &Character, words: &str) {
+    pub fn show(&mut self, ui: &mut egui::Ui, styles: &[&'static Style], lists: &Lists, who: &Character, words: &str, shown: Option<Whom>) {
         const HEAD: f32 = 36.0;
         const GAP: f32 = 6.0;
         // Not while they are being used.
         let idle = self.played.is_none();
         if idle {
-            self.look_whom(words, who);
+            self.look_whom(words, who, shown);
         }
         if self.cards.is_empty() {
             self.deal(styles, lists);
@@ -421,9 +422,11 @@ mod tests {
         g.end();
         // Those that were picked stay, the others change for whoever is in the prompt.
         let kept = g.cards[2].name().to_string();
-        g.look_whom("a woman", &Character::default());
+        g.look_whom("a woman", &Character::default(), None);
         assert!(g.cards[2].name() == kept && g.cards.iter().filter(|c| !c.picked).all(|c| c.outfit().is_none_or(|o| o.suits(Some(Whom::Woman)))));
-        g.look_whom("a duck", &Character::default());
+        g.look_whom("a duck", &Character::default(), Some(Whom::Man));
+        assert!(g.cards.iter().filter(|c| !c.picked).all(|c| c.outfit().is_none_or(|o| o.suits(Some(Whom::Man)))));
+        g.look_whom("a duck", &Character::default(), None);
         assert!(g.whom.is_none());
         // The card of an image comes back once, in the same clothes, and alone.
         let outfit = Outfit::new(Kind::Archetype, Wish::Any(None), 7, &mut Vec::new());

@@ -6,6 +6,7 @@ use std::sync::mpsc::{channel, Receiver};
 use eframe::egui::{self, Align, Align2, Color32, Context, FontId, Layout, Margin, Pos2, Rect, Sense, Stroke, StrokeKind, UiBuilder, Vec2};
 
 use crate::app::{action, choices, icon_button, square};
+use crate::costume::Whom;
 use crate::gallery;
 use crate::icons;
 use crate::refmods::{self, Album, Kind, Page, RefMod, Shelf, MOST};
@@ -38,6 +39,7 @@ struct Form {
     old: Option<PathBuf>,
     name: String,
     kind: Kind,
+    whom: Option<Whom>,
     pages: Vec<(Page, bool, egui::TextureHandle)>,
     /// Pictures on their way, and how many are still to come.
     coming: Option<(Receiver<Opened>, usize)>,
@@ -48,12 +50,12 @@ struct Form {
 
 impl Form {
     fn new() -> Self {
-        Self { old: None, name: String::new(), kind: Kind::Character, pages: Vec::new(), coming: None, problem: None, start: true }
+        Self { old: None, name: String::new(), kind: Kind::Character, whom: None, pages: Vec::new(), coming: None, problem: None, start: true }
     }
 
     fn of(ctx: &Context, r: &RefMod) -> Result<Self, String> {
         let album = Album::open(&r.file)?;
-        let mut form = Self { old: Some(r.file.clone()), name: album.name, kind: album.kind, start: false, ..Self::new() };
+        let mut form = Self { old: Some(r.file.clone()), name: album.name, kind: album.kind, whom: album.whom, start: false, ..Self::new() };
         for page in album.pages {
             form.push(ctx, page, false);
         }
@@ -111,7 +113,7 @@ impl Form {
     }
 
     fn album(&self) -> Album {
-        Album { name: self.name.trim().into(), kind: self.kind, pages: self.pages.iter().map(|p| p.0.clone()).collect() }
+        Album { name: self.name.trim().into(), kind: self.kind, whom: self.whom, pages: self.pages.iter().map(|p| p.0.clone()).collect() }
     }
 }
 
@@ -267,6 +269,14 @@ impl RefModPanel {
                 Kind::Light => "For light alone. Take 4 or 5 different pictures with the same strong light, such as overexposed ones. The slider on the left is then your light slider.",
                 Kind::Style => "For a look. Only technique, colours and light are taken.",
             }));
+            if form.kind == Kind::Character {
+                ui.add_space(8.0);
+                ui.label(theme::muted("Outfits from Gambit's cards"));
+                let whom = [(None, "Any", "Whatever the cards bring, or what fits your prompt"), (Some(Whom::Woman), "Woman's", "Only outfits for a woman, or for anyone"), (Some(Whom::Man), "Man's", "Only outfits for a man, or for anyone")];
+                if let Some(whom) = choices(ui, form.whom, &whom) {
+                    form.whom = whom;
+                }
+            }
             ui.add_space(10.0);
             more = pages(ui, form);
             ui.add_space(4.0);

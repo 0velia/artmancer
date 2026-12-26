@@ -18,6 +18,7 @@ use safetensors::tensor::{Dtype, SafeTensors, TensorView};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::costume::Whom;
 use crate::{gallery, sizes};
 
 /// As many as the models take at once.
@@ -61,6 +62,8 @@ struct Note {
     version: u32,
     name: String,
     kind: Kind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    whom: Option<Whom>,
 }
 
 /// What a card shows.
@@ -69,6 +72,8 @@ pub struct RefMod {
     pub file: PathBuf,
     pub name: String,
     pub kind: Kind,
+    /// A character's, so that Gambit deals matching outfits.
+    pub whom: Option<Whom>,
     pub pictures: usize,
 }
 
@@ -124,6 +129,7 @@ fn file_name(file: &Path) -> String {
 pub struct Album {
     pub name: String,
     pub kind: Kind,
+    pub whom: Option<Whom>,
     pub pages: Vec<Page>,
 }
 
@@ -135,7 +141,7 @@ impl Album {
         let (_, header) = SafeTensors::read_metadata(&bytes).map_err(broken)?;
         let all = SafeTensors::deserialize(&bytes).map_err(broken)?;
         let notes = header.metadata().clone().unwrap_or_default();
-        let (name, kind) = named(&notes, file);
+        let (name, kind, whom) = named(&notes, file);
         // Its pictures are only small copies, for the text encoder.
         if notes.contains_key("nougan_krea2") {
             return Err(format!("{} was made for Krea 2 and only has tiny copies of its pictures. Make a new RefMod from the original ones.", file_name(file)));
@@ -157,13 +163,13 @@ impl Album {
             let refmod = notes.keys().any(|k| k.starts_with("nougan_"));
             return Err(if refmod { format!("{} has no pictures inside, only what one other model made of them, so it can't be used here.", file_name(file)) } else { format!("{} is not a RefMod.", file_name(file)) });
         }
-        Ok(Self { name, kind, pages })
+        Ok(Self { name, kind, whom, pages })
     }
 
     /// Whole or not at all: an older file stays until the new one is there.
     pub fn save(&self, file: &Path) -> Result<(), String> {
         let sizes: Vec<_> = self.pages.iter().map(|p| [p.picture.width(), p.picture.height()]).collect();
-        let note = Note { version: 1, name: self.name.clone(), kind: self.kind };
+        let note = Note { version: 1, name: self.name.clone(), kind: self.kind, whom: self.whom };
         let mut notes = HashMap::from([(OURS.to_string(), serde_json::to_string(&note).expect("plain data"))]);
         let read = self.pages.iter().all(|p| p.latent.is_some());
         if read {
@@ -202,14 +208,14 @@ fn fitted_unless_right(img: RgbImage) -> RgbImage {
     if right { img } else { fitted(img) }
 }
 
-fn named(notes: &HashMap<String, String>, file: &Path) -> (String, Kind) {
+fn named(notes: &HashMap<String, String>, file: &Path) -> (String, Kind, Option<Whom>) {
     let usual = || file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     if let Some(note) = notes.get(OURS).and_then(|n| serde_json::from_str::<Note>(n).ok()) {
-        return (if note.name.is_empty() { usual() } else { note.name }, note.kind);
+        return (if note.name.is_empty() { usual() } else { note.name }, note.kind, note.whom.filter(|_| note.kind == Kind::Character));
     }
     let theirs = notes.iter().find(|(k, _)| k.starts_with("nougan_")).and_then(|(_, n)| serde_json::from_str::<Value>(n).ok());
     let name = theirs.and_then(|t| Some(t.get("name")?.as_str()?.to_string())).filter(|n| !n.trim().is_empty());
-    (name.unwrap_or_else(usual), Kind::Character)
+    (name.unwrap_or_else(usual), Kind::Character, None)
 }
 
 /// Only the start of the file: what is in it, and where that is.
@@ -229,9 +235,9 @@ fn header(file: &Path) -> Option<(u64, Value)> {
 fn look_at(file: PathBuf) -> Option<RefMod> {
     let (_, header) = header(&file)?;
     let notes = header.get("__metadata__").and_then(|m| serde_json::from_value(m.clone()).ok()).unwrap_or_default();
-    let (name, kind) = named(&notes, &file);
+    let (name, kind, whom) = named(&notes, &file);
     let pictures = (0..MOST).take_while(|i| header.get(format!("img_{i}")).is_some()).count();
-    (pictures > 0).then_some(RefMod { file, name, kind, pictures })
+    (pictures > 0).then_some(RefMod { file, name, kind, whom, pictures })
 }
 
 /// The first picture, small, without reading the others.
@@ -496,7 +502,7 @@ mod tests {
     fn keeps_what_was_saved() {
         let home = folder("own");
         let mut shelf = Shelf::new(home.clone());
-        let mut album = Album { name: "Neon: Rain/Night".into(), kind: Kind::Style, pages: vec![page(1024, 1024, false), page(832, 1248, true)] };
+        let mut album = Album { name: "Neon: Rain/Night".into(), kind: Kind::Style, whom: None, pages: vec![page(1024, 1024, false), page(832, 1248, true)] };
         let name = shelf.save(&album, None).unwrap();
         assert_eq!(name, "Neon_ Rain_Night.safetensors");
         let file = shelf.called(&name).unwrap().file.clone();
@@ -508,6 +514,12 @@ mod tests {
         let theirs: Value = serde_json::from_str(notes(&file)[QWEN].as_str().unwrap()).unwrap();
         assert_eq!(theirs["sizes"], json!([[1024, 1024], [832, 1248]]));
         assert_eq!((shelf.all.len(), shelf.all[0].kind, shelf.all[0].pictures), (1, Kind::Style, 2));
+        // Whom the cards dress is only kept for a character.
+        for (kind, whom) in [(Kind::Character, Some(Whom::Man)), (Kind::Style, None)] {
+            shelf.save(&Album { kind, whom: Some(Whom::Man), ..album.clone() }, Some(&file)).unwrap();
+            assert_eq!((shelf.all[0].whom, Album::open(&file).unwrap().whom), (whom, whom));
+        }
+        shelf.save(&album, Some(&file)).unwrap();
         assert_eq!(shelf.all[0].name, "Neon: Rain/Night");
         let again = Album::open(&file).unwrap();
         assert!(again.pages.iter().zip(&album.pages).all(|(a, b)| a.picture == b.picture && a.latent == b.latent));

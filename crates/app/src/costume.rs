@@ -66,7 +66,8 @@ impl Kind {
 }
 
 /// Whom a costume is made for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Whom {
     Woman,
     Man,

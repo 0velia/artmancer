@@ -17,6 +17,7 @@ Every version that is sent out for testing gets its own number. It is in the win
 - When the prompt names a child, a costume that shows a lot of skin stays off
 - With a RefMod of a character, the Character panel leaves out the age and the face, which come from there. Hair, clothes and everything else can still be changed
 - A RefMod with one of Gambit's cards: with Krea 2 the app uses only the name, your prompt waits, and the card brings the costume, the style and often the place. Enhance prompt rests then, because its words take the likeness away
+- A character's RefMod can say whether Gambit's cards bring it outfits for a woman, for a man, or any
 - Put first, on the pictures of a RefMod you edit, chooses the one that Krea 2 looks at
 - The app reminds you when the name of a RefMod's character is missing in the prompt, and puts it in with one click. With an empty prompt in Gambit it writes the name by itself
 - When the graphics card runs out of memory, the app says what helps, in place of the driver's error

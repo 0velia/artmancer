@@ -1426,7 +1426,7 @@ fn keep_reading(q: &QwenImage21, mut album: Album, pictures: &[ToEdit], file: &P
     if now.pages.len() != album.pages.len() || now.pages.iter().zip(&album.pages).any(|(a, b)| a.picture != b.picture) {
         return Ok(false);
     }
-    (album.name, album.kind) = (now.name, now.kind);
+    (album.name, album.kind, album.whom) = (now.name, now.kind, now.whom);
     for (page, picture) in album.pages.iter_mut().zip(pictures) {
         let Some((shape, numbers)) = q.reading(picture).map_err(|e| e.to_string())? else { return Ok(false) };
         page.latent = Some(Latent { shape, bytes: numbers.iter().flat_map(|n| n.to_le_bytes()).collect() });

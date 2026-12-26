@@ -429,7 +429,7 @@ impl App {
             for (i, name) in names.iter().enumerate().take(files.len()) {
                 let kind = if i % 2 == 1 && i < 4 { refmods::Kind::Style } else { refmods::Kind::Character };
                 let pages = (0..=(i * 2) % 3).map(|n| refmods::Page::open(&files[(i + n) % files.len()]).expect("a picture").0).collect();
-                let file = self.refmods.shelf.save(&refmods::Album { name: name.to_string(), kind, pages }, None).expect("saved");
+                let file = self.refmods.shelf.save(&refmods::Album { name: name.to_string(), kind, whom: None, pages }, None).expect("saved");
                 if i == 2 {
                     self.settings.refmod = Some(file);
                 }
@@ -2492,7 +2492,8 @@ impl App {
         ui.add_space(14.0);
         let shown = self.styles.as_ref().map(|p| p.matching(&self.library, &self.settings.favourite_styles)).filter(|s| !s.is_empty());
         let styles = shown.unwrap_or_else(|| self.library.styles.clone());
-        self.gambit.show(ui, &styles, &self.lists, &self.settings.character, self.idea.as_ref().unwrap_or(&self.prompt));
+        let whom = self.refmod().filter(|_| self.refmod_pictures() > 0).and_then(|r| r.whom);
+        self.gambit.show(ui, &styles, &self.lists, &self.settings.character, self.idea.as_ref().unwrap_or(&self.prompt), whom);
     }
 
     fn upscale_choices(&mut self, ui: &mut egui::Ui) {
