@@ -2,6 +2,10 @@
 
 Every version that is sent out for testing gets its own number. It is in the window title, next to the app's name, in the log and in the zip's name.
 
+## 0.28.0
+
+- The model has a line of its own at the top. Choose Krea 2, Qwen Image 2.1, FLUX.2 Klein, Z-Image or MOSS-Image there, and you only see the LoRAs, model files, text encoders and VAEs made for it
+
 ## 0.27.1
 
 - Runs on RTX 50 cards, which only gave black images before. Found, fixed and tested on an RTX 5070 Ti by faiezyacob

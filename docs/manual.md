@@ -57,8 +57,8 @@ Not happy with it? Press Generate again. You get another image from the same wor
 1. **Prompt.** What you want to see. The two buttons beside it copy it, or paste something in its place.
 2. **Generate**, and Stop while an image is being made.
 3. **Shape and size.** Click it to choose others.
-4. **Choices.** LoRAs, Upscale, how many images, and a reference image. A style, a character or a RefMod shows up here too, once you pick one. You can leave all of them alone.
-5. **Advanced.** The model, steps and seed. It's closed at first, and open in this picture.
+4. **Choices.** The model, LoRAs, Upscale, how many images, and a reference image. A style, a character or a RefMod shows up here too, once you pick one. You can leave all of them alone.
+5. **Advanced.** Model files, steps and seed. It's closed at first, and open in this picture.
 6. **Enhance prompt.** Turns a few words into a full description.
 7. **Below the image:** its seed, then info, copy the prompt, delete, preview and save. A right-click on the image shows more.
 8. **Styles, Character and RefMods.** Each tab pulls out a panel.
@@ -67,7 +67,7 @@ Not happy with it? Press Generate again. You get another image from the same wor
 
 ## Which model for what
 
-Change it under **Advanced, Model**. The list has a search box, and a star keeps your favourites on top.
+Choose it in the **Model** line at the top. It offers the ones you have files for. LoRAs, text encoders and VAEs follow by themselves, so you only see what fits. If you have several files of the same model, choose one under **Advanced, Model file**. That list has a search box, and a star keeps your favourites on top.
 
 | Model | Good for | Edits images |
 |---|---|---|

@@ -280,7 +280,7 @@ impl App {
         app
     }
 
-    /// `APP_DEMO=reference|edit|remix|edit-several|view|done|loading|working|preview|upscaling|upscale|writing|sizes|models|task|about|more-styles|downloads|download|gallery|styles|style|character|character-on|refmod|refmod-on|refmod-form|long|page|hidden|no-side|no-prompt|notice`: fills the screen with the
+    /// `APP_DEMO=reference|edit|remix|edit-several|view|done|loading|working|preview|upscaling|upscale|writing|sizes|models|task|about|more-styles|downloads|download|family|gallery|styles|style|character|character-on|refmod|refmod-on|refmod-form|long|page|hidden|no-side|no-prompt|notice`: fills the screen with the
     /// pictures in `APP_HOME`, for looking at the design.
     #[cfg(debug_assertions)]
     fn demo(&mut self, ctx: &egui::Context) {
@@ -1075,12 +1075,51 @@ impl App {
         }
     }
 
+    /// The kind of image model. The LoRAs and the files under Advanced are those made for it.
+    fn family_line(&mut self, ui: &mut egui::Ui) {
+        let now = self.family();
+        line(ui, "Model", |ui| {
+            let button = dropdown(ui, now.name(), theme::TEXT);
+            if cfg!(debug_assertions) && std::env::var("APP_DEMO").is_ok_and(|m| m == "family") {
+                egui::Popup::open_id(&button.ctx, egui::Popup::default_response_id(&button));
+            }
+            if let Some(file) = self.chosen(now.parts()[0]).map(|f| models::name(f)) {
+                ui.add(egui::Label::new(theme::muted(file.as_str())).truncate()).on_hover_text(format!("{file}\nOther files of this model are under Advanced"));
+            }
+            let mut wanted = None;
+            egui::Popup::menu(&button).align(egui::RectAlign::BOTTOM_START).gap(6.0).show(|ui| {
+                ui.set_width(440.0);
+                ui.spacing_mut().button_padding = Vec2::new(10.0, 6.0);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let there: Vec<_> = Family::ALL.into_iter().filter(|f| self.chosen(f.parts()[0]).is_some()).collect();
+                for f in &there {
+                    if ui.selectable_label(*f == now, f.name()).clicked() {
+                        wanted = Some(*f);
+                    }
+                    ui.horizontal(|ui| {
+                        ui.add_space(10.0);
+                        ui.label(theme::muted(f.good_at()));
+                    });
+                    ui.add_space(4.0);
+                }
+                if there.len() < Family::ALL.len() {
+                    ui.separator();
+                    if ui.selectable_label(false, "Get more models").clicked() {
+                        self.open_downloads();
+                    }
+                }
+            });
+            if let Some(f) = wanted.filter(|f| *f != now) {
+                self.settings.family = f;
+                self.save_settings();
+            }
+        });
+    }
+
     /// The files of one kind, from the folders in the settings.
     fn file_menu(&mut self, ui: &mut egui::Ui, part: Part, title: &str) {
         line(ui, title, |ui| {
-            // The image models of all kinds in one list.
-            let image = Family::ALL.map(|f| f.parts()[0]);
-            let all = if image.contains(&part) { image.iter().flat_map(|p| self.found.all(*p)).cloned().collect() } else { self.found.all(part).to_vec() };
+            let all = self.found.all(part).to_vec();
             let current = self.chosen(part).cloned();
             let text = match (self.looking, &current) {
                 (Some(_), None) => ("Looking…".into(), theme::MUTED),
@@ -1096,13 +1135,6 @@ impl App {
             };
             let button = button.on_hover_text(models::name(&current));
             if let Some(f) = self.pick(&button, &all, Some(&current)) {
-                let part = if image.contains(&part) {
-                    let of = Family::ALL.into_iter().find(|k| self.found.all(k.parts()[0]).contains(&f));
-                    self.settings.family = of.unwrap_or(self.settings.family);
-                    self.family().parts()[0]
-                } else {
-                    part
-                };
                 self.settings.files.insert(part, f.clone());
                 self.remembered.insert(part, f);
                 self.save_settings();
@@ -1598,13 +1630,16 @@ impl App {
             }
             ui.add_enabled_ui(!self.writing(), |ui| {
                 let parts = self.family().parts();
-                let files = [(parts[0], "Model"), (parts[1], "Text encoder"), (parts[2], "VAE")];
+                let files = [(parts[0], "Model file"), (parts[1], "Text encoder"), (parts[2], "VAE")];
                 // What is missing must not hide under Advanced.
                 let missing = |app: &Self, part| app.looking.is_none() && app.chosen(part).is_none();
                 for (part, title) in files {
                     if missing(self, part) {
                         self.file_menu(ui, part, title);
                     }
+                }
+                if !missing(self, parts[0]) {
+                    self.family_line(ui);
                 }
                 self.style_line(ui);
                 self.character_line(ui);
@@ -1617,11 +1652,6 @@ impl App {
                     for (part, title) in files {
                         if !missing(self, part) {
                             self.file_menu(ui, part, title);
-                            if part == parts[0] {
-                                line(ui, "", |ui| {
-                                    ui.label(theme::muted(self.family().good_at()));
-                                });
-                            }
                         }
                     }
                     self.steps_and_seed(ui);
@@ -1821,14 +1851,8 @@ impl App {
         let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(cfg!(debug_assertions) && std::env::var("APP_DEMO").is_ok_and(|m| m == "done"));
         line(ui, "Advanced", |ui| {
             let steps = format!("{} steps, {} seed", self.steps, if self.keep_seed { "fixed" } else { "random" });
-            // Closed, it says which model is in use.
-            let model = self.chosen(self.family().parts()[0]).filter(|_| !open).map(|f| models::name(f));
-            let words = if model.is_some() { self.family().name() } else { &steps };
-            if dropdown_with(ui, words, theme::TEXT, if open { &icons::MENU_OPEN } else { &icons::MENU }).clicked() {
+            if dropdown_with(ui, &steps, theme::TEXT, if open { &icons::MENU_OPEN } else { &icons::MENU }).clicked() {
                 open = !open;
-            }
-            if let Some(file) = model {
-                ui.add(egui::Label::new(theme::muted(file.as_str())).truncate()).on_hover_text(&file);
             }
         });
         ui.data_mut(|d| d.insert_temp(id, open));
@@ -2124,7 +2148,7 @@ impl App {
         let lora = lora.filter(|_| self.family() == Family::Krea2).cloned();
         let mut edit = false;
         if let Some((family, name)) = better {
-            let hint = "Changes to this model and keeps your image. You can go back under Advanced.";
+            let hint = "Changes to this model and keeps your image. You can go back in the Model line.";
             if action(ui, &icons::WRITE, &format!("Edit it with {name}"), true).on_hover_text(hint).clicked() {
                 self.settings.family = family;
                 edit = true;
@@ -2371,7 +2395,7 @@ impl App {
                         ui.label(theme::muted("This model can't use it").color(theme::WARN));
                         match self.better_family() {
                             Some((family, name)) => {
-                                let hint = "This model can't take pictures along. You can go back under Advanced.";
+                                let hint = "This model can't take pictures along. You can go back in the Model line.";
                                 if action(ui, &icons::WRITE, &format!("Use it with {name}"), true).on_hover_text(hint).clicked() {
                                     self.settings.family = family;
                                     self.enhanced = None;
