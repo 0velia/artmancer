@@ -782,13 +782,19 @@ impl App {
         self.settings.creativity.unwrap_or(USUAL_CREATIVITY)
     }
 
+    /// Each upscaler has its own, because they are not equally strong.
+    fn upscale_strength(&self) -> f32 {
+        let s = &self.settings;
+        if self.with_kandinsky() { s.kandinsky_strength } else { s.seedvr2_strength }.unwrap_or(1.0)
+    }
+
     fn upscale_by(&self, times: u32) -> Option<Upscale> {
         let kandinsky = self.with_kandinsky();
         let (model, vae) = if kandinsky { (Part::Kandinsky, self.plain_flux1_vae()?) } else { (Part::Upscaler, self.chosen(Part::UpscalerVae)?) };
         // The small file works as well as the large one, and is read in less than half the time.
         let small = self.found.all(Part::Kandinsky).iter().find(|f| kandinsky && models::name(f).to_lowercase().contains("int8"));
         let files = seedvr2::upscale::Files { model: small.or(self.chosen(model))?.clone(), vae: vae.clone() };
-        Some(Upscale { files, creativity: kandinsky.then(|| self.creativity()), times })
+        Some(Upscale { files, creativity: kandinsky.then(|| self.creativity()), strength: self.upscale_strength(), times })
     }
 
     /// Makes a full prompt out of a few words, and perhaps the picture after it.
@@ -2127,6 +2133,24 @@ impl App {
             }
             self.save_settings();
         }
+        // Asked again, because the choice above may just have changed it.
+        let kandinsky = self.with_kandinsky();
+        let mut strength = self.upscale_strength();
+        ui.horizontal(|ui| {
+            let name = ui.label("Strength").rect.width();
+            if kandinsky {
+                ui.add_space(62.0 - name); // as wide as the name below
+            }
+            ui.spacing_mut().slider_width = 110.0;
+            let slider = rail(ui, egui::Slider::new(&mut strength, 0.1..=1.0).step_by(0.05).fixed_decimals(2));
+            let slider = slider.on_hover_text("How much of the upscaler's work gets into your image. The rest is your image as it was, only larger. Take less when it looks too sharp, or shows things that were not there.");
+            if slider.changed() {
+                *(if kandinsky { &mut self.settings.kandinsky_strength } else { &mut self.settings.seedvr2_strength }) = Some(strength);
+            }
+            if settled(&slider) {
+                self.save_settings();
+            }
+        });
         if kandinsky {
             let mut creativity = self.creativity();
             ui.horizontal(|ui| {

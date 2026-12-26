@@ -59,6 +59,9 @@ pub struct Upscale {
     pub files: upscale::Files,
     /// How much Kandinsky may make up, from 0 to 8. `None` for SeedVR2.
     pub creativity: Option<usize>,
+    /// How much of the upscaler's work gets into the picture. The rest is the picture as
+    /// it was, only larger.
+    pub strength: f32,
     pub times: u32,
 }
 
@@ -1018,6 +1021,39 @@ fn upscaled(
     stop: &AtomicBool,
     tell: &dyn Fn(News),
 ) -> Result<Option<upscale::Picture>, BackendError> {
+    let made = upscaled_fully(upscaler, backend, rgb, size, how, seed, attention_mode, stop, tell)?;
+    Ok(made.map(|mut p| {
+        soften(&mut p.rgb, (p.width as u32, p.height as u32), rgb, size, how.strength);
+        p
+    }))
+}
+
+/// Mixes the picture as it was, only larger, into the upscaled one.
+fn soften(sharp: &mut [u8], (w, h): (u32, u32), rgb: &[u8], size: Size, strength: f32) {
+    if strength >= 1.0 {
+        return;
+    }
+    let small = image::RgbImage::from_raw(size.w, size.h, rgb.to_vec()).expect("the size is right");
+    let plain = image::imageops::resize(&small, w, h, image::imageops::FilterType::CatmullRom);
+    for (sharp, plain) in sharp.iter_mut().zip(plain.into_raw()) {
+        let plain = plain as f32;
+        *sharp = (plain + strength.max(0.0) * (*sharp as f32 - plain)).round() as u8;
+    }
+}
+
+/// `None` when the user stopped it.
+#[allow(clippy::too_many_arguments)]
+fn upscaled_fully(
+    upscaler: &mut Upscaling,
+    backend: &BackendDevice,
+    rgb: &[u8],
+    size: Size,
+    how: &Upscale,
+    seed: u64,
+    attention_mode: AttentionMode,
+    stop: &AtomicBool,
+    tell: &dyn Fn(News),
+) -> Result<Option<upscale::Picture>, BackendError> {
     let start = Instant::now();
     let time = |what: &str| log(&format!("{:7.1}s {what}", start.elapsed().as_secs_f32()));
     let notes = || krea2::laps::take_notes().iter().for_each(|n| log(&format!("         {n}")));
@@ -1113,7 +1149,8 @@ fn took(start: Instant) -> String {
 
 fn upscale_note(how: &Upscale) -> String {
     let creativity = how.creativity.map_or(String::new(), |c| format!(", creativity {c}"));
-    format!(", upscaled {} times with {}{creativity}", how.times, models::name(&how.files.model))
+    let strength = if how.strength < 1.0 { format!(" at {:.2}", how.strength) } else { String::new() };
+    format!(", upscaled {} times with {}{strength}{creativity}", how.times, models::name(&how.files.model))
 }
 
 /// Saves the picture, and gets it ready for the screen.
@@ -1626,6 +1663,24 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strength_mixes_the_plain_picture_in() {
+        let size = Size { w: 2, h: 2 };
+        let grey = [100u8; 12];
+        let white = |strength| {
+            let mut sharp = vec![200u8; 48];
+            soften(&mut sharp, (4, 4), &grey, size, strength);
+            sharp
+        };
+        assert_eq!(white(1.0), [200; 48]);
+        assert_eq!(white(0.25), [125; 48]);
+        assert_eq!(white(0.0), [100; 48]);
+        // Down as well as up.
+        let mut dark = vec![0u8; 48];
+        soften(&mut dark, (4, 4), &grey, size, 0.5);
+        assert_eq!(dark, [50; 48]);
+    }
 
     #[test]
     fn a_picture_to_start_from_is_cut_to_the_new_shape() {

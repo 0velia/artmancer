@@ -247,6 +247,9 @@ pub struct Settings {
     pub kandinsky: bool,
     /// How much Kandinsky may make up, from 0 to 8.
     pub creativity: Option<usize>,
+    /// How much of each upscaler's work gets into the picture, from 0.1 to 1.
+    pub seedvr2_strength: Option<f32>,
+    pub kandinsky_strength: Option<f32>,
     /// The model leans harder on the prompt, by this much. On until switched off,
     /// because without it Krea 2 gives everyone the same calm face.
     pub boost: Option<bool>,
