@@ -171,6 +171,10 @@ The dice picks another one for every image, and the lock keeps the one you have.
 2. Click the cards you like. Each one is a character with a style.
 3. Press Generate. Every card makes one image, and then shows it.
 
+<img src="pictures/manual/gambit-dummy.jpg" width="480" alt="A crash test dummy in a blue jacket, white shirt and jeans runs towards us on a foggy highway at night, with orange lights behind it">
+
+*Typed: `crash test dummy running in the middle of the highway`. The card added a 1950s Greaser and the style Cinematic Liminal Melancholy. Made with the Krea 2 model `kroma-v0.3.1-turbo`, in 8 steps. For another pose on every card, write `crash test dummy __actions__ in the middle of the highway`*
+
 **Deal** throws eight new cards. The menu beside "Pick one or more from" changes the deck: only archetypes, only cosplay, or one of your own lists. The styles come from what the Styles panel shows, so choose your favourites there to play with only those.
 
 ## Words by chance
