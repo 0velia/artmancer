@@ -10,7 +10,7 @@ Every version that is sent out for testing gets its own number. It is in the win
 - Enhance prompt without a model that can write no longer keeps Generate from working, and says what it needs. Found by Usernamesrock on Reddit
 - A line for a negative prompt, for models that use guidance: MOSS-Image, the normal Z-Image and the base models of FLUX.2 Klein. With the normal Qwen Image 2.1 it appears when you set Guidance above 1. Turbo models can't use one
 
-## 0.27.1
+## 0.27.1 (2026-12-26)
 
 - Runs on RTX 50 cards, which only gave black images before. Found, fixed and tested on an RTX 5070 Ti by faiezyacob
 - LoRAs made to be sliders work in both directions: click the number beside the slider and type anything from -15 to 15
