@@ -1,0 +1,15 @@
+diff --git a/src/conditioning/llm_conditioner.cpp b/src/conditioning/llm_conditioner.cpp
+index 8c5bf66..84382bb 100644
+--- a/src/conditioning/llm_conditioner.cpp
++++ b/src/conditioning/llm_conditioner.cpp
+@@ -652,7 +652,9 @@ struct LLMEmbedder : public Conditioner {
+             for (size_t i = 0; i < params.ref_images->size(); ++i) {
+                 const auto& source = (*params.ref_images)[i];
+                 const auto width = source.shape()[0], height = source.shape()[1];
+-                const double scale = std::min(1.0, std::sqrt(384.0 * 384.0 / (double(width) * height)));
++                // Artmancer: Krea 2's editing LoRAs look at pictures of 768 x 768 pixels.
++                const double side  = sd_version_is_krea2(version) ? 768.0 : 384.0;
++                const double scale = std::min(1.0, std::sqrt(side * side / (double(width) * height)));
+                 const auto w       = std::max<int64_t>(32, std::llround(width * scale));
+                 const auto h       = std::max<int64_t>(32, std::llround(height * scale));
+                 auto rgb           = sd::ensure_image_tensor_channels(source, 3);

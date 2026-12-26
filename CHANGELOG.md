@@ -2,15 +2,20 @@
 
 Every version that is sent out for testing gets its own number. It is in the window title, next to the app's name, in the log and in the zip's name.
 
-## 0.31.0
+## 0.29.0
 
 - Gambit, in Zen mode: eight cards, each a character with a style. Type only what you want to see, such as two robots and a duck, or nothing at all, pick one or more cards, and every card makes one image. Deal throws new ones on the table, and a card shows what you made with it. Just for giggles and awe
 - Archetypes and cosplay in the Character panel: 306 ready-made characters from pirate to astronaut, and 2,115 costumes from games, anime, films and comics, with a search. They dress whoever is in your prompt, and Only the costume leaves the character's name out, so your own keep their faces. If yours is missing, type its name. The dice picks another one for every image. The descriptions are from Identity Forge by EnragedAntelope
 - Words by chance: {red|blue|golden} in the prompt picks one of them, another for each image. Type __ to choose from lists such as places, weather and animals. Settings, Lists is for lists of your own, and takes wildcard files you already have. They are decks in Gambit, too. The images of a batch show what was picked. Wished for by jello-the-opera on Reddit
 - Every image also keeps its recipe: your own words, the costume, the person and the style, each on its own
 
-## 0.30.0
+## 0.28.0 (2026-12-26)
 
+- The model has a line of its own at the top. Choose Krea 2, Qwen Image 2.1, FLUX.2 Klein, Z-Image or MOSS-Image there, and you only see the LoRAs, model files, text encoders and VAEs made for it. The menu says for each one whether it can edit, take RefMods, remix, or use a negative prompt
+- An update button in Settings. It asks GitHub only when you press it, checks what it fetched, and keeps the old version in case you want it back. Most updates are small, because NVIDIA's large files are only fetched again when they change. The app still never updates by itself
+- The time each image took, next to its seed
+- Enhance prompt without a model that can write no longer keeps Generate from working, and says what it needs. Found by Usernamesrock on Reddit
+- A line for a negative prompt, for models that use guidance: MOSS-Image, the normal Z-Image and the base models of FLUX.2 Klein. With the normal Qwen Image 2.1 it appears when you set Guidance above 1. Turbo models can't use one
 - Zen and Advanced mode, a switch beside the model. Zen shows only what an image needs and lets the app choose the rest. Advanced shows everything, in place of the line that had to be opened, and keeps your values while you are in Zen mode. New users start in Zen; for everyone else nothing changes until they switch
 - VSF, below the prompt, keeps things out of the image with Qwen Image 2.1, Krea 2, Z-Image and MOSS-Image, also with turbo models and without extra time. Write what you don't want, such as apple, or apple:1.4 to avoid it more, and set how hard with the slider. After the paper on Value Sign Flip, arXiv 2508.10931
 - The line for several images is called Batch, takes any number up to 100, and says what happens with the seed. Generate shows the number too
@@ -23,18 +28,6 @@ Every version that is sent out for testing gets its own number. It is in the win
 - A Strength slider for every upscaler: less of it keeps more of your own image, when the result looks too sharp or shows things that were not there. SeedVR2 starts at 0.70 now; 1.00 is how it was before
 - The stripes on Stop keep moving while an image is made, also when you look at another window or a large file is read
 - Models with large uncompressed parts are read faster from a hard disk, and the log counts all of the reading. The upscaler is read while the image is made, no longer at the same time as the model
-
-## 0.29.0
-
-- AMD cards, experimental: a separate version for them, made by alesys76 with stable-diffusion.cpp on Vulkan, and tested on a Radeon RX 6800. It makes images with Krea 2, Qwen Image 2.1, FLUX.2 Klein, Z-Image, MOSS-Image and Qwen Image Edit 2511, edits, and upscales. Remix, RefMods, painting what changes and Enhance prompt still need an NVIDIA card. [README_AMD.md](README_AMD.md) has the details
-
-## 0.28.0
-
-- The model has a line of its own at the top. Choose Krea 2, Qwen Image 2.1, FLUX.2 Klein, Z-Image or MOSS-Image there, and you only see the LoRAs, model files, text encoders and VAEs made for it. The menu says for each one whether it can edit, take RefMods, remix, or use a negative prompt
-- An update button in Settings. It asks GitHub only when you press it, checks what it fetched, and keeps the old version in case you want it back. Most updates are small, because NVIDIA's large files are only fetched again when they change. The app still never updates by itself
-- The time each image took, next to its seed
-- Enhance prompt without a model that can write no longer keeps Generate from working, and says what it needs. Found by Usernamesrock on Reddit
-- A line for a negative prompt, for models that use guidance: MOSS-Image, the normal Z-Image and the base models of FLUX.2 Klein. With the normal Qwen Image 2.1 it appears when you set Guidance above 1. Turbo models can't use one
 
 ## 0.27.1 (2026-12-26)
 

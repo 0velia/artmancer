@@ -47,6 +47,8 @@ $PinnedGgmlCommit = "26f3353cd91d165d3668419079b8e79e33454747"
 $PatchesDir = Join-Path $PSScriptRoot "patches"
 $SdPatchPath = Join-Path $PatchesDir "k06_sd_modes.patch"
 $SdPatchSha256 = "9633CD57BF9938D80AD3A6FFA43F172A8A16F04BEB0612BCB2F3B963D123FD3A"
+$RefPatchPath = Join-Path $PatchesDir "k07_krea2_references.patch"
+$RefPatchSha256 = "F926851CFBB0E59562185685CE6FECEB0998E02D4ABCC90AC569D7A97BE381F6"
 $GgmlPatchPath = Join-Path $PatchesDir "k06_ggml_combined.patch"
 $GgmlPatchSha256 = "546493B06C476E268CA4866E3E6A162AB729FDD73F2FE2501D4918E1FF4CDF22"
 
@@ -100,6 +102,7 @@ function Ensure-PatchApplied([string]$RepoDir, [string]$PatchFile, [string]$Expe
 }
 
 Ensure-PatchApplied -RepoDir $SdCppDir -PatchFile $SdPatchPath -ExpectedSha256 $SdPatchSha256 -Label "stable-diffusion.cpp (k06_sd_modes)"
+Ensure-PatchApplied -RepoDir $SdCppDir -PatchFile $RefPatchPath -ExpectedSha256 $RefPatchSha256 -Label "stable-diffusion.cpp (k07_krea2_references)"
 Ensure-PatchApplied -RepoDir $ggmlDir -PatchFile $GgmlPatchPath -ExpectedSha256 $GgmlPatchSha256 -Label "ggml (k06_ggml_combined)"
 
 $sdBuildDir = Join-Path $SdCppDir "build-vulkan"

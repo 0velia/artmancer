@@ -1,3 +1,5 @@
 crates/*/tests/data/* -text
 crates/*/assets/*.bin binary
 site/img/* binary
+# The build checks their SHA-256.
+scripts/patches/* -text
