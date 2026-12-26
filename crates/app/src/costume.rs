@@ -195,16 +195,34 @@ impl Worn {
 
 /// For more than one, or they all melt into a single one who wears it.
 fn each(words: &str) -> &'static str {
-    const MANY: [&str; 14] = ["and", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "some", "several", "many", "with"];
-    let is_many = |w: &str| MANY.contains(&w.to_lowercase().as_str()) || w.parse::<u32>().is_ok_and(|n| (2..100).contains(&n));
-    if words.contains(',') || words.split(|c: char| !c.is_alphanumeric()).any(is_many) { "each of them " } else { "" }
+    const MORE: [&str; 4] = ["and", "some", "several", "many"];
+    let several = words.split(|c: char| !c.is_alphanumeric()).any(|w| MORE.contains(&w.to_lowercase().as_str()) || is_number(w));
+    if several || words.split(',').skip(1).any(is_someone) { "each of them " } else { "" }
+}
+
+/// More than one, in figures or in words.
+fn is_number(word: &str) -> bool {
+    const NUMBERS: [&str; 9] = ["two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
+    NUMBERS.contains(&word.to_lowercase().as_str()) || word.parse::<u32>().is_ok_and(|n| (2..100).contains(&n))
+}
+
+/// Whether a part of the prompt, such as `a duck`, brings somebody else. `middle of a highway`
+/// and `a rainy night` only say where and when.
+fn is_someone(part: &str) -> bool {
+    const SCENE: [&str; 48] = [
+        "alley", "background", "bar", "beach", "bridge", "castle", "cave", "city", "cliff", "day", "desert", "field", "fog", "forest", "garden", "highway",
+        "hill", "house", "island", "jungle", "kitchen", "lake", "light", "lighting", "market", "moon", "morning", "mountain", "night", "ocean", "park",
+        "photo", "photograph", "rain", "river", "road", "roof", "room", "scene", "sea", "sky", "station", "storm", "street", "sunset", "town", "village", "world",
+    ];
+    let words: Vec<String> = part.split_whitespace().map(str::to_lowercase).collect();
+    words.first().is_some_and(|w| ["a", "an", "one"].contains(&w.as_str()) || is_number(w)) && !words.iter().any(|w| SCENE.contains(&w.as_str()))
 }
 
 /// `2 robots, a duck` as `2 robots and a duck`, which models are more likely to count.
 fn listed(words: &str) -> String {
-    let short = words.split(',').all(|w| (1..=4).contains(&w.split_whitespace().count()));
+    let short = words.split(',').all(|w| w.split_whitespace().count() <= 4);
     match words.rsplit_once(',') {
-        Some((first, last)) if short && !words.contains(" and ") => format!("{} and {}", first.trim(), last.trim()),
+        Some((first, last)) if short && words.split(',').skip(1).all(is_someone) && !words.contains(" and ") => format!("{} and {}", first.trim(), last.trim()),
         _ => words.into(),
     }
 }
@@ -316,6 +334,10 @@ mod tests {
         let w = Worn::new(Kind::Cosplay, &Wish::This("Chun-Li".into()), 1, &mut not);
         assert!(w.costume("a duck.").starts_with("a duck, wearing ") && !w.costume("a duck").contains("Chun"));
         assert!(w.costume("2 robots, a duck").starts_with("2 robots and a duck, each of them wearing "));
+        // A place isn't somebody else.
+        assert!(w.costume("crash test dummy, middle of a highway").starts_with("crash test dummy, middle of a highway, wearing "));
+        assert!(w.costume("a robot, a rainy night").starts_with("a robot, a rainy night, wearing "));
+        assert!(w.costume("2 robots, a duck, middle of a highway").starts_with("2 robots, a duck, middle of a highway, each of them wearing "));
         assert_eq!(listed("a cat on a roof at night, in the rain, with a hat"), "a cat on a roof at night, in the rain, with a hat");
         assert!(w.costume("").starts_with("someone wearing "));
         assert_eq!(clothes("a crisp robe over smooth, flawless blue skin, a belt, with long dark hair, and a ribbon in the hair"), "a crisp robe, a belt, and a ribbon in the hair");
