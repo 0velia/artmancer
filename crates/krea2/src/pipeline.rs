@@ -100,6 +100,8 @@ pub struct Beside {
     /// How many times the new picture looks at it, as the LoRA needs it. At 0 only the text
     /// encoder does, which needs no LoRA and keeps less of it.
     pub pull: usize,
+    /// How many times larger it would be if it weren't small to save time. Usually 1.
+    pub stretch: f64,
 }
 
 pub struct Krea2 {
@@ -314,7 +316,7 @@ impl Krea2 {
         let beside = || edit.iter().filter(|e| e.pull > 0);
         let keys: Vec<u64> = beside().map(|e| &e.pixels).chain(redo.over.map(|o| o.0)).map(ToEdit::key).collect();
         self.edited.retain(|(key, _)| keys.contains(key));
-        let edited = beside().map(|e| Ok((self.encode(&e.pixels)?, e.pull))).collect::<Result<Vec<_>>>()?;
+        let edited = beside().map(|e| Ok((self.encode(&e.pixels)?, e.pull, e.stretch))).collect::<Result<Vec<_>>>()?;
         let over = redo.over.map(|(p, _)| self.encode(p)).transpose()?;
         // Four latent pixels for each square.
         let kept = redo.kept(over.as_ref().or(edited.first().map(|e| &e.0)), 2)?;

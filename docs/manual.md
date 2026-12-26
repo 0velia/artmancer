@@ -268,7 +268,7 @@ Then, for each character:
 | The same clothes every time | Name others: `wearing a red raincoat` |
 | The face is still off | Use a better first picture: larger, sharper, from the front. Or try another seed |
 | Worse in large images | The LoRA's maker advises 2 megapixels at most, such as 1664 × 1216. Make it larger afterwards with [Upscale](#upscaling) |
-| It takes longer | That's normal. With the LoRA, an image takes about half as long again |
+| It takes longer | That's normal with the LoRA, because Krea 2 looks at your picture in every step. Smaller images suffer less |
 
 There is no slider for a RefMod with Krea 2.
 
