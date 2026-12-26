@@ -202,7 +202,7 @@ The same dummy with two other cards, and nearly the same few words, `white facel
 
 ![The RefMods panel: a wall of cards, each with a picture, a name and how many pictures are in it](pictures/manual/refmods.jpg)
 
-A RefMod keeps the same person, animal, thing, hairstyle, outfit, light or look across your images. It is a small collection of reference pictures in one file, with nothing to train, and it is ready at once. The idea and the file format come from [Nougan_Nodes](https://github.com/Winnougan/Nougan_Nodes) by Winnougan.
+A RefMod keeps the same person, animal, thing, hairstyle, outfit, light or look across your images. It is a small collection of reference pictures in one file, with nothing to train, and it is ready at once. The idea and the file format come from [Nougan_Nodes](https://github.com/Winnougan/Nougan_Nodes) by Winnougan. If it's a real person, ask them first.
 
 RefMods work with **Qwen Image 2.1**, **FLUX.2 Klein** and **Krea 2**. With another model, the app offers to change.
 
