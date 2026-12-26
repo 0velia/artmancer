@@ -27,6 +27,8 @@ pub const MOST: usize = 10;
 const PIXELS: u32 = 1 << 20;
 /// With fewer pixels than this, a picture is worth a warning.
 const SMALL: u32 = 600_000;
+/// The same for a part of one: a face alone needs fewer.
+const SMALL_PART: u32 = 150_000;
 const OURS: &str = "artmancer_refmod";
 const QWEN: &str = "nougan_qwen21";
 /// Longest side of the picture on a card.
@@ -96,23 +98,42 @@ pub struct Latent {
 pub struct Page {
     pub picture: RgbImage,
     pub latent: Option<Latent>,
+    /// Where it came from, unless it was in a RefMod: a part of it is sharper from there.
+    pub from: Option<PathBuf>,
 }
 
 impl Page {
     /// A picture of the user, in the size that the models are used to. Also returns
     /// whether it was small before.
     pub fn open(file: &Path) -> Result<(Self, bool), String> {
-        let img = gallery::open(file).map_err(|e| format!("{} can't be read: {e}", file_name(file)))?;
-        let mut img = img.into_rgba8();
-        // Clear parts are white, as everywhere in the app.
-        for p in img.pixels_mut().filter(|p| p.0[3] < 255) {
-            let solid = p.0[3] as f32 / 255.0;
-            p.0 = p.0.map(|v| (v as f32 * solid + 255.0 * (1.0 - solid)).round() as u8);
-        }
-        let img = image::DynamicImage::ImageRgba8(img).into_rgb8();
+        let img = solid(file)?;
         let small = img.width() * img.height() < SMALL;
-        Ok((Self { picture: fitted(img), latent: None }, small))
+        Ok((Self { picture: fitted(img), latent: None, from: Some(file.into()) }, small))
     }
+
+    /// Only a part of it, given in shares of its sides: left, top, right and bottom. Also
+    /// returns whether that part was small.
+    pub fn part(&self, [left, top, right, bottom]: [f32; 4]) -> (Self, bool) {
+        let whole = self.from.as_ref().and_then(|f| solid(f).ok()).unwrap_or_else(|| self.picture.clone());
+        let (w, h) = (whole.width() as f32, whole.height() as f32);
+        let (x, y) = ((left * w) as u32, (top * h) as u32);
+        let (pw, ph) = ((((right - left) * w) as u32).max(1), (((bottom - top) * h) as u32).max(1));
+        let part = image::imageops::crop_imm(&whole, x, y, pw, ph).to_image();
+        let small = part.width() * part.height() < SMALL_PART;
+        (Self { picture: fitted(part), latent: None, from: None }, small)
+    }
+}
+
+/// A picture as it is, with white where it is clear.
+fn solid(file: &Path) -> Result<RgbImage, String> {
+    let img = gallery::open(file).map_err(|e| format!("{} can't be read: {e}", file_name(file)))?;
+    let mut img = img.into_rgba8();
+    // Clear parts are white, as everywhere in the app.
+    for p in img.pixels_mut().filter(|p| p.0[3] < 255) {
+        let solid = p.0[3] as f32 / 255.0;
+        p.0 = p.0.map(|v| (v as f32 * solid + 255.0 * (1.0 - solid)).round() as u8);
+    }
+    Ok(image::DynamicImage::ImageRgba8(img).into_rgb8())
 }
 
 fn fitted(img: RgbImage) -> RgbImage {
@@ -154,7 +175,7 @@ impl Album {
             let latent = all.tensor(&format!("lat_{}", pages.len())).ok();
             // Only if it belongs to exactly this picture.
             let latent = latent.filter(|l| notes.contains_key(QWEN) && l.dtype() == Dtype::F32 && l.shape() == [1, 64, picture.height() as usize / 16, picture.width() as usize / 16]);
-            pages.push(Page { latent: latent.map(|l| Latent { shape: l.shape().to_vec(), bytes: l.data().to_vec() }), picture });
+            pages.push(Page { latent: latent.map(|l| Latent { shape: l.shape().to_vec(), bytes: l.data().to_vec() }), picture, from: None });
             if pages.len() == MOST {
                 break;
             }
@@ -453,7 +474,20 @@ mod tests {
     fn page(w: u32, h: u32, latent: bool) -> Page {
         let shape = vec![1, 64, h as usize / 16, w as usize / 16];
         let bytes = 0.5f32.to_le_bytes().repeat(shape.iter().product());
-        Page { picture: RgbImage::from_pixel(w, h, image::Rgb([200, 100, 50])), latent: latent.then_some(Latent { shape, bytes }) }
+        Page { picture: RgbImage::from_pixel(w, h, image::Rgb([200, 100, 50])), latent: latent.then_some(Latent { shape, bytes }), from: None }
+    }
+
+    #[test]
+    fn takes_a_part_of_a_picture() {
+        let mut whole = page(1024, 1024, true);
+        for (x, y, p) in whole.picture.enumerate_pixels_mut() {
+            *p = if (256..768).contains(&x) && y < 512 { image::Rgb([250, 0, 0]) } else { image::Rgb([0, 0, 250]) };
+        }
+        let (part, small) = whole.part([0.25, 0.0, 0.75, 0.5]);
+        assert_eq!(part.picture.dimensions(), (1024, 1024));
+        assert!(part.latent.is_none() && !small);
+        assert!(part.picture.pixels().all(|p| p.0[0] > 200 && p.0[2] < 50));
+        assert!(whole.part([0.4, 0.4, 0.5, 0.5]).1);
     }
 
     /// As Nougan's nodes write it.

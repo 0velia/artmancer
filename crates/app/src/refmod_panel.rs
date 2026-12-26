@@ -46,11 +46,63 @@ struct Form {
     problem: Option<String>,
     /// The cursor goes to the name once.
     start: bool,
+    /// Open while the user draws a frame in the first picture.
+    frame: Option<Frame>,
+}
+
+/// The part of the first picture that is wanted.
+struct Frame {
+    picture: egui::TextureHandle,
+    /// In shares of its sides.
+    area: Rect,
+    /// Where the pointer went down.
+    from: Pos2,
+}
+
+impl Frame {
+    /// Anything smaller is a click.
+    const LEAST: f32 = 0.05;
+
+    fn new(ctx: &Context, page: &Page) -> Self {
+        let picture = ctx.load_texture("refmod frame", gallery::at_most(page.picture.clone(), 900), egui::TextureOptions::LINEAR);
+        Self { picture, area: Rect::from_min_max(Pos2::new(0.25, 0.05), Pos2::new(0.75, 0.5)), from: Pos2::ZERO }
+    }
+
+    fn drawn(&self) -> bool {
+        self.area.width() > Self::LEAST && self.area.height() > Self::LEAST
+    }
+
+    fn show(&mut self, ui: &mut egui::Ui) {
+        let size = self.picture.resolution_vec2();
+        let size = size * (ui.available_width() / size.x).min(420.0 / size.y);
+        let (all, r) = ui.allocate_exact_size(size, Sense::drag());
+        let share = |p: Pos2| ((p - all.min) / size).to_pos2().clamp(Pos2::ZERO, Pos2::new(1.0, 1.0));
+        if let (true, Some(p)) = (r.drag_started(), ui.input(|i| i.pointer.press_origin())) {
+            self.from = share(p);
+        }
+        if let (true, Some(p)) = (r.dragged(), r.interact_pointer_pos()) {
+            self.area = Rect::from_two_pos(self.from, share(p));
+        }
+        egui::Image::from_texture(&self.picture).paint_at(ui, all);
+        let on = |p: Pos2| all.min + p.to_vec2() * size;
+        let kept = Rect::from_min_max(on(self.area.min), on(self.area.max));
+        let dark = Color32::from_black_alpha(170);
+        for part in [
+            Rect::from_min_max(all.min, Pos2::new(all.right(), kept.top())),
+            Rect::from_min_max(Pos2::new(all.left(), kept.bottom()), all.max),
+            Rect::from_min_max(Pos2::new(all.left(), kept.top()), kept.left_bottom()),
+            Rect::from_min_max(kept.right_top(), Pos2::new(all.right(), kept.bottom())),
+        ] {
+            ui.painter().rect_filled(part, 0.0, dark);
+        }
+        ui.painter().rect_stroke(kept, 0.0, Stroke::new(2.0, theme::YELLOW), StrokeKind::Inside);
+        r.on_hover_cursor(egui::CursorIcon::Crosshair);
+    }
 }
 
 impl Form {
     fn new() -> Self {
-        Self { old: None, name: String::new(), kind: Kind::Character, whom: None, pages: Vec::new(), coming: None, problem: None, start: true }
+        Self { old: None, name: String::new(), kind: Kind::Character, whom: None, pages: Vec::new(), coming: None, problem: None, start: true, frame: None }
     }
 
     fn of(ctx: &Context, r: &RefMod) -> Result<Self, String> {
@@ -110,6 +162,19 @@ impl Form {
             }
             left -= 1;
         }
+    }
+
+    /// What is in the frame becomes the first picture. The whole one stays behind it, for the
+    /// models that look at all of them.
+    fn keep_frame(&mut self, ctx: &Context) {
+        let (Some(frame), Some(first)) = (self.frame.take(), self.pages.first()) else { return };
+        let a = frame.area;
+        let (page, small) = first.0.part([a.left(), a.top(), a.right(), a.bottom()]);
+        if self.pages.len() == MOST {
+            drop(self.pages.remove(0));
+        }
+        self.push(ctx, page, small);
+        self.pages.rotate_right(1);
     }
 
     fn album(&self) -> Album {
@@ -278,8 +343,19 @@ impl RefModPanel {
                 }
             }
             ui.add_space(10.0);
+            if form.frame.is_some() {
+                framing(ui, form);
+                return;
+            }
             more = pages(ui, form);
             ui.add_space(4.0);
+            if form.kind == Kind::Character && !form.pages.is_empty() {
+                ui.label(theme::muted("Krea 2 copies everything in the first picture: clothes, signs, jewellery. Frame only the face, and the rest stays out."));
+                if ui.button("Frame the face").clicked() {
+                    form.frame = Some(Frame::new(ui.ctx(), &form.pages[0].0));
+                }
+                ui.add_space(4.0);
+            }
             let small = form.pages.iter().filter(|p| p.1).count();
             if small > 0 {
                 let which = if small == 1 { "One picture is small and will look soft.".into() } else { format!("{small} pictures are small and will look soft.") };
@@ -348,7 +424,35 @@ impl RefModPanel {
             let (page, small) = Page::open(f).expect("a picture");
             form.push(ctx, page, small);
         }
+        match std::env::var("APP_FRAME").as_deref() {
+            Ok("open") => form.frame = Some(Frame::new(ctx, &form.pages[0].0)),
+            Ok("kept") => {
+                form.frame = Some(Frame::new(ctx, &form.pages[0].0));
+                form.keep_frame(ctx);
+            }
+            _ => {}
+        }
         self.form = Some(form);
+    }
+}
+
+/// The first picture, large, with the frame that the user draws.
+fn framing(ui: &mut egui::Ui, form: &mut Form) {
+    let Some(frame) = &mut form.frame else { return };
+    ui.label("Draw a frame around the face and hair, down to just below the chin.");
+    ui.add_space(4.0);
+    frame.show(ui);
+    ui.add_space(8.0);
+    let (mut keep, mut cancel) = (false, false);
+    ui.horizontal(|ui| {
+        let ready = frame.drawn();
+        keep = ui.add_enabled(ready, egui::Button::new("Use this part").min_size(Vec2::new(84.0, 32.0)).selected(ready)).clicked();
+        cancel = ui.add(egui::Button::new("Back").min_size(Vec2::new(84.0, 32.0))).clicked();
+    });
+    if keep {
+        form.keep_frame(ui.ctx());
+    } else if cancel {
+        form.frame = None;
     }
 }
 

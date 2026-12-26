@@ -170,6 +170,9 @@ impl Lists {
                 }
                 let before = picked.len();
                 let filled = self.fill(choice, dice, picked, deep + 1)?;
+                if let Some(kept) = without_article(&new).filter(|_| article(filled.split(' ').next().unwrap_or_default())) {
+                    new.truncate(kept);
+                }
                 new += &filled;
                 // What was picked inside of it is part of it.
                 picked.truncate(before);
@@ -246,6 +249,17 @@ fn same(a: &str, b: &str) -> bool {
 /// Lines with a `#` in front are remarks.
 pub fn entries(text: &str) -> Vec<&str> {
     text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).collect()
+}
+
+fn article(word: &str) -> bool {
+    ["a", "an", "the"].iter().any(|a| word.eq_ignore_ascii_case(a))
+}
+
+/// How much of a text is left without the article it ends with: "on a " before "the old roof".
+fn without_article(text: &str) -> Option<usize> {
+    let words = text.strip_suffix(' ')?;
+    let start = words.rfind([' ', '\n']).map_or(0, |i| i + 1);
+    article(&words[start..]).then_some(start)
 }
 
 fn in_name(c: char) -> bool {
@@ -369,6 +383,14 @@ mod tests {
         seen.sort();
         assert_eq!(seen, ["blue!", "red!"]);
         assert_eq!(l.draw("a __scarf__", 1).err().unwrap(), "scarf");
+    }
+
+    #[test]
+    fn says_an_article_once() {
+        let mut l = lists(&[("roofs", "the old roof"), ("hats", "amber hat")]);
+        assert_eq!(l.draw("runs across a __roofs__", 1).unwrap().text, "runs across the old roof");
+        assert_eq!(l.draw("A __roofs__, a __hats__", 1).unwrap().text, "the old roof, a amber hat");
+        assert_eq!(l.draw("é pasta __roofs__", 1).unwrap().text, "é pasta the old roof");
     }
 
     #[test]
