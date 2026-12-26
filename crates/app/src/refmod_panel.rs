@@ -332,7 +332,7 @@ impl RefModPanel {
                         if over {
                             let corner = Rect::from_min_size(picture.right_top() - Vec2::new(30.0, 0.0), Vec2::splat(30.0));
                             ui.painter().rect_filled(corner, 0.0, theme::PANEL);
-                            if ui.scope_builder(UiBuilder::new().max_rect(corner), |ui| icon_button(ui, "Change or delete it", &icons::WRITE)).inner.clicked() {
+                            if ui.scope_builder(UiBuilder::new().max_rect(corner), |ui| icon_button(ui, "Change or delete it", &icons::PENCIL)).inner.clicked() {
                                 change = Some(r.clone());
                             }
                         }

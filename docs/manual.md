@@ -290,6 +290,8 @@ Click **Add** and pick one, or several. The slider sets how strongly it changes 
 
 Some LoRAs are there for speed, with names like "turbo" or "8 steps". When the name says how many steps it needs, Artmancer sets them for you. Use only one of these, and none with a model that is a turbo already.
 
+Some LoRAs also need a trigger word: the word or phrase from their page that calls up what they teach. Click the pencil beside the LoRA, type it and press Enter. While that LoRA is on, the word shows as a pill at the top of the prompt and is added to the end of your prompt for you. The app remembers it when you take the LoRA off, so it comes back by itself when you add it again.
+
 ## Editing an image
 
 This works with **Qwen Image 2.1** and **FLUX.2 Klein**. **Krea 2** can edit too, with a LoRA made for that, such as [Identity Edit by conradlocke](https://huggingface.co/conradlocke/krea2-identity-edit). Choose the LoRA first, and **Edit** appears as soon as you load an image. Krea 2 takes up to two images: first the place, then who or what goes there. Check the licence on the LoRA's page, because version 2 is not for commercial use.

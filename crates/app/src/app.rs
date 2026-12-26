@@ -146,12 +146,19 @@ const ZIMAGE_LONGEST: u32 = 2048;
 
 /// The field of the prompt.
 const PROMPT: &str = "prompt";
+/// The height of a trigger word's pill in the prompt, and the room between two.
+const PILL: f32 = 24.0;
+const PILL_GAP: f32 = 6.0;
 
 
 pub struct App {
     /// The picture that is being made, as far as it is.
     preview: Option<egui::TextureHandle>,
     prompt: String,
+    /// The LoRA whose trigger word is being typed, and what has been typed so far.
+    trigger_edit: Option<(PathBuf, String)>,
+    /// The trigger field should take the keyboard.
+    trigger_focus: bool,
     size: Size,
     custom: Option<(u32, u32)>,
     gallery: Gallery,
@@ -260,6 +267,8 @@ impl App {
         let (library, read) = Library::new(settings.moodboards.as_deref());
         let mut app = App {
             prompt: String::new(),
+            trigger_edit: None,
+            trigger_focus: false,
             size: settings.size.map_or(sizes::of_shape(sizes::SHAPES[0])[0], |(w, h)| sizes::custom(w, h)),
             custom: None,
             gallery: Gallery::new(&cc.egui_ctx, store::pictures()),
@@ -619,6 +628,46 @@ impl App {
         }
     }
 
+    /// The LoRAs in use for the chosen model, without changing anything.
+    fn using_loras(&self) -> &[(PathBuf, f64)] {
+        match self.family() {
+            Family::Krea2 => &self.settings.loras,
+            Family::Moss => &self.settings.moss_loras,
+            Family::Qwen21 => &self.settings.qwen21_loras,
+            Family::ZImage => &self.settings.zimage_loras,
+            Family::Klein4 => &self.settings.klein4_loras,
+            Family::Klein9 => &self.settings.klein9_loras,
+            Family::QwenEdit2511 => &self.settings.qwen_edit2511_loras,
+        }
+    }
+
+    /// The trigger words of the LoRAs in use, each with the name of its LoRA, without repeats.
+    fn active_triggers(&self) -> Vec<(String, String)> {
+        if !family_supports_lora(self.active_backend_kind(), self.family()) {
+            return Vec::new();
+        }
+        let mut words: Vec<(String, String)> = Vec::new();
+        for (path, _) in self.using_loras() {
+            let Some(word) = self.settings.lora_triggers.get(path) else { continue };
+            let word = tidy_trigger(word);
+            if !word.is_empty() && !words.iter().any(|(w, _)| w.eq_ignore_ascii_case(&word)) {
+                words.push((word, models::name(path)));
+            }
+        }
+        words
+    }
+
+    /// The trigger words that are added to the prompt, and are not written there already.
+    fn prompt_triggers(&self) -> Vec<(String, String)> {
+        self.active_triggers().into_iter().filter(|(word, _)| !mentions(&self.prompt, word)).collect()
+    }
+
+    /// The prompt with the trigger words of the LoRAs in use at its end.
+    fn with_triggers(&self, prompt: &str) -> String {
+        let words: Vec<String> = self.active_triggers().into_iter().map(|(word, _)| word).collect();
+        append_triggers(prompt, &words)
+    }
+
     /// Whether a negative prompt does anything. It is what guidance steers away from, so models
     /// made to be quick, which go without guidance, have none.
     fn avoids(&self) -> bool {
@@ -848,7 +897,7 @@ impl App {
             }
             self.notice = Some("Not upscaled, because the upscaler or its VAE was not found. Settings can download them.".into());
         }
-        if self.enhances() && self.enhanced.as_ref() != Some(&self.prompt) {
+        if self.enhances() && self.enhanced.as_ref() != Some(&self.prompt) && self.has_idea() {
             if self.writer().is_some() {
                 return self.enhance(true);
             }
@@ -883,7 +932,7 @@ impl App {
             family,
             files,
             loras,
-            prompt: self.styled(),
+            prompt: self.with_triggers(&self.styled()),
             recipe: self.recipe(),
             style: self.style().map(|s| s.name.as_str()),
             look: self.style().map(|s| (s.look().to_string(), self.style_strength())),
@@ -1449,6 +1498,11 @@ impl App {
 
     /// Whether there is anything to make a picture from.
     fn has_words(&self) -> bool {
+        self.has_idea() || !self.active_triggers().is_empty()
+    }
+
+    /// The same without the trigger words, which are nothing to enhance.
+    fn has_idea(&self) -> bool {
         !self.prompt.trim().is_empty() || self.settings.character.counts() || self.plays() || (self.enhances() && !self.references.is_empty() && self.refmod_pictures() == 0)
     }
 
@@ -2384,28 +2438,110 @@ impl App {
             return;
         }
         line(ui, "LoRA", |ui| {
-            let (mut gone, mut changed) = (None, false);
-            for (i, (path, strength)) in self.loras().iter_mut().enumerate() {
+            let count = self.loras().len();
+            if let Some(lora) = self.trigger_edit.as_ref().map(|(lora, _)| lora.clone()) {
+                if !self.loras().iter().any(|(path, _)| *path == lora) {
+                    self.trigger_edit = None;
+                }
+            }
+            let (mut gone, mut changed, mut open) = (None, false, None);
+            for i in 0..count {
+                let path = self.loras()[i].0.clone();
+                let trigger = tidy_trigger(self.settings.lora_triggers.get(&path).map(String::as_str).unwrap_or(""));
+                let editing = self.trigger_edit.as_ref().is_some_and(|(lora, _)| *lora == path);
                 ui.horizontal(|ui| {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if icon_button(ui, "Remove", &icons::CLOSE).clicked() {
                             gone = Some(i);
                         }
+                        let hint = if trigger.is_empty() {
+                            "Trigger word: words added to your prompt automatically while this LoRA is on".to_string()
+                        } else {
+                            format!("Trigger word: {trigger}. Click to change it")
+                        };
+                        if trigger_button(ui, &hint, editing).clicked() {
+                            open = Some(path.clone());
+                        }
                         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                            ui.add(egui::Label::new(models::name(path)).truncate());
+                            ui.add(egui::Label::new(models::name(&path)).truncate());
                         });
                     });
                 });
+                if editing {
+                    let mut draft = self.trigger_edit.take().map(|(_, text)| text).unwrap_or_default();
+                    let focus = std::mem::take(&mut self.trigger_focus);
+                    let mut finish: Option<bool> = None;
+                    ui.horizontal(|ui| {
+                        let room = (ui.available_width() - 68.0).max(80.0);
+                        let field = egui::TextEdit::singleline(&mut draft)
+                            .id(egui::Id::unique(("lora-trigger", &path)))
+                            .hint_text("Trigger word (optional)")
+                            .desired_width(room)
+                            .margin(Margin::symmetric(8, 4))
+                            .background_color(theme::RAISED);
+                        let field = ui.add(field).on_hover_text("Added to the end of your prompt whenever this LoRA is on. For example: sks person");
+                        if focus {
+                            field.request_focus();
+                        }
+                        let (enter, escape) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
+                        if escape && field.has_focus() {
+                            finish = Some(false);
+                        } else if enter && field.has_focus() {
+                            finish = Some(true);
+                        }
+                        if icon_button(ui, "Save the trigger word", &icons::CHECK).clicked() {
+                            finish = Some(true);
+                        }
+                        if icon_button(ui, "Cancel", &icons::CLOSE).clicked() {
+                            finish = Some(false);
+                        }
+                        if field.lost_focus() && finish.is_none() {
+                            finish = Some(true);
+                        }
+                    });
+                    match finish {
+                        Some(true) => {
+                            let word = tidy_trigger(&draft);
+                            if word.is_empty() {
+                                self.settings.lora_triggers.remove(&path);
+                            } else {
+                                self.settings.lora_triggers.insert(path.clone(), word);
+                            }
+                            self.trigger_edit = None;
+                            changed = true;
+                        }
+                        Some(false) => self.trigger_edit = None,
+                        None => self.trigger_edit = Some((path.clone(), draft)),
+                    }
+                }
                 ui.spacing_mut().slider_width = 150.0;
-                // Most need this short way. The number beside it goes further.
-                let slider = rail(ui, egui::Slider::new(strength, 0.0..=2.0).step_by(0.05).fixed_decimals(2).clamping(egui::SliderClamping::Never));
-                *strength = strength.clamp(-15.0, 15.0);
-                changed |= settled(&slider.on_hover_text("How strongly it changes the image. 1 is the usual strength. Some LoRAs are made to be sliders and take much more, or less than 0: click the number and type from -15 to 15."));
+                {
+                    let strength = &mut self.loras()[i].1;
+                    // Most need this short way. The number beside it goes further.
+                    let slider = rail(ui, egui::Slider::new(strength, 0.0..=2.0).step_by(0.05).fixed_decimals(2).clamping(egui::SliderClamping::Never));
+                    *strength = strength.clamp(-15.0, 15.0);
+                    changed |= settled(&slider.on_hover_text("How strongly it changes the image. 1 is the usual strength. Some LoRAs are made to be sliders and take much more, or less than 0: click the number and type from -15 to 15."));
+                }
             }
             if let Some(i) = gone {
                 store::log("a LoRA was taken off with its button");
+                let removed = self.loras()[i].0.clone();
+                if self.trigger_edit.as_ref().is_some_and(|(lora, _)| *lora == removed) {
+                    self.trigger_edit = None;
+                }
                 self.loras().remove(i);
                 changed = true;
+            }
+            if let Some(path) = open {
+                let same = self.trigger_edit.as_ref().is_some_and(|(lora, _)| *lora == path);
+                if same {
+                    // The pencil closes the field when it is open already.
+                    self.trigger_edit = None;
+                } else {
+                    let text = self.settings.lora_triggers.get(&path).cloned().unwrap_or_default();
+                    self.trigger_edit = Some((path, text));
+                    self.trigger_focus = true;
+                }
             }
             let button = dropdown(ui, "Add", theme::TEXT);
             let used = self.loras().clone();
@@ -2767,6 +2903,8 @@ impl App {
         let avoids = self.avoids();
         let buttons = if second { 60.0 } else { 30.0 } + if detailed { 20.0 } else { 0.0 } + if avoids { 30.0 } else { 0.0 };
         let writing = self.writing();
+        let triggers = self.prompt_triggers();
+        let full = self.with_triggers(&self.prompt);
         let hint = match (self.edits(), self.references.len()) {
             (true, _) if self.references[0].painted.is_some() => "Write what the painted part should become",
             (true, 1) => "Write what should change",
@@ -2791,6 +2929,18 @@ impl App {
             job.append(&text[at..], 0.0, look(ink));
             ui.fonts_mut(|f| f.layout_job(job))
         };
+        // The rest of the block is for the buttons.
+        // Lines are a whole number of pixels high.
+        let dots = ui.pixels_per_point();
+        let row = (ui.fonts_mut(|f| f.row_height(&FontId::proportional(16.0))) * dots).round() / dots;
+        let text = ((ui.available_height() - buttons - if second { 6.0 } else { 8.0 }) / row).floor() * row + 2.0;
+        let whole = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), text));
+        let room = (whole.width() - 34.0 - 4.0).max(40.0);
+        let pills = pack_pills(ui, &triggers, room);
+        let pills_height = if pills.is_empty() { 0.0 } else { pills.len() as f32 * (PILL + PILL_GAP) + 6.0 };
+        if !pills.is_empty() {
+            paint_pills(ui, whole.min + Vec2::new(2.0, 2.0), &pills);
+        }
         let edit = egui::TextEdit::multiline(&mut self.prompt)
             .layouter(&mut colour)
             .id(id)
@@ -2799,17 +2949,12 @@ impl App {
             .desired_width(f32::INFINITY)
             .margin(Margin::symmetric(2, 2))
             .frame(egui::Frame::NONE);
-        // The rest of the block is for the buttons.
-        // Lines are a whole number of pixels high.
-        let dots = ui.pixels_per_point();
-        let row = (ui.fonts_mut(|f| f.row_height(&FontId::proportional(16.0))) * dots).round() / dots;
-        let text = ((ui.available_height() - buttons - if second { 6.0 } else { 8.0 }) / row).floor() * row + 2.0;
-        let whole = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), text));
-        let area = whole.with_max_x(whole.right() - 34.0);
+        let area = Rect::from_min_max(Pos2::new(whole.min.x, whole.min.y + pills_height), Pos2::new(whole.right() - 34.0, whole.max.y));
+        let size = Vec2::new((area.width() - 12.0).max(24.0), (area.height() - 2.0).max(row));
         let typing = ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 ui.add_enabled_ui(!writing, |ui| {
-                    let out = edit.min_size(area.size() - Vec2::new(12.0, 2.0)).show(ui);
+                    let out = edit.min_size(size).show(ui);
                     let at = out.cursor_range.filter(|r| r.is_empty()).map(|r| r.primary);
                     at.map(|at| (at.index.0, out.galley.pos_from_cursor(at).translate(out.galley_pos.to_vec2())))
                 })
@@ -2823,7 +2968,7 @@ impl App {
         let corner = Rect::from_min_size(whole.right_top() + Vec2::new(-27.0, row / 2.0 - 14.0), Vec2::new(30.0, 90.0));
         let mut side = ui.new_child(UiBuilder::new().max_rect(corner));
         side.spacing_mut().item_spacing.y = 0.0;
-        side.add_enabled_ui(!self.prompt.is_empty(), |ui| copy_button(ui, "Copy the prompt", &self.prompt));
+        side.add_enabled_ui(!full.is_empty(), |ui| copy_button(ui, "Copy the prompt", &full));
         let hint = if self.prompt.is_empty() { "Paste" } else { "Paste in place of this prompt. Ctrl+Z brings it back" };
         if side.add_enabled_ui(!writing, |ui| icon_button(ui, hint, &icons::PASTE)).inner.clicked() {
             select_all(ui.ctx(), &self.prompt);
@@ -4264,6 +4409,124 @@ pub fn icon_button(ui: &mut egui::Ui, hint: &str, icon: &Icon) -> egui::Response
     button.on_hover_text(hint)
 }
 
+/// The pencil beside a LoRA, yellow all over while its trigger field is open.
+fn trigger_button(ui: &mut egui::Ui, hint: &str, on: bool) -> egui::Response {
+    let (rect, button) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
+    button.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), on, hint));
+    if on {
+        ui.painter().rect_filled(rect.shrink(1.0), 0.0, theme::YELLOW);
+    }
+    let ink = if on { theme::INK } else if pointed(&button) { theme::TEXT } else { theme::YELLOW };
+    theme::icon(ui.painter(), &icons::PENCIL, rect.center(), theme::ICON, ink);
+    button.on_hover_text(hint)
+}
+
+/// A trigger word cleaned up for the prompt: no space at the ends, single spaces inside.
+fn tidy_trigger(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Whether `words` already has `phrase` in it as whole words, ignoring case.
+fn mentions(words: &str, phrase: &str) -> bool {
+    let phrase = phrase.trim().to_lowercase();
+    if phrase.is_empty() {
+        return true;
+    }
+    let words = words.to_lowercase();
+    let word_char = |c: char| c.is_alphanumeric() || c == '_';
+    words.match_indices(&phrase).any(|(at, hit)| {
+        let before = words[..at].chars().next_back();
+        let after = words[at + hit.len()..].chars().next();
+        !before.is_some_and(word_char) && !after.is_some_and(word_char)
+    })
+}
+
+/// `prompt` with the trigger words that are not in it yet at the end, without repeats.
+fn append_triggers(prompt: &str, triggers: &[String]) -> String {
+    let mut seen: Vec<String> = Vec::new();
+    let mut missing: Vec<&str> = Vec::new();
+    for trigger in triggers {
+        let word = trigger.trim();
+        if word.is_empty() || mentions(prompt, word) || seen.iter().any(|w| w.eq_ignore_ascii_case(word)) {
+            continue;
+        }
+        seen.push(word.to_lowercase());
+        missing.push(word);
+    }
+    if missing.is_empty() {
+        return prompt.to_string();
+    }
+    let prompt = prompt.trim_end();
+    if prompt.is_empty() {
+        missing.join(", ")
+    } else {
+        format!("{prompt}, {}", missing.join(", "))
+    }
+}
+
+/// A trigger word in the prompt's pill, with its size and the LoRA it belongs to.
+struct TriggerPill {
+    word: String,
+    lora: String,
+    galley: std::sync::Arc<egui::Galley>,
+    width: f32,
+}
+
+/// Puts the trigger pills in rows no wider than `width`. The text is made smaller only when
+/// it is the only thing in the row and too long for it.
+fn pack_pills(ui: &egui::Ui, triggers: &[(String, String)], width: f32) -> Vec<Vec<TriggerPill>> {
+    const PAD: f32 = 10.0;
+    let font = FontId::proportional(13.0);
+    let most = (width - 2.0 * PAD).max(12.0);
+    let (mut rows, mut row) = (Vec::new(), Vec::new());
+    let mut x = 0.0;
+    for (word, lora) in triggers {
+        let mut shown = word.clone();
+        let mut galley = ui.painter().layout_no_wrap(shown.clone(), font.clone(), theme::YELLOW);
+        if galley.size().x > most {
+            let letters: Vec<char> = word.chars().collect();
+            for kept in (1..letters.len()).rev() {
+                shown = letters[..kept].iter().copied().chain(std::iter::once('…')).collect();
+                galley = ui.painter().layout_no_wrap(shown.clone(), font.clone(), theme::YELLOW);
+                if galley.size().x <= most {
+                    break;
+                }
+            }
+        }
+        let w = (galley.size().x + 2.0 * PAD).min(width.max(1.0));
+        if !row.is_empty() && x + PILL_GAP + w > width {
+            rows.push(std::mem::take(&mut row));
+            x = 0.0;
+        }
+        x += if row.is_empty() { 0.0 } else { PILL_GAP } + w;
+        row.push(TriggerPill { word: word.clone(), lora: lora.clone(), galley, width: w });
+    }
+    if !row.is_empty() {
+        rows.push(row);
+    }
+    rows
+}
+
+/// Draws the trigger pills at the top of the prompt.
+fn paint_pills(ui: &mut egui::Ui, top_left: Pos2, rows: &[Vec<TriggerPill>]) {
+    let mut y = top_left.y;
+    for (row, pills) in rows.iter().enumerate() {
+        let mut x = top_left.x;
+        for (column, pill) in pills.iter().enumerate() {
+            let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(pill.width, PILL));
+            let id = ui.scope_id().with(("trigger-pill", row, column, &pill.word));
+            let hovered = ui.interact(rect, id, Sense::hover()).on_hover_text(format!("Trigger word \"{}\" of the LoRA {}. Change it with the pencil beside the LoRA.", pill.word, pill.lora)).hovered();
+            let fill = if hovered { theme::HOVER } else { theme::RAISED };
+            let edge = Stroke::new(1.0, if hovered { theme::YELLOW } else { theme::LINE });
+            let paint = ui.painter();
+            paint.rect(rect, 0.0, fill, edge, StrokeKind::Inside);
+            paint.galley(Pos2::new(x + 10.0, y + (PILL - pill.galley.size().y) / 2.0), pill.galley.clone(), theme::YELLOW);
+            x += pill.width + PILL_GAP;
+        }
+        y += PILL + PILL_GAP;
+    }
+}
+
 /// Like `icon_button`, yellow all over while it is on.
 fn toggle(ui: &mut egui::Ui, hint: &str, icon: &Icon, on: bool) -> egui::Response {
     let (rect, button) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
@@ -4788,5 +5051,25 @@ mod tests {
         let undo = egui::Event::Key { key: egui::Key::Z, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND };
         show(&mut prompt, vec![undo]);
         assert_eq!(prompt, "Ein Käfer\non a leaf");
+    }
+
+    #[test]
+    fn trigger_words_join_the_prompt_once() {
+        let words = vec!["sks person".to_string(), "oldschool".to_string()];
+        assert_eq!(append_triggers("a cat", &words), "a cat, sks person, oldschool");
+        assert_eq!(append_triggers("", &words), "sks person, oldschool");
+        assert_eq!(append_triggers("a cat, sks person", &words), "a cat, sks person, oldschool");
+        assert_eq!(append_triggers("a (SKS person:1.2)", &words), "a (SKS person:1.2), oldschool");
+        assert_eq!(append_triggers("a catalog", &words), "a catalog, sks person, oldschool");
+        assert_eq!(append_triggers("a cat", &words[..1]), "a cat, sks person");
+        assert!(mentions("sks_person", "sks_person"));
+        assert!(mentions("sks person", "sks"));
+        assert!(!mentions("a catalog", "cat"));
+        assert_eq!(tidy_trigger("  sks   person \n"), "sks person");
+        let mut settings = Settings::default();
+        settings.lora_triggers.insert(PathBuf::from("a.safetensors"), "sks person".into());
+        let json = serde_json::to_string(&settings).unwrap();
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.lora_triggers.get(&PathBuf::from("a.safetensors")).map(String::as_str), Some("sks person"));
     }
 }
