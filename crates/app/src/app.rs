@@ -1169,7 +1169,12 @@ impl App {
     /// Whether Enhance prompt has a say. It would turn "make the hair red" into the
     /// description of a new picture.
     fn enhances(&self) -> bool {
-        self.capabilities().enhance && self.settings.enhance && !self.goes_as_it_is()
+        self.capabilities().enhance && self.settings.enhance && !self.goes_as_it_is() && !self.enhance_rests()
+    }
+
+    /// A card and a RefMod have said everything. Written anew, the face gets lost in it.
+    fn enhance_rests(&self) -> bool {
+        self.plays() && self.refmod_name().is_some()
     }
 
     /// Whether the prompt speaks of pictures by their number, or tells what to change in one.
@@ -1362,7 +1367,15 @@ impl App {
             None => words.to_string(),
         };
         let who = Character { on: self.has_person(), ..self.settings.character.clone() };
+        let who = if name.is_some() { who.without_face() } else { who };
         let words = who.words(&words, style.is_some(), self.outfit(), self.references.is_empty() && self.refmod().is_none());
+        // Nothing but the name was typed, so the place comes from the card too.
+        let only_name = name.is_some_and(|n| refmods::is_only(self.own_words(), n));
+        let place = self.outfit().filter(|_| only_name && !self.has_person() && self.gambit.played().is_some()).map(|o| o.worn().scene);
+        let words = match place.filter(|p| !p.is_empty()) {
+            Some(place) => format!("{words}, {place}"),
+            None => words,
+        };
         // The described person and the one of the RefMod are the same.
         let words = match name.filter(|n| self.has_person() && !refmods::says(&words, n)) {
             Some(name) => refmods::introduced(&words, name),
@@ -3202,7 +3215,8 @@ impl App {
                 ui.set_min_height(30.0);
                 let name = Vec2::new(ui.available_width() - 36.0, 30.0);
                 ui.allocate_ui_with_layout(name, Layout::left_to_right(Align::Center), |ui| {
-                    let who = self.settings.character.name();
+                    let who = self.settings.character.clone();
+                    let who = if self.refmod_name().is_some() { who.without_face() } else { who }.name();
                     if dropdown_with(ui, &who, theme::TEXT, &icons::RIGHT).on_hover_text("Change them in the panel on the right").clicked() {
                         self.drawer = (self.drawer != Some(Drawer::Character)).then_some(Drawer::Character);
                     }
@@ -3340,8 +3354,9 @@ impl App {
         let text = self.dressed(&self.prompt);
         let mut who = self.settings.character.clone();
         let open = !self.writing();
-        if self.refmod_name().is_some() {
-            ui.label(theme::muted("Your RefMod brings the face. Choose only what should be different."));
+        self.character.known = self.refmod_name().is_some();
+        if self.character.known {
+            ui.label(theme::muted("Your RefMod brings the face and the age. The rest is up to you."));
             ui.add_space(6.0);
         }
         ui.add_enabled_ui(open, |ui| self.character.show(ui, &mut who, &text));
@@ -3507,13 +3522,14 @@ impl App {
     /// In Zen mode only when the writer is missing or has special instructions.
     fn second_row(&self) -> (bool, bool) {
         let zen = self.zen();
-        (self.settings.enhance && (!zen || self.writer().is_none() || self.task().is_some()), self.boosts() && !zen)
+        (self.settings.enhance && !self.enhance_rests() && (!zen || self.writer().is_none() || self.task().is_some()), self.boosts() && !zen)
     }
 
     fn enhance_row(&mut self, ui: &mut egui::Ui) {
         let writing = self.writing();
         let idle = matches!(self.stage, Stage::Idle);
-        let mut on = self.settings.enhance;
+        let rests = self.enhance_rests();
+        let mut on = self.settings.enhance && !rests;
         if self.goes_as_it_is() {
             ui.horizontal(|ui| {
                 ui.set_min_height(30.0);
@@ -3530,12 +3546,14 @@ impl App {
         ui.horizontal(|ui| {
             let caps = self.capabilities();
             let names = if ui.available_width() > 400.0 { ("Enhance prompt", "Prompt boost") } else { ("Enhance", "Boost") };
-            let hint = if caps.enhance {
+            let hint = if rests {
+                "Not needed here: the card brings the clothes and the style, and your RefMod the face. It is back when no card is picked.".to_string()
+            } else if caps.enhance {
                 "Turns a few words into a full description before the image is made.".to_string()
             } else {
                 format!("Enhance prompt is not supported on {}", caps.name)
             };
-            if switch(ui, &mut on, !writing && caps.enhance, "Enhance prompt", names.0)
+            if switch(ui, &mut on, !writing && !rests && caps.enhance, "Enhance prompt", names.0)
                 .on_hover_text(&hint)
                 .on_disabled_hover_text(&hint)
                 .changed()

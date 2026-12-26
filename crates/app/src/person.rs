@@ -163,7 +163,18 @@ impl Default for Character {
 /// The sections that an outfit takes the place of.
 const WORN: [&str; 3] = ["Clothes", "Costume", "Accessories"];
 
+/// What makes a face that of one person. With a RefMod on, words for it only spoil the likeness.
+const FACE: [&str; 12] = [
+    "origin_age", "origin_ethnicity", "eye_color", "eye_shape", "eyebrows", "eyelashes", "face_shape", "nose_shape", "lip_shape", "jawline", "chin_shape", "skin_finish",
+];
+
 impl Character {
+    /// For somebody whose face is known from pictures.
+    pub fn without_face(mut self) -> Self {
+        self.order.picks.retain(|key, _| !FACE.contains(&key.as_str()));
+        self
+    }
+
     /// Whether it adds anything to the user's words.
     pub fn counts(&self) -> bool {
         self.on || self.outfit.is_some()
@@ -286,6 +297,8 @@ pub struct Panel {
     open: Option<usize>,
     /// The outfits that had their turn.
     worn: Vec<String>,
+    /// A RefMod brings the face.
+    pub known: bool,
 }
 
 impl Panel {
@@ -531,10 +544,19 @@ impl Panel {
             return;
         }
         for (key, name) in *rows {
-            line(ui, name, |ui| self.field(ui, key, who, person));
+            if self.known && FACE.contains(key) {
+                line(ui, name, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.set_min_height(30.0);
+                        ui.label(theme::muted("From the RefMod"));
+                    });
+                });
+            } else {
+                line(ui, name, |ui| self.field(ui, key, who, person));
+            }
         }
         match *name {
-            "Person" => {
+            "Person" if !self.known => {
                 let hint = "Describes the face that goes with the ethnicity in detail, instead of only naming it";
                 switch(ui, &mut who.order.guided, true, "Detailed ethnic features", "Detailed ethnic features").on_hover_text(hint);
             }
@@ -690,6 +712,13 @@ mod tests {
         assert!(words(&who, "a duck").starts_with("a duck, wearing ") && !words(&who, "a duck").contains("dressed as"));
         assert!(words(&who, "").starts_with("a woman dressed as a geisha, "));
         assert!(who.words("", true, outfit.as_ref(), false).starts_with("someone wearing "));
+        let mut old = who.clone();
+        old.order.picks.insert("origin_age".into(), Pick::Fixed("early sixties".into()));
+        old.order.picks.insert("hair_color".into(), Pick::Fixed("copper".into()));
+        old.on = true;
+        assert!(words(&old, "").contains("sixties"));
+        let known = words(&old.without_face(), "");
+        assert!(!known.contains("sixties") && known.contains("copper"), "{known}");
         who.on = true;
         assert!(words(&who, "").contains("wearing ") && !words(&who, "").contains("someone"), "{}", words(&who, ""));
         who.only_costume = false;

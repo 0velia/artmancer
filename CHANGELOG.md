@@ -15,11 +15,12 @@ Every version that is sent out for testing gets its own number. It is in the win
 - Play this card again, in the right-click menu of an image: its costume and style are back on Gambit's table, so the next scene keeps the look of a happy accident
 - RefMods work with Krea 2 too, with the first picture of each. With an editing LoRA such as Identity Edit by conradlocke they keep the face, without one they are roughly alike
 - When the prompt names a child, a costume that shows a lot of skin stays off
-- With a RefMod of a character, the Character panel says that the face comes from there: fill in only what should be different, such as the hair
+- With a RefMod of a character, the Character panel leaves out the age and the face, which come from there. Hair, clothes and everything else can still be changed
+- A RefMod with one of Gambit's cards: type only the name, and the card brings the costume, the style and often the place. Enhance prompt rests then, because its words take the likeness away
 - Put first, on the pictures of a RefMod you edit, chooses the one that Krea 2 looks at
 - The app reminds you when the name of a RefMod's character is missing in the prompt, and puts it in with one click. With an empty prompt in Gambit it writes the name by itself
 - When the graphics card runs out of memory, the app says what helps, in place of the driver's error
-- Enhance prompt works together with a RefMod now, and leaves out what the RefMod already shows, such as the face, but keeps what you describe yourself, such as other hair
+- Enhance prompt works together with a RefMod now, and leaves out what the RefMod already shows, such as the face, but keeps the hair you describe yourself, and a portrait stays a portrait
 - The window is dark glass on Windows 11: what is behind it shines through, blurred. Maximised or on full screen it is solid. A switch in Settings, About turns it off
 
 ## 0.28.0 (2026-12-26)

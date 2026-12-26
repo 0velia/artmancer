@@ -178,7 +178,7 @@ pub struct Worn {
     mask: String,
     hair: String,
     holds: String,
-    scene: String,
+    pub scene: String,
 }
 
 impl Costume {

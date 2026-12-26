@@ -394,6 +394,12 @@ pub fn says(prompt: &str, name: &str) -> bool {
     name.is_empty() || prompt.windows(name.len()).any(|w| w == name)
 }
 
+/// Whether the prompt is empty or only the name.
+pub fn is_only(prompt: &str, name: &str) -> bool {
+    let count = |s: &str| s.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).count();
+    count(prompt) == 0 || count(prompt) == count(name) && says(prompt, name)
+}
+
 /// The description of a person with their name in it.
 pub fn introduced(words: &str, name: &str) -> String {
     const OF: &str = "portrait of ";
@@ -408,7 +414,7 @@ pub fn introduced(words: &str, name: &str) -> String {
 pub fn for_writer(name: &str, kind: Kind) -> String {
     let name = name.trim();
     match kind {
-        Kind::Character => format!("{name} is a character that the image model knows from pictures you cannot see. Whoever the idea is mainly about is {name}, so write the name {name} in your first sentence. Write only what {name} does and feels, where that is, and what the light is like. The face, hair, skin, age and body of {name} are known already, so leave out each of them that the idea says nothing about. When the idea does name one, such as long red hair, the user wants it changed: keep it, in the same words. Write of clothes only when the idea does."),
+        Kind::Character => format!("{name} is a character that the image model knows from pictures you cannot see. Whoever the idea is mainly about is {name}, so write the name {name} in your first sentence. Write only what {name} does and feels, where that is, and what the light is like. Never describe the face, eyes, skin, age or body of {name}, not even with one word such as pale or slim: they are known already, and other words would turn {name} into somebody else. Leave out the hair too, unless the idea names it: then keep it, in the same words. Write of clothes only when the idea does. Keep the framing of the idea: a portrait stays a portrait, with the face large in the picture."),
         Kind::Hairstyle => "The image model knows the hairstyle of the main character from pictures you cannot see. Leave the hair out of your paragraph.".into(),
         Kind::Clothing => "The image model knows the clothes of the main character from pictures you cannot see. Leave the clothes out of your paragraph.".into(),
         Kind::Light => "The image model knows the light from pictures you cannot see. Leave light, shadow and brightness out of your paragraph, and describe only what is there.".into(),
@@ -426,6 +432,7 @@ mod tests {
         assert!(says("Bram eats noodles", " Bram "));
         assert!(!says("a brambleberry pie", "Bram"));
         assert!(!says("", "Bram"));
+        assert!(is_only("", "Bram") && is_only(" old knight. ", "Old Knight") && !is_only("Bram runs", "Bram") && !is_only("a duck", "Old Knight"));
         assert_eq!(introduced("A photograph, portrait of a man, he laughs.", "Bram"), "A photograph, portrait of Bram, a man, he laughs.");
         assert_eq!(introduced("a man dressed as a pirate", "Bram"), "Bram, a man dressed as a pirate");
     }
