@@ -9,7 +9,20 @@ pub fn open() -> Result<Device> {
     }
     #[cfg(all(windows, feature = "cuda"))]
     dll::load()?;
-    Device::new_cuda(0)
+    let device = Device::new_cuda(0)?;
+    // candle-kernels' fast quantized matmuls (fast_mmvq/fast_mmq) are statically compiled for
+    // sm_80 only, and RTX 50 cards (sm_120) cannot run that code: the launches fail with no
+    // kernel image and their output stays zero, so Q8 layers return zeros. Its older PTX
+    // kernels are JIT-compiled by the driver for any card, so use those on newer cards.
+    #[cfg(feature = "cuda")]
+    if let Device::Cuda(cuda) = &device {
+        if let Ok((major, _)) = cuda.cuda_stream().context().compute_capability() {
+            if major > 8 {
+                candle_core::quantized::cuda::set_force_dmmv(true);
+            }
+        }
+    }
+    Ok(device)
 }
 
 /// The name and the memory of the card, in bytes. Takes nothing of it, unlike `open`.
