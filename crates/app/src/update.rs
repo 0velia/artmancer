@@ -6,9 +6,11 @@
 //! the old files move to `user/update/before`, from where they can be taken back.
 
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use download::{size_text, time_text, Download, Model, Phase, Release, RemoteFile};
@@ -29,10 +31,33 @@ pub enum Update {
     Newest,
     Offer(Release),
     Fetching(Release, Download),
-    Installing(Release, Receiver<Result<(), String>>),
+    Installing(Installing),
     /// Its files are in place, and run from the next start on.
     Ready(Release),
     Failed(String),
+}
+
+/// The new version takes its place on a thread of its own.
+pub struct Installing {
+    release: Release,
+    end: Receiver<Result<(), String>>,
+    progress: Arc<Progress>,
+    /// Somebody closed the window meanwhile. It closes at the end: in the middle, half of the
+    /// files could be new and half old.
+    closing: bool,
+}
+
+/// How many bytes of the zip's files are done.
+#[derive(Default)]
+struct Progress {
+    done: AtomicU64,
+    total: AtomicU64,
+}
+
+impl Progress {
+    fn part(&self) -> f32 {
+        self.done.load(Ordering::Relaxed) as f32 / self.total.load(Ordering::Relaxed).max(1) as f32
+    }
 }
 
 /// `0.27.1 test 2` as its numbers, and whether it is only a test version.
@@ -100,44 +125,56 @@ fn place(name: &Path) -> Option<PathBuf> {
     (!["user", "output", "models"].contains(&first.as_str())).then(|| rest.to_path_buf())
 }
 
-/// Unpacks the zip into `to`, and says which files it held.
-fn unpack(zip: &Path, to: &Path) -> Result<Vec<PathBuf>, String> {
+/// Reads `from` to its end, writes it to `to` and counts it. Returns its CRC-32.
+fn pour(from: &mut impl Read, to: &mut impl Write, progress: &Progress) -> io::Result<u32> {
+    let (mut crc, mut some) = (crc32fast::Hasher::new(), vec![0; 1 << 20]);
+    loop {
+        let n = match from.read(&mut some) {
+            Ok(0) => return Ok(crc.finalize()),
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        crc.update(&some[..n]);
+        to.write_all(&some[..n])?;
+        progress.done.fetch_add(n as u64, Ordering::Relaxed);
+    }
+}
+
+/// Unpacks the zip into `to`, and says which files it wrote. What `home` has already stays
+/// packed: NVIDIA's libraries, mostly, which are large and the same for years.
+fn unpack(zip: &Path, to: &Path, home: &Path, progress: &Progress) -> Result<Vec<PathBuf>, String> {
     let bad = |e: String| format!("The new version can't be unpacked: {e}");
     let mut zip = zip::ZipArchive::new(File::open(zip).map_err(|e| bad(e.to_string()))?).map_err(|e| bad(e.to_string()))?;
-    let mut files = Vec::new();
+    let mut all = Vec::new();
     for i in 0..zip.len() {
-        let mut f = zip.by_index(i).map_err(|e| bad(e.to_string()))?;
+        let f = zip.by_index(i).map_err(|e| bad(e.to_string()))?;
         // `enclosed_name` refuses names that lead out of the folder.
         let name = f.enclosed_name().ok_or_else(|| bad("it holds a file with a strange name".into()))?;
-        let Some(place) = place(&name).filter(|_| f.is_file()) else { continue };
+        if let Some(place) = place(&name).filter(|_| f.is_file()) {
+            progress.total.fetch_add(f.size(), Ordering::Relaxed);
+            all.push((i, place));
+        }
+    }
+    if !all.iter().any(|(_, f)| f == Path::new(PROGRAM)) {
+        return Err(bad(format!("there is no {PROGRAM} in it")));
+    }
+    let mut files = Vec::new();
+    for (i, place) in all {
+        let mut f = zip.by_index(i).map_err(|e| bad(e.to_string()))?;
+        let before = progress.done.load(Ordering::Relaxed);
+        let ours = File::open(home.join(&place)).ok().filter(|o| o.metadata().is_ok_and(|m| m.is_file() && m.len() == f.size()));
+        if ours.is_some_and(|mut o| pour(&mut o, &mut io::sink(), progress).is_ok_and(|crc| crc == f.crc32())) {
+            continue;
+        }
+        progress.done.store(before, Ordering::Relaxed);
         let new = to.join(&place);
         fs::create_dir_all(new.parent().expect("inside a folder")).map_err(|e| bad(e.to_string()))?;
         let mut out = File::create(&new).map_err(|e| bad(e.to_string()))?;
-        io::copy(&mut f, &mut out).and_then(|_| out.sync_all()).map_err(|e| bad(e.to_string()))?;
+        pour(&mut f, &mut out, progress).and_then(|_| out.sync_all()).map_err(|e| bad(e.to_string()))?;
         files.push(place);
     }
-    if !files.iter().any(|f| f == Path::new(PROGRAM)) {
-        return Err(bad(format!("there is no {PROGRAM} in it")));
-    }
     Ok(files)
-}
-
-fn same(a: &Path, b: &Path) -> io::Result<bool> {
-    if fs::metadata(a)?.len() != fs::metadata(b)?.len() {
-        return Ok(false);
-    }
-    let (mut a, mut b) = (io::BufReader::with_capacity(1 << 20, File::open(a)?), io::BufReader::with_capacity(1 << 20, File::open(b)?));
-    let (mut x, mut y) = (vec![0; 1 << 16], vec![0; 1 << 16]);
-    loop {
-        let n = a.read(&mut x)?;
-        if n == 0 {
-            return Ok(true);
-        }
-        b.read_exact(&mut y[..n])?;
-        if x[..n] != y[..n] {
-            return Ok(false);
-        }
-    }
 }
 
 /// Moves the new files into the app's folder and the old ones into `before`. All of them or
@@ -147,10 +184,6 @@ fn swap(files: &[PathBuf], new: &Path, home: &Path, before: &Path) -> io::Result
     let mut one = |f| -> io::Result<()> {
         let (from, to, old) = (new.join(f), home.join(f), before.join(f));
         let there = to.exists();
-        // NVIDIA's libraries, mostly: large, and the same for years.
-        if there && same(&from, &to)? {
-            return Ok(());
-        }
         for path in [&to, &old] {
             fs::create_dir_all(path.parent().expect("inside a folder"))?;
         }
@@ -179,14 +212,14 @@ fn swap(files: &[PathBuf], new: &Path, home: &Path, before: &Path) -> io::Result
 }
 
 /// Everything after the download. `dir` is the update's own folder.
-fn install(zip: &Path, home: &Path, dir: &Path) -> Result<(), String> {
+fn install(zip: &Path, home: &Path, dir: &Path, progress: &Progress) -> Result<(), String> {
     let (new, before) = (dir.join("new"), dir.join("before"));
     for old in [&new, &before] {
         if old.exists() {
             fs::remove_dir_all(old).map_err(|e| format!("{} can't be cleared: {e}", old.display()))?;
         }
     }
-    let files = unpack(zip, &new)?;
+    let files = unpack(zip, &new, home, progress)?;
     swap(&files, &new, home, &before).map_err(|e| format!("The new files can't take their places: {e}. The old version is still there."))?;
     let _ = fs::remove_dir_all(&new);
     let _ = fs::remove_file(zip);
@@ -200,7 +233,10 @@ impl Update {
         let r = Release { version: "0.99.0".into(), page: format!("https://github.com/{REPO}/releases"), zip: Some(zip), small: None };
         *self = match mode {
             "updated" => Self::Ready(r),
-            "updating" => Self::Installing(r, channel().1),
+            "updating" => {
+                let progress = Progress { done: 300.into(), total: 1000.into() };
+                Self::Installing(Installing { release: r, end: channel().1, progress: progress.into(), closing: false })
+            },
             _ => Self::Offer(r),
         };
     }
@@ -209,6 +245,14 @@ impl Update {
 impl App {
     /// Call it in every frame: takes the next step when one has ended.
     pub fn tend_update(&mut self, ctx: &egui::Context) {
+        if let Update::Installing(i) = &mut self.update {
+            if ctx.input(|i| i.viewport().close_requested()) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                i.closing = true;
+                self.show_settings = true;
+            }
+        }
+        let mut closing = false;
         let next = match &self.update {
             Update::Asking(answer) => match answer.try_recv() {
                 Ok(Ok(r)) if newer(&r.version, store::VERSION) => Update::Offer(smaller(r, store::home())),
@@ -219,18 +263,24 @@ impl App {
             Update::Fetching(r, d) => match d.progress().phase {
                 Phase::Done => {
                     let zip = folder().join(&r.zip.as_ref().expect("it was fetched").path);
-                    Update::Installing(r.clone(), aside(ctx, move || install(&zip, store::home(), &folder())))
+                    let progress = Arc::<Progress>::default();
+                    let theirs = progress.clone();
+                    let end = aside(ctx, move || install(&zip, store::home(), &folder(), &theirs));
+                    Update::Installing(Installing { release: r.clone(), end, progress, closing: false })
                 }
                 // What has arrived stays, and the next press goes on from there.
                 Phase::Paused | Phase::Cancelled => Update::Offer(r.clone()),
                 Phase::Failed(e) => Update::Failed(e),
                 _ => return ctx.request_repaint_after(Duration::from_millis(250)),
             },
-            Update::Installing(r, end) => match end.try_recv() {
-                Ok(Ok(())) => Update::Ready(r.clone()),
+            Update::Installing(i) => match i.end.try_recv() {
+                Ok(Ok(())) => {
+                    closing = i.closing;
+                    Update::Ready(i.release.clone())
+                }
                 Ok(Err(e)) => Update::Failed(e),
                 Err(TryRecvError::Disconnected) if !cfg!(debug_assertions) => Update::Failed("The update stopped halfway.".into()),
-                Err(_) => return,
+                Err(_) => return ctx.request_repaint_after(Duration::from_millis(100)),
             },
             _ => return,
         };
@@ -240,6 +290,9 @@ impl App {
             _ => {}
         }
         self.update = next;
+        if closing {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
     }
 
     /// Beside the version in Settings.
@@ -289,7 +342,15 @@ impl App {
                 });
                 downloads::bar(ui, p.done as f32 / p.total.max(1) as f32);
             }
-            Update::Installing(r, _) => drop(ui.label(format!("Putting {} in place…", r.version))),
+            Update::Installing(i) => {
+                // The last moments, when the files take their places, are not counted.
+                let part = i.progress.part().min(0.99);
+                ui.label(format!("Unpacking {}: {:.0} %", i.release.version, part * 100.0));
+                downloads::bar(ui, part);
+                ui.add_space(4.0);
+                let line = if i.closing { "Artmancer closes by itself when this is done." } else { "Please leave Artmancer open. This can take a minute or two." };
+                ui.label(theme::muted(line));
+            }
             Update::Ready(r) => {
                 ui.horizontal(|ui| {
                     ui.label(format!("Artmancer {} is in place.", r.version));
@@ -314,8 +375,6 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Write;
-
     use super::*;
 
     #[test]
@@ -370,7 +429,9 @@ mod tests {
         let read = |f: &str| fs::read_to_string(home.join(f)).ok();
         let zip = dir.join("a.zip");
         zip_with(&zip, &[("A/Artmancer.exe", "new"), ("A/cublas.dll", "same"), ("A/licences/x.txt", "x"), ("A/models/mine.txt", "theirs"), ("A/User/settings/settings.json", "theirs")]);
-        install(&zip, &home, &dir).unwrap();
+        let progress = Progress::default();
+        install(&zip, &home, &dir, &progress).unwrap();
+        assert_eq!(progress.part(), 1.0);
         assert_eq!(read("Artmancer.exe").as_deref(), Some("new"));
         assert_eq!(read("licences/x.txt").as_deref(), Some("x"));
         assert_eq!((read("models/mine.txt").as_deref(), read("user/settings/settings.json").as_deref()), (Some("mine"), Some("mine")));
@@ -387,7 +448,7 @@ mod tests {
         let zip = dir.join("a.zip");
         for files in [&[("A/readme.txt", "no program")][..], &[("A/Artmancer.exe", "new"), ("../../out.txt", "out")][..]] {
             zip_with(&zip, files);
-            assert!(install(&zip, &home, &dir).is_err());
+            assert!(install(&zip, &home, &dir, &Progress::default()).is_err());
             assert_eq!(fs::read_to_string(home.join("Artmancer.exe")).unwrap(), "old");
         }
         fs::remove_dir_all(home).unwrap();
@@ -400,7 +461,7 @@ mod tests {
         // The second file belongs in a folder, but there is a file with the folder's name.
         fs::write(home.join("notes"), "mine").unwrap();
         zip_with(&zip, &[("A/Artmancer.exe", "new"), ("A/notes/x.txt", "x")]);
-        assert!(install(&zip, &home, &dir).is_err());
+        assert!(install(&zip, &home, &dir, &Progress::default()).is_err());
         assert_eq!(fs::read_to_string(home.join("Artmancer.exe")).unwrap(), "old");
         assert_eq!(fs::read_to_string(home.join("notes")).unwrap(), "mine");
         fs::remove_dir_all(home).unwrap();
