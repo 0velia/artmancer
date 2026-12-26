@@ -221,6 +221,7 @@ RefMods work with **Qwen Image 2.1**, **FLUX.2 Klein** and **Krea 2**. With anot
 3. Press Generate.
 
 - **Without the name, somebody else can appear.** The model then reads "a woman" and may draw any woman. The app reminds you below the RefMod, and **Put the name in** writes it for you. This counts for every model.
+- **Give a character a name that nobody else has,** such as `Br4m` in place of `Bram`. The models already know many names and words from their training. With a known one, they may draw what they know instead of your pictures. A digit in place of a letter is enough. To rename a RefMod, use the pencil on its card.
 - **In Gambit too.** Name the character in the prompt: `Old Knight on a rooftop at night`. The app writes the name by itself when the prompt is empty, when you described a character in the Character panel, and always with [Krea 2](#refmods-with-krea-2), where a card needs no prompt.
 - **The slider** sets how long the RefMod is looked at while the image is made. 1 is until the end, and right for most. At 0.8, the last part of the way follows only your prompt, which gives more freedom. Below 0.7, little of the RefMod is left.
 - **Good pictures matter most:** 5 good ones are better than 10 bad ones. Take sharp ones of about 1000 × 1000 pixels or more, where the face is easy to see. The app marks those that are small.
@@ -254,7 +255,7 @@ Then, for each character:
 
 1. Choose **Krea 2** in the Model line, and click the card of your RefMod.
 2. Below its name, click **Keep the same face, adds a LoRA**. The LoRA now stands in the LoRA line, at 1.00. If you don't see this button, look at the LoRA line: it may be there already.
-3. Write what the character does and where. **The name of the RefMod must be in the prompt**: `Bram cooks noodles at a night market, neon light`. Leave the face and hair out. The RefMod has them.
+3. Write what the character does and where. **The name of the RefMod must be in the prompt**: `Br4m cooks noodles at a night market, neon light`. Leave the face and hair out. The RefMod has them.
 4. Press Generate.
 
 **The short way, with Gambit:** switch to **Zen**, pick a card and press Generate. You don't need a prompt: the app uses only the name of the RefMod and the card, and whatever is in the box waits until no card is picked. The card brings the costume, the style and often the place, and the RefMod the face. Enhance prompt rests meanwhile, because more words about somebody only take the likeness away.
@@ -266,6 +267,7 @@ Then, for each character:
 | What you see | What helps |
 |---|---|
 | Somebody else | The name of the RefMod is missing in the prompt. Click **Put the name in** |
+| Somebody famous, or a mix of two people | The model knows the name. Give the RefMod one of its own, such as `Br4m` in place of `Bram` |
 | Someone similar, but not the same person | The LoRA isn't on. Click **Keep the same face, adds a LoRA**, and leave it at 1.00 |
 | The button isn't there, and no LoRA either | Artmancer hasn't found the file. It must have `edit` in its name, and lie in one of the folders in Settings, **Folders** |
 | Noise or a broken image | Two editing LoRAs are on at the same time. Take one off |

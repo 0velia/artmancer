@@ -263,7 +263,7 @@ impl RefModPanel {
                 form.kind = kind;
             }
             ui.label(theme::muted(match form.kind {
-                Kind::Character => "For someone or something that stays the same. Best from three angles: the front, the profile and a close-up of the face. Use the name in your prompt.",
+                Kind::Character => "For someone or something that stays the same. Best from three angles: the front, the profile and a close-up of the face. Give it a name nobody else has, such as Br4m in place of Bram, and use that name in your prompt.",
                 Kind::Hairstyle => "For hair that anyone can wear. Show it from the front, the side and the back. Your prompt says who has it.",
                 Kind::Clothing => "For a way of dressing. Take 4 or 5 different clothes in the same style, not the same ones 5 times. Your prompt says who wears them.",
                 Kind::Light => "For light alone. Take 4 or 5 different pictures with the same strong light, such as overexposed ones. The slider on the left is then your light slider.",
