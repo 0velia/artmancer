@@ -1293,7 +1293,7 @@ impl App {
     /// The user's words about the character, in the chosen style. A prompt that was written
     /// for them, or taken from an older picture, already has both.
     fn styled(&self) -> String {
-        if self.enhanced.as_ref() != Some(&self.prompt) {
+        if self.enhanced.as_ref() != Some(&self.prompt) || self.prompt_waits() {
             return self.dressed(self.own_words());
         }
         // Whoever wrote it may have watered the style down: its own words go around that.
@@ -1328,6 +1328,7 @@ impl App {
     fn recipe(&self) -> String {
         let written = self.enhanced.as_ref() == Some(&self.prompt);
         let words = match &self.idea {
+            _ if self.prompt_waits() => self.refmod_name().unwrap_or_default(),
             Some(idea) if written => idea,
             None if written => return String::new(),
             _ => self.own_words(),
@@ -1349,16 +1350,23 @@ impl App {
         (self.refmod_pictures() > 0).then(|| r.name.trim())
     }
 
+    /// With Krea 2, a card and the name are enough. Any more words take the likeness away, so
+    /// the prompt waits until no card is picked.
+    fn prompt_waits(&self) -> bool {
+        self.enhance_rests() && self.family() == Family::Krea2
+    }
+
     /// Whether the prompt has words, but not the name of the RefMod's character.
     fn misses_name(&self) -> bool {
         let words = self.own_words();
-        !words.trim().is_empty() && !self.has_person() && !self.names_pictures() && self.refmod_name().is_some_and(|n| !refmods::says(words, n))
+        !words.trim().is_empty() && !self.prompt_waits() && !self.has_person() && !self.names_pictures() && self.refmod_name().is_some_and(|n| !refmods::says(words, n))
     }
 
     fn dressed(&self, words: &str) -> String {
         let style = self.style();
         // With nothing else to go by, the picture is of whoever the RefMod shows.
         let name = self.refmod_name();
+        let words = if self.gambit.played().is_some() && self.prompt_waits() { "" } else { words };
         let words = if words.trim().is_empty() && !self.has_person() { name.unwrap_or(words) } else { words };
         let words = match self.gambit.played().and_then(|c| c.words()) {
             // An idea of the user's own, so it stands as it is.
@@ -1370,7 +1378,7 @@ impl App {
         let who = if name.is_some() { who.without_face() } else { who };
         let words = who.words(&words, style.is_some(), self.outfit(), self.references.is_empty() && self.refmod().is_none());
         // Nothing but the name was typed, so the place comes from the card too.
-        let only_name = name.is_some_and(|n| refmods::is_only(self.own_words(), n));
+        let only_name = name.is_some_and(|n| self.prompt_waits() || refmods::is_only(self.own_words(), n));
         let place = self.outfit().filter(|_| only_name && !self.has_person() && self.gambit.played().is_some()).map(|o| o.worn().scene);
         let words = match place.filter(|p| !p.is_empty()) {
             Some(place) => format!("{words}, {place}"),
@@ -3267,6 +3275,9 @@ impl App {
                         if action(ui, &icons::WRITE, "Put the name in", true).on_hover_text(hint).clicked() {
                             self.prompt = format!("{}, {}", r.name.trim(), self.prompt.trim_start());
                         }
+                    }
+                    if self.prompt_waits() && !self.prompt.trim().is_empty() && !refmods::is_only(&self.prompt, r.name.trim()) {
+                        ui.label(theme::muted("The card and the name are enough")).on_hover_text("Your prompt waits until no card is picked. With Krea 2, more words take the likeness away.");
                     }
                     let krea = self.family() == Family::Krea2;
                     if used > 0 && !krea {

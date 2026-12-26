@@ -221,7 +221,7 @@ RefMods work with **Qwen Image 2.1**, **FLUX.2 Klein** and **Krea 2**. With anot
 3. Press Generate.
 
 - **Without the name, somebody else can appear.** The model then reads "a woman" and may draw any woman. The app reminds you below the RefMod, and **Put the name in** writes it for you. This counts for every model.
-- **In Gambit too.** Name the character in the prompt: `Old Knight on a rooftop at night`. Only when the prompt is empty, or when you described a character in the Character panel, the app writes the name by itself.
+- **In Gambit too.** Name the character in the prompt: `Old Knight on a rooftop at night`. The app writes the name by itself when the prompt is empty, when you described a character in the Character panel, and always with [Krea 2](#refmods-with-krea-2), where a card needs no prompt.
 - **The slider** sets how long the RefMod is looked at while the image is made. 1 is until the end, and right for most. At 0.8, the last part of the way follows only your prompt, which gives more freedom. Below 0.7, little of the RefMod is left.
 - **Good pictures matter most:** 5 good ones are better than 10 bad ones. Take sharp ones of about 1000 × 1000 pixels or more, where the face is easy to see. The app marks those that are small.
 - **Three angles make a good character:** from the front, in profile, and a close-up of the face. The other pictures are up to you.
@@ -254,10 +254,10 @@ Then, for each character:
 
 1. Choose **Krea 2** in the Model line, and click the card of your RefMod.
 2. Below its name, click **Keep the same face, adds a LoRA**. The LoRA now stands in the LoRA line, at 1.00. If you don't see this button, look at the LoRA line: it may be there already.
-3. Write what the character does and where. **The name of the RefMod must be in the prompt**, also in Gambit: `Bram cooks noodles at a night market, neon light`. Leave the face and hair out. The RefMod has them.
+3. Write what the character does and where. **The name of the RefMod must be in the prompt**: `Bram cooks noodles at a night market, neon light`. Leave the face and hair out. The RefMod has them.
 4. Press Generate.
 
-**The short way, with Gambit:** switch to **Zen**, type nothing but the name, `Bram`, pick a card and press Generate. The card brings the costume, the style and often the place, and the RefMod the face. Enhance prompt rests meanwhile, because more words about somebody only take the likeness away.
+**The short way, with Gambit:** switch to **Zen**, pick a card and press Generate. You don't need a prompt: the app uses only the name of the RefMod and the card, and whatever is in the box waits until no card is picked. The card brings the costume, the style and often the place, and the RefMod the face. Enhance prompt rests meanwhile, because more words about somebody only take the likeness away.
 
 **Only the first picture counts.** Krea 2 looks at that one and leaves the others. Its hairstyle and jewellery come along too, so choose the one with the hair you want: open the RefMod with the pencil on its card, point at a picture and click **Put first**. For other hair in one image, describe it in the **Character** panel. It mostly wins over the picture. Age, origin and the shape of the face stay with the RefMod: the app leaves those lines out while one is on, because they would turn your character into somebody else. Make it a sharp one from the front, with the whole face, soft light and nobody else in it. With several good pictures from different sides, Qwen Image 2.1 or FLUX.2 Klein get more out of your RefMod.
 
