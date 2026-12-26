@@ -158,7 +158,8 @@ impl Worn {
         if self.wears.is_empty() {
             return format!("{words}, {}wearing the costume of {}", each(words), self.said);
         }
-        self.end(format!("{words}, {}wearing {}", each(words), clothes(&self.wears))).replacen("someone, ", "someone ", 1)
+        let ours = Worn { mask: if is_worn(&self.mask) { self.mask.clone() } else { String::new() }, ..self.clone() };
+        ours.end(format!("{words}, {}wearing {}", each(words), clothes(&self.wears))).replacen("someone, ", "someone ", 1)
     }
 
     /// The whole picture, for an empty prompt.
@@ -227,11 +228,26 @@ fn listed(words: &str) -> String {
     }
 }
 
+/// Whether it is on the head, such as `a tight red cowl`, and not a head of its own, such as
+/// `a grey rabbit head with goggles`, which would take the place of anybody's.
+fn is_worn(mask: &str) -> bool {
+    const WORN: [&str; 17] = [
+        "mask", "masked", "helmet", "helm", "cowl", "hood", "balaclava", "faceplate", "visor", "veil", "goggles", "headpiece", "hat", "cap", "respirator", "bandages",
+        "makeup",
+    ];
+    let first = mask.split(" with ").next().unwrap_or_default().split(',').next().unwrap_or_default();
+    first.split(|c: char| !c.is_alphabetic()).any(|w| WORN.contains(&w))
+}
+
 /// Without the parts of a description that are about the body below.
 fn clothes(wears: &str) -> String {
-    const BODY: [&str; 10] = ["hair", "skin", "beard", "mustache", "ears", "eyebrows", "waves", "curls", "frame", "figure"];
+    const BODY: [&str; 16] =
+        ["hair", "skin", "beard", "mustache", "ears", "eyebrows", "waves", "curls", "frame", "figure", "teeth", "fangs", "bald", "fingers", "nails", "complexion"];
     // These are worn there.
-    const WORN: [&str; 14] = ["ribbon", "ribbons", "band", "clip", "clips", "pin", "pins", "tied", "headphones", "earrings", "cat", "paint", "painted", "leaves"];
+    const WORN: [&str; 24] = [
+        "ribbon", "ribbons", "band", "clip", "clips", "pin", "pins", "tied", "headphones", "earrings", "cat", "paint", "painted", "leaves", "gloves", "gauntlets", "mask",
+        "muzzle", "hood", "cowl", "helmet", "necklace", "belt", "rings",
+    ];
     let is_body = |part: &str| {
         let has = |words: &[&str]| part.split(|c: char| !c.is_alphabetic()).any(|w| words.contains(&w));
         has(&BODY) && !has(&WORN)
@@ -340,6 +356,12 @@ mod tests {
         assert!(w.costume("2 robots, a duck, middle of a highway").starts_with("2 robots, a duck, middle of a highway, each of them wearing "));
         assert_eq!(listed("a cat on a roof at night, in the rain, with a hat"), "a cat on a roof at night, in the rain, with a hat");
         assert!(w.costume("").starts_with("someone wearing "));
+        assert!(w.costume("crash test dummy,  jumping in the middle of the highway").contains("highway, wearing "));
+        // A head of its own would take the dummy's place. A mask doesn't.
+        let mut worn = |name: &str| Worn::new(Kind::Cosplay, &Wish::This(name.into()), 1, &mut not).costume("a dummy");
+        let robes = worn("Bib Fortuna");
+        assert!(robes.contains("robes") && !["head", "skin", "teeth", "nails"].iter().any(|w| robes.contains(w)), "{robes}");
+        assert!(worn("Wolverine").contains("cowl"));
         assert_eq!(clothes("a crisp robe over smooth, flawless blue skin, a belt, with long dark hair, and a ribbon in the hair"), "a crisp robe, a belt, and a ribbon in the hair");
     }
 
