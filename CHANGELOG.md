@@ -2,7 +2,7 @@
 
 Every version that is sent out for testing gets its own number. It is in the window title, next to the app's name, in the log and in the zip's name.
 
-## 0.27.1
+## 0.27.1 (2026-12-26)
 
 - Runs on RTX 50 cards, which only gave black images before. Found, fixed and tested on an RTX 5070 Ti by faiezyacob
 - LoRAs made to be sliders work in both directions: click the number beside the slider and type anything from -15 to 15
