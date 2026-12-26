@@ -201,6 +201,9 @@ pub struct App {
     then_generate: bool,
     /// How many images one press of Generate makes, each with its own seed.
     images: u32,
+    /// Another style for every image, and the ones there were since all had their turn.
+    dice: bool,
+    rolled: Vec<String>,
     /// Which of how many the next one is.
     turn: (u32, u32),
     /// What is being made, for the ones after it.
@@ -273,6 +276,8 @@ impl App {
             pace: None,
             then_generate: false,
             images: if cfg!(debug_assertions) { std::env::var("APP_DEMO_IMAGES").ok().and_then(|n| n.parse().ok()).unwrap_or(1) } else { 1 },
+            dice: cfg!(debug_assertions) && std::env::var_os("APP_DEMO_DICE").is_some(),
+            rolled: Vec::new(),
             turn: (1, 1),
             order: None,
             worker: Worker::start(cc.egui_ctx.clone()),
@@ -614,7 +619,27 @@ impl App {
             self.forget_enhanced();
             self.save_settings();
         }
+        if self.dice {
+            self.roll_style();
+        }
         self.generate();
+    }
+
+    /// Another style by chance, from those that the Styles panel shows. None comes twice
+    /// before all had their turn.
+    fn roll_style(&mut self) {
+        let shown = self.styles.as_ref().map(|p| p.matching(&self.library, &self.settings.favourite_styles)).filter(|s| !s.is_empty());
+        let shown = shown.unwrap_or_else(|| self.library.styles.clone());
+        let mut left: Vec<_> = shown.iter().filter(|s| !self.rolled.contains(&s.id)).collect();
+        if left.is_empty() {
+            self.rolled.clear();
+            left = shown.iter().collect();
+        }
+        if let Some(style) = left.get(new_seed() as usize % left.len().max(1)) {
+            let id = style.id.clone();
+            self.rolled.push(id.clone());
+            self.set_style(Some(id));
+        }
     }
 
     fn generate(&mut self) {
@@ -728,8 +753,8 @@ impl App {
             return;
         };
         self.turn.0 += 1;
-        if self.settings.character.on && self.settings.character.every {
-            // Someone new needs new words.
+        if self.dice || self.settings.character.on && self.settings.character.every {
+            // Someone new needs new words, and so does another style.
             return self.go();
         }
         let seed = if self.keeps_seed() { (order.seed as u32).wrapping_add(1) } else { new_seed() };
@@ -2141,11 +2166,20 @@ impl App {
             }
             ui.horizontal(|ui| {
                 ui.add_sized([44.0, 28.0], egui::DragValue::new(&mut self.images).range(1..=MOST_IMAGES).speed(0.1)).on_hover_text("Click to type any number, up to 100");
-                ui.label(theme::muted(match (self.images, self.keeps_seed()) {
-                    (1, _) => "image for each press of Generate",
-                    (_, false) => "images, each with a new random seed",
-                    (_, true) => "images, counting up from your seed",
-                }));
+                let hint = "A random style for every image, from those the Styles panel shows: all of them, your favourites, or what you searched for. With a fixed seed you can compare styles.";
+                if toggle(ui, hint, &icons::DICE, self.dice).clicked() {
+                    self.dice = !self.dice;
+                    self.rolled.clear();
+                }
+                let words = match (self.images, self.dice, self.keeps_seed()) {
+                    (1, false, _) => "image for each press of Generate",
+                    (1, true, _) => "image, in a random style",
+                    (_, false, false) => "images, each with a new random seed",
+                    (_, false, true) => "images, counting up from your seed",
+                    (_, true, false) => "images, each in a random style",
+                    (_, true, true) => "images with your seed, each in a random style",
+                };
+                ui.add(egui::Label::new(theme::muted(words)).truncate());
             });
             if self.turn.1 > 1 && !matches!(self.stage, Stage::Idle) {
                 ui.label(theme::muted(format!("Making {} of {}. Stop ends them all", self.turn.0, self.turn.1)));
@@ -3651,6 +3685,18 @@ pub fn icon_button(ui: &mut egui::Ui, hint: &str, icon: &Icon) -> egui::Response
     let (rect, button) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
     button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), hint));
     theme::icon(ui.painter(), icon, rect.center(), theme::ICON, if pointed(&button) { theme::TEXT } else { theme::YELLOW });
+    button.on_hover_text(hint)
+}
+
+/// Like `icon_button`, yellow all over while it is on.
+fn toggle(ui: &mut egui::Ui, hint: &str, icon: &Icon, on: bool) -> egui::Response {
+    let (rect, button) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
+    button.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), on, "Random style"));
+    if on {
+        ui.painter().rect_filled(rect.shrink(1.0), 0.0, theme::YELLOW);
+    }
+    let ink = if on { theme::INK } else if pointed(&button) { theme::TEXT } else { theme::YELLOW };
+    theme::icon(ui.painter(), icon, rect.center(), theme::ICON, ink);
     button.on_hover_text(hint)
 }
 

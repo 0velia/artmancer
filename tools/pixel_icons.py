@@ -61,12 +61,20 @@ def rows(svg):
     return [sum(1 << x for x in range(24) if inside(x + 0.5, y + 0.5)) for y in range(24)]
 
 
+def dice():
+    """A square with five spots."""
+    edge, spots = (2, 3, 20, 21), [(7, 7), (7, 15), (11, 11), (15, 7), (15, 15)]
+    on = lambda x, y: (x in edge or y in edge) and 2 <= min(x, y) and max(x, y) <= 21 or any(x - a in (0, 1) and y - b in (0, 1) for a, b in spots)
+    return [sum(1 << x for x in range(24) if on(x, y)) for y in range(24)]
+
+
 def main(folder):
     text = ["//! Icons from Pixelarticons by Gerrit Halfmann (MIT, see assets), a bit for each spot of", "//! their 24 x 24 grid. Written by `tools/pixel_icons.py`.", "", "pub type Icon = [u32; 24];", ""]
     for name, file in ICONS.items():
         bits = rows((Path(folder) / f"{file}.svg").read_text())
         assert any(bits), file
         text.append(f"pub const {name}: Icon = [{', '.join(f'{b:#x}' for b in bits)}];")
+    text += ["// Ours, on the same grid: the set has none.", f"pub const DICE: Icon = [{', '.join(f'{b:#x}' for b in dice())}];"]
     (Path(__file__).parent.parent / "crates/app/src/icons.rs").write_text("\n".join(text) + "\n")
 
 
