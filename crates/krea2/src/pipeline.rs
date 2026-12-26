@@ -97,7 +97,8 @@ pub struct Beside {
     pub pixels: ToEdit,
     /// What the text encoder sees of it. Both sides are a multiple of 32.
     pub view: ToEdit,
-    /// How many times the new picture looks at it, as the LoRA needs it.
+    /// How many times the new picture looks at it, as the LoRA needs it. At 0 only the text
+    /// encoder does, which needs no LoRA and keeps less of it.
     pub pull: usize,
 }
 
@@ -310,9 +311,10 @@ impl Krea2 {
         }
         let seen: Vec<usize> = edit.iter().map(|e| e.view.width * e.view.height / (EDIT_STEP * EDIT_STEP)).collect();
         let (ids, prompt_was_cut) = self.prompts.encode(prompt, &seen)?;
-        let keys: Vec<u64> = edit.iter().map(|e| &e.pixels).chain(redo.over.map(|o| o.0)).map(ToEdit::key).collect();
+        let beside = || edit.iter().filter(|e| e.pull > 0);
+        let keys: Vec<u64> = beside().map(|e| &e.pixels).chain(redo.over.map(|o| o.0)).map(ToEdit::key).collect();
         self.edited.retain(|(key, _)| keys.contains(key));
-        let edited = edit.iter().map(|e| Ok((self.encode(&e.pixels)?, e.pull))).collect::<Result<Vec<_>>>()?;
+        let edited = beside().map(|e| Ok((self.encode(&e.pixels)?, e.pull))).collect::<Result<Vec<_>>>()?;
         let over = redo.over.map(|(p, _)| self.encode(p)).transpose()?;
         // Four latent pixels for each square.
         let kept = redo.kept(over.as_ref().or(edited.first().map(|e| &e.0)), 2)?;
@@ -338,7 +340,7 @@ impl Krea2 {
             self.dit.set_against(Some((words, &places)))?;
         }
         // Pictures to edit come along in every block.
-        let known: usize = edit.iter().map(|e| e.pixels.width * e.pixels.height).sum();
+        let known: usize = beside().map(|e| e.pixels.width * e.pixels.height).sum();
         let size = self.dit.blocks().block_size();
         self.dit.blocks().set_resident(self.resident.unwrap_or_else(|| fitting(&self.device, size, width * height + known)));
         let shaken = if self.variety > 0.0 { Some(variety::shaken(&context, self.variety, seed)?) } else { None };
