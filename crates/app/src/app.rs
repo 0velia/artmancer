@@ -2663,7 +2663,7 @@ impl App {
                     if used == 0 && !self.takes_refmods() {
                         ui.label(theme::muted("This model can't use it").color(theme::WARN));
                         match self.better_family().filter(|_| self.has_own_engine()) {
-                            None if !self.has_own_engine() => drop(ui.label(theme::muted("RefMods don't work on AMD cards yet"))),
+                            None if !self.has_own_engine() => drop(ui.label(theme::muted("RefMods need an NVIDIA card for now"))),
                             Some((family, name)) => {
                                 let hint = "This model can't take pictures along. You can go back in the Model line.";
                                 if action(ui, &icons::WRITE, &format!("Use it with {name}"), true).on_hover_text(hint).clicked() {
