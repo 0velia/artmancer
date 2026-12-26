@@ -2809,9 +2809,11 @@ impl App {
         ui.add_space(14.0);
         let shown = self.styles.as_ref().map(|p| p.matching(&self.library, &self.settings.favourite_styles)).filter(|s| !s.is_empty());
         let styles = shown.unwrap_or_else(|| self.library.styles.clone());
-        let (whom, mixed) = (self.refmod_whom(), self.settings.character.mixed);
+        let whom = self.refmod_whom();
+        let switches = |who: &Character| (who.mixed, who.free_face);
+        let before = switches(&self.settings.character);
         self.gambit.show(ui, &styles, &self.lists, &mut self.settings.character, self.idea.as_ref().unwrap_or(&self.prompt), whom);
-        if self.settings.character.mixed != mixed {
+        if switches(&self.settings.character) != before {
             self.save_settings();
         }
     }

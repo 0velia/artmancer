@@ -180,6 +180,8 @@ pub struct Worn {
     hair: String,
     holds: String,
     pub scene: String,
+    /// Nothing may hide the face.
+    free: bool,
 }
 
 impl Costume {
@@ -210,7 +212,7 @@ impl Costume {
             ("", _) => self.name.clone(),
             (said, _) => said.into(),
         };
-        Worn { name: self.name.clone(), said, who: self.whose.get(which).unwrap_or(&self.who).clone(), wears, mask: self.mask.clone(), hair: self.hair.clone(), holds: self.holds.clone(), scene }
+        Worn { name: self.name.clone(), said, who: self.whose.get(which).unwrap_or(&self.who).clone(), wears, mask: self.mask.clone(), hair: self.hair.clone(), holds: self.holds.clone(), scene, free: false }
     }
 }
 
@@ -240,6 +242,29 @@ impl Worn {
         }
     }
 
+    /// Without anything that hides the face, such as a mask, a helmet or the head of an animal.
+    /// Where there was one, the name goes too, because it would bring it back.
+    pub fn with_free_face(mut self) -> Self {
+        // What comes after one that is gone can still be about it: `mouth and jaw`.
+        const ITS: [&str; 11] = ["head", "face", "mouth", "jaw", "nose", "chin", "eyes", "brow", "mandibles", "vents", "helmet"];
+        let mut gone = false;
+        let of_it = |part: &str| !["a ", "an ", "and "].iter().any(|a| part.starts_with(a)) && part.split(|c: char| !c.is_alphabetic()).any(|w| ITS.contains(&w));
+        let kept = self.wears.split(", ").filter_map(|p| {
+            let left = uncovered(p);
+            gone = left.is_empty() || gone && of_it(p);
+            (!gone).then_some(left)
+        });
+        let wears = kept.collect::<Vec<_>>().join(", ");
+        // Of some, nothing would be left.
+        if !wears.is_empty() && (wears != self.wears || !self.mask.is_empty()) {
+            self.wears = wears;
+            self.said.clear();
+        }
+        self.mask.clear();
+        self.free = true;
+        self
+    }
+
     /// Whether it shows a lot of skin. `tools/costumes.py` has the same words.
     pub fn shows_skin(&self) -> bool {
         const SKIN: [&str; 44] = [
@@ -255,6 +280,9 @@ impl Worn {
     /// `dressed as …` for whoever is in the prompt, be it a person, two robots or a duck:
     /// their faces and hair stay their own.
     pub fn on(&self, words: &str) -> String {
+        if self.said.is_empty() {
+            return self.costume(words);
+        }
         let words = words.trim().trim_end_matches(['.', ',']);
         let mut text = if words.is_empty() { String::new() } else { format!("{words}, ") };
         text += &format!("dressed as {}", self.said);
@@ -284,7 +312,7 @@ impl Worn {
             "m" => "a man",
             _ => "an adult",
         };
-        let mut text = format!("{who} dressed as {}", self.said);
+        let mut text = if self.said.is_empty() { who.to_string() } else { format!("{who} dressed as {}", self.said) };
         if !self.hair.is_empty() {
             text += &format!(", with {}", self.hair);
         }
@@ -304,6 +332,9 @@ impl Worn {
         }
         if !self.holds.is_empty() {
             text += &format!(", holding {}", self.holds);
+        }
+        if self.free {
+            text += ", the whole face in plain view";
         }
         text
     }
@@ -352,6 +383,44 @@ fn is_worn(mask: &str) -> bool {
     ];
     let first = mask.split(" with ").next().unwrap_or_default().split(',').next().unwrap_or_default();
     first.split(|c: char| !c.is_alphabetic()).any(|w| WORN.contains(&w))
+}
+
+/// A part of a description without a mask or a helmet: `a red suit with a black mask` leaves the
+/// suit. One that hangs at the neck or is carried stays.
+fn uncovered(part: &str) -> String {
+    const COVERS: [&str; 13] =
+        ["mask", "masks", "masked", "helmet", "helmets", "helmeted", "helm", "visor", "visored", "cowl", "balaclava", "faceplate", "respirator"];
+    const AWAY: [&str; 14] = ["held", "pushed", "hung", "hanging", "slung", "tucked", "flipped", "lifted", "thrown", "neck", "throat", "hip", "arm", "chest"];
+    const NEXT: [&str; 10] = ["and", "with", "under", "beneath", "over", "topped", "worn", "flowing", "falling", "spilling"];
+    let hides = |clause: &[&str]| {
+        let text = clause.join(" ").to_lowercase();
+        let words: Vec<&str> = text.split(|c: char| !c.is_alphabetic()).filter(|w| !w.is_empty()).collect();
+        let has = |of: &[&str]| words.iter().any(|w| of.contains(w));
+        let covers = has(&COVERS) && !text.contains("helm armor") && !text.contains("cowl-like");
+        let veil = has(&["veil", "veils", "bandage", "bandages"]) && has(&["face", "mouth", "nose", "eyes"]) && !has(&["framing"]);
+        (covers || veil || has(&["hood"]) && has(&["shadowing"])) && !has(&AWAY)
+    };
+    let mut clauses: Vec<Vec<&str>> = vec![Vec::new()];
+    for word in part.split(' ') {
+        let last = clauses.last_mut().expect("there is one");
+        if !last.is_empty() && (NEXT.contains(&word) || last.last().is_some_and(|w| w.ends_with(':'))) {
+            clauses.push(vec![word]);
+        } else {
+            last.push(word);
+        }
+    }
+    if !clauses.iter().any(|c| hides(c)) {
+        return part.into();
+    }
+    let (mut kept, mut gone): (Vec<&str>, bool) = (Vec::new(), false);
+    for c in &clauses {
+        // What follows it, such as `over the eyes`, is about it.
+        gone = hides(c) || gone && !(matches!(c[..], ["and", "a" | "an", ..]) || c.contains(&"hair"));
+        if !gone {
+            kept.extend(c);
+        }
+    }
+    kept.join(" ").trim_end_matches(" from").trim_end_matches(" flowing").trim_end_matches(':').into()
 }
 
 /// Without the parts of a description that are about the body below.
@@ -533,6 +602,36 @@ mod tests {
         assert!(robes.contains("robes") && !["head", "skin", "teeth", "nails"].iter().any(|w| robes.contains(w)), "{robes}");
         assert!(worn("Wolverine").contains("cowl"));
         assert_eq!(clothes("a crisp robe over smooth, flawless blue skin, a belt, with long dark hair, and a ribbon in the hair"), "a crisp robe, a belt, and a ribbon in the hair");
+    }
+
+    #[test]
+    fn masks_and_helmets_stay_off() {
+        for (part, left) in [
+            ("a red suit with a black mask over the eyes and a long cape", "a red suit and a long cape"),
+            ("a black cloth mask across the nose and mouth leaving the eyes bare", ""),
+            ("and very long blonde hair flowing from beneath the helmet in one thick ponytail", "and very long blonde hair"),
+            ("gleaming white and silver-blue Pegasus armor: a winged helmet with a horse-head crest", "gleaming white and silver-blue Pegasus armor"),
+            ("a dive mask hanging at the neck", "a dive mask hanging at the neck"),
+            ("{metal} winged-helm armor over a {color} tunic", "{metal} winged-helm armor over a {color} tunic"),
+            ("a white wimple and veil framing the face", "a white wimple and veil framing the face"),
+        ] {
+            assert_eq!(uncovered(part), left, "{part}");
+        }
+        for kind in [Kind::Archetype, Kind::Cosplay] {
+            for c in kind.all() {
+                let w = Worn::new(kind, &Wish::This(c.name.clone()), 1, &mut Vec::new()).with_free_face();
+                assert!(!w.wears.is_empty() && w.mask.is_empty());
+                if std::env::var("SHOW").is_ok() && w.said.is_empty() {
+                    println!("{} | {}", c.name, w.on("Br4m"));
+                }
+            }
+        }
+        let spider = Worn::new(Kind::Cosplay, &Wish::This("Spider-Man".into()), 1, &mut Vec::new());
+        assert!(spider.costume("a man").contains("mask"));
+        let free = spider.with_free_face();
+        for text in [free.on("a man"), free.costume("a man"), free.alone()] {
+            assert!(!text.contains("mask") && !text.contains("Spider") && text.ends_with("the whole face in plain view"), "{text}");
+        }
     }
 
     #[test]

@@ -8,7 +8,7 @@ use eframe::egui::{self, Align, Color32, FontId, Layout, Pos2, Rect, Sense, Text
 use crate::app::{choice_row, dropdown, new_seed, switch};
 use crate::costume::{Kind, Outfit, Recipe, Whom};
 use crate::lists::Lists;
-use crate::person::Character;
+use crate::person::{no_masks, Character};
 use crate::styles::Style;
 use crate::{icons, theme};
 
@@ -271,7 +271,7 @@ impl Gambit {
                 title_place.on_hover_text("Just for giggles and awe. Type only what you want to see, such as \"2 robots, a duck\", or nothing at all, and pick cards. Each makes one image: its character's clothes on whoever is in your prompt, in its style.");
                 ui.add_space(6.0);
                 ui.label(theme::muted("Pick one or more from"));
-                self.decks(ui, idle, styles, lists, &mut who.mixed);
+                self.decks(ui, idle, styles, lists, who);
             });
         });
         if who.for_cards() {
@@ -317,18 +317,19 @@ impl Gambit {
         }
     }
 
-    fn decks(&mut self, ui: &mut egui::Ui, idle: bool, styles: &[&'static Style], lists: &Lists, mixed: &mut bool) {
+    fn decks(&mut self, ui: &mut egui::Ui, idle: bool, styles: &[&'static Style], lists: &Lists, who: &mut Character) {
         let mut new = None;
         ui.add_enabled_ui(idle, |ui| {
             let button = dropdown(ui, self.deck.name(), theme::TEXT);
             egui::Popup::menu(&button).align(egui::RectAlign::BOTTOM_START).gap(6.0).show(|ui| {
                 ui.set_width(300.0);
                 ui.spacing_mut().item_spacing.y = 2.0;
-                let mut fitting = !*mixed;
+                let mut fitting = !who.mixed;
                 let hint = "With a woman in your prompt, or as your character, the cards only bring costumes for women and for everyone. The same goes for men. Off, anybody wears anything.";
                 if switch(ui, &mut fitting, true, "Match outfits to gender", "Match outfits to gender").on_hover_text(hint).changed() {
-                    *mixed = !fitting;
+                    who.mixed = !fitting;
                 }
+                no_masks(ui, &mut who.free_face);
                 egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                     let decks = [Deck::All, Deck::Only(Kind::Archetype), Deck::Only(Kind::Cosplay)];
                     let own = lists.own.iter().map(|o| Deck::Own(o.name.clone()));

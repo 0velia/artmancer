@@ -162,6 +162,8 @@ They dress whoever is in your prompt. "Two robots and a duck" with the pirate gi
 
 **Only the costume** is on from the start. It takes the clothes and props without naming who they belong to, so your own character, a RefMod or a loaded image keeps its look. Switch it off, and they turn into that character. It works for Gambit's cards, too.
 
+**No masks or helmets** keeps the face in sight, which is what you want with a RefMod. Costumes then leave out masks, helmets and the heads of animals, and keep the rest: Spider-Man's suit without his mask. A mask that hangs at the neck stays. Where one is left out, the character's name goes too, or the model would bring the mask back. The same switch is in the deck's menu of Gambit.
+
 The dice picks another one for every image, and the lock keeps the one you have.
 
 ## Gambit

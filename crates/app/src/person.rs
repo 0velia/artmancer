@@ -151,6 +151,8 @@ pub struct Character {
     pub only_costume: bool,
     /// Whether chance may bring outfits for the other gender, here and on Gambit's cards.
     pub mixed: bool,
+    /// No masks and helmets, so that the face can be seen. Here and on Gambit's cards.
+    pub free_face: bool,
     /// Names that the user typed, because they are in no list.
     pub own: Vec<(Kind, String)>,
 }
@@ -158,8 +160,14 @@ pub struct Character {
 impl Default for Character {
     fn default() -> Self {
         let picks = FIRST.map(|k| (k.to_string(), Pick::Random)).into();
-        Character { on: false, every: false, order: Order { picks, seed: new_seed().into(), ..Order::default() }, outfit: None, only_costume: true, mixed: false, own: Vec::new() }
+        Character { on: false, every: false, order: Order { picks, seed: new_seed().into(), ..Order::default() }, outfit: None, only_costume: true, mixed: false, free_face: false, own: Vec::new() }
     }
+}
+
+/// The switch for it, here and in the menu of Gambit's decks.
+pub fn no_masks(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
+    let hint = "Costumes leave out masks, helmets and heads of animals, so that the face can be seen. For your RefMod, for example. Where one is left out, the character's name goes too, because it would bring the mask back.";
+    switch(ui, on, true, "No masks or helmets", "No masks or helmets").on_hover_text(hint)
 }
 
 /// The sections that an outfit takes the place of.
@@ -206,7 +214,8 @@ impl Character {
     /// own words for the medium, `nobody` when no picture shows who it is.
     pub fn words(&self, words: &str, styled: bool, outfit: Option<&Outfit>, nobody: bool) -> String {
         let words = words.trim();
-        let Some(worn) = outfit.map(Outfit::worn).filter(|w| !(w.shows_skin() && names_a_child(words))) else {
+        let worn = outfit.map(Outfit::worn).map(|w| if self.free_face { w.with_free_face() } else { w });
+        let Some(worn) = worn.filter(|w| !(w.shows_skin() && names_a_child(words))) else {
             return match (self.on, styled) {
                 (false, _) => words.to_string(),
                 (true, false) => self.order.prompt(words),
@@ -391,6 +400,7 @@ impl Panel {
                 who.mixed = !fitting;
             });
         }
+        ui.horizontal(|ui| drop(no_masks(ui, &mut who.free_face)));
         ui.horizontal(|ui| {
             let hint = "Takes the clothes and leaves out who they belong to, so that whoever is in your prompt, your RefMod or your loaded image keeps their own look. Off: they turn into that character. Also for the cards of Gambit. With nobody to dress, you always get the whole character.";
             switch(ui, &mut who.only_costume, true, "Only the costume", "Only the costume").on_hover_text(hint);
