@@ -1781,7 +1781,8 @@ impl App {
         let place = Rect::from_center_size(area.center() - Vec2::new(0.0, up), Vec2::new(text.size().y, text.size().x));
         if ready {
             // Behind Stop they show how far the work is; Generate has them at its foot.
-            let full = if working { self.done() } else { 0.375 };
+            // There are always a few, or the app looks stuck while a large file is read.
+            let full = if working { self.done().max(0.12) } else { 0.375 };
             theme::stripes(p, area.with_min_y(area.bottom() - area.height() * full), theme::INK, working);
             p.rect_filled(place.expand2(Vec2::new(4.0, 12.0)).intersect(area), 0.0, fill);
         }
