@@ -1434,10 +1434,6 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
         time(&format!("model loaded{}", backend.memory_note()));
     }
     let active_model = model.as_mut().expect("just loaded");
-    if let (Some(how), Some(device)) = (&upscale, backend.try_as_cuda()) {
-        // Meanwhile, so that nobody waits for it later.
-        upscaler.prepare(how, device);
-    }
     for (path, strength) in &loras {
         log(&format!("LoRA {} at {strength}", path.display()));
     }
@@ -1516,7 +1512,13 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
     for (i, e) in edited.iter().enumerate() {
         log(&format!("editing, image {} seen at {} x {}", i + 1, e.width, e.height));
     }
+    let next = std::cell::RefCell::new(&mut *upscaler);
     let report = |p| {
+        if let (Progress::Step(_), Some(how), Some(device)) = (&p, &upscale, backend.try_as_cuda()) {
+            // Meanwhile, so that nobody waits for it later. Not before the first step: two large
+            // files at once take a hard disk several times as long.
+            next.borrow_mut().prepare(how, device);
+        }
         time(&format!("{p:?}{}", backend.memory_note()));
         krea2::laps::take_notes().iter().for_each(|n| log(&format!("         {n}")));
         tell(News::Progress(p));

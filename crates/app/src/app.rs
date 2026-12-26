@@ -554,7 +554,26 @@ impl App {
     /// Whether a negative prompt does anything. It is what guidance steers away from, so models
     /// made to be quick, which go without guidance, have none.
     fn avoids(&self) -> bool {
-        if self.can_flip() { self.settings.vsf } else { self.family() != Family::Krea2 && self.guidance > 1.0 }
+        !self.zen() && if self.can_flip() { self.settings.vsf } else { self.family() != Family::Krea2 && self.guidance > 1.0 }
+    }
+
+    /// Zen mode shows only what an image needs. What it hides counts as if nobody had touched
+    /// it, so nothing unseen changes an image, and is back in Advanced mode.
+    fn zen(&self) -> bool {
+        self.settings.zen
+    }
+
+    /// Steps and guidance.
+    fn pace(&self) -> (usize, f64) {
+        if self.zen() { self.usual } else { (self.steps, self.guidance) }
+    }
+
+    fn keeps_seed(&self) -> bool {
+        self.keep_seed && !self.zen()
+    }
+
+    fn boost(&self) -> f64 {
+        self.settings.boost_strength.filter(|_| !self.zen()).unwrap_or(USUAL_BOOST)
     }
 
     /// Whether this model can stay away from words without guidance, which takes no more time.
@@ -577,7 +596,7 @@ impl App {
     /// Only Krea 2 on CUDA has prompt boost, for new pictures.
     fn boosts(&self) -> bool {
         let caps = self.capabilities();
-        caps.kind == BackendKind::Cuda && caps.families.contains(&Family::Krea2) && self.settings.boosts() && self.family() == Family::Krea2 && !self.edits()
+        caps.kind == BackendKind::Cuda && caps.families.contains(&Family::Krea2) && (self.zen() || self.settings.boosts()) && self.family() == Family::Krea2 && !self.edits()
     }
 
     pub fn save_settings(&mut self) {
@@ -654,7 +673,7 @@ impl App {
             }
             self.notice = Some("Your prompt was used as it is. Enhance prompt needs a model that writes, such as Qwen3.5 9B from the Downloads page.".into());
         }
-        if !self.keep_seed {
+        if !self.keeps_seed() {
             self.seed = new_seed();
         }
         self.last_seed = Some(self.seed);
@@ -666,7 +685,7 @@ impl App {
             self.save_settings();
         }
         self.stage = Stage::Loading("the model", 0.0);
-        self.making = Some((self.size, self.steps));
+        self.making = Some((self.size, self.pace().0));
         self.gallery.open = false;
         // The new image gets the room.
         self.drawer = None;
@@ -683,11 +702,11 @@ impl App {
             look: self.style().map(|s| (s.look().to_string(), self.style_strength())),
             character: self.settings.character.on.then_some(self.settings.character.order.seed),
             size: self.size,
-            steps: self.steps,
-            guidance: self.guidance,
+            steps: self.pace().0,
+            guidance: self.pace().1,
             negative: if self.avoids() { self.settings.negative.split_whitespace().collect::<Vec<_>>().join(" ") } else { String::new() },
             vsf: if self.can_flip() && self.avoids() && !self.settings.negative.trim().is_empty() { self.settings.vsf_strength.unwrap_or(USUAL_VSF) } else { 0.0 },
-            boost: if self.boosts() { self.settings.boost_strength.unwrap_or(USUAL_BOOST) } else { 0.0 },
+            boost: if self.boosts() { self.boost() } else { 0.0 },
             variety: self.variety(),
             seed: self.seed.into(),
             edit: if self.edits() { self.references.iter().map(|r| r.file.clone()).collect() } else { Vec::new() },
@@ -711,7 +730,7 @@ impl App {
             // Someone new needs new words.
             return self.go();
         }
-        let seed = if self.keep_seed { (order.seed as u32).wrapping_add(1) } else { new_seed() };
+        let seed = if self.keeps_seed() { (order.seed as u32).wrapping_add(1) } else { new_seed() };
         order.seed = seed.into();
         self.last_seed = Some(seed);
         self.stage = Stage::Loading("the model", 0.0);
@@ -727,7 +746,7 @@ impl App {
 
     fn variety(&self) -> f64 {
         let own = if self.family() == Family::ZImage { self.settings.zimage_variety } else { self.settings.variety };
-        if self.varies() { own.unwrap_or(USUAL_VARIETY) } else { 0.0 }
+        if self.varies() { own.filter(|_| !self.zen()).unwrap_or(USUAL_VARIETY) } else { 0.0 }
     }
 
     /// Each kind of model remembers its own.
@@ -791,13 +810,13 @@ impl App {
     }
 
     fn creativity(&self) -> usize {
-        self.settings.creativity.unwrap_or(USUAL_CREATIVITY)
+        self.settings.creativity.filter(|_| !self.zen()).unwrap_or(USUAL_CREATIVITY)
     }
 
     /// Each upscaler has its own, because they are not equally strong.
     fn upscale_strength(&self) -> f32 {
-        let s = &self.settings;
-        if self.with_kandinsky() { s.kandinsky_strength.unwrap_or(USUAL_KANDINSKY) } else { s.seedvr2_strength.unwrap_or(USUAL_SEEDVR2) }
+        let (own, usual) = if self.with_kandinsky() { (self.settings.kandinsky_strength, USUAL_KANDINSKY) } else { (self.settings.seedvr2_strength, USUAL_SEEDVR2) };
+        own.filter(|_| !self.zen()).unwrap_or(usual)
     }
 
     fn upscale_by(&self, times: u32) -> Option<Upscale> {
@@ -1138,7 +1157,7 @@ impl App {
     }
 
     fn making(&self) -> (Size, usize) {
-        self.making.unwrap_or((self.size, self.steps))
+        self.making.unwrap_or((self.size, self.pace().0))
     }
 
     /// What the worker has to say since the last frame.
@@ -1232,16 +1251,22 @@ impl App {
         }
     }
 
-    /// The kind of image model. The LoRAs and the files under Advanced are those made for it.
+    /// The kind of image model. The LoRAs and the files are those made for it. Beside it is how much
+    /// of the rest is shown.
     fn family_line(&mut self, ui: &mut egui::Ui) {
         let now = self.family();
         line(ui, "Model", |ui| {
-            let button = dropdown(ui, now.name(), theme::TEXT);
+            let button = ui.horizontal(|ui| {
+                let button = dropdown(ui, now.name(), theme::TEXT);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.zen_switch(ui));
+                button
+            });
+            let button = button.inner;
             if cfg!(debug_assertions) && std::env::var("APP_DEMO").is_ok_and(|m| m == "family") {
                 egui::Popup::open_id(&button.ctx, egui::Popup::default_response_id(&button));
             }
             if let Some(file) = self.chosen(now.parts()[0]).map(|f| models::name(f)) {
-                ui.add(egui::Label::new(theme::muted(file.as_str())).truncate()).on_hover_text(format!("{file}\nOther files of this model are under Advanced"));
+                button.clone().on_hover_text(file);
             }
             let mut wanted = None;
             egui::Popup::menu(&button).align(egui::RectAlign::BOTTOM_START).gap(6.0).show(|ui| {
@@ -1278,6 +1303,18 @@ impl App {
                 self.save_settings();
             }
         });
+    }
+
+    fn zen_switch(&mut self, ui: &mut egui::Ui) {
+        // From right to left, as the line is.
+        let ways = [
+            (false, "Advanced", "Everything: model files, LoRAs, steps, guidance, seed, and how strong the upscaler is. Your own values are kept while you are in Zen mode."),
+            (true, "Zen", "Only what an image needs. The app chooses the rest, whatever is set in Advanced mode."),
+        ];
+        if let Some(zen) = ui.allocate_ui(Vec2::new(152.0, 28.0), |ui| choices(ui, self.zen(), &ways)).inner {
+            self.settings.zen = zen;
+            self.save_settings();
+        }
     }
 
     /// The files of one kind, from the folders in the settings.
@@ -1892,7 +1929,7 @@ impl App {
             ui.add_enabled_ui(!self.writing(), |ui| {
                 let parts = self.family().parts();
                 let files = [(parts[0], "Model file"), (parts[1], "Text encoder"), (parts[2], "VAE")];
-                // What is missing must not hide under Advanced.
+                // What is missing must not hide in Zen mode.
                 let missing = |app: &Self, part| app.looking.is_none() && app.chosen(part).is_none();
                 for (part, title) in files {
                     if missing(self, part) {
@@ -1905,11 +1942,14 @@ impl App {
                 self.style_line(ui);
                 self.character_line(ui);
                 self.refmod_line(ui);
-                self.lora_line(ui);
+                // Those in use always count, so they are always seen.
+                if !self.zen() || !self.loras().is_empty() {
+                    self.lora_line(ui);
+                }
                 self.upscale_menu(ui);
                 self.images_line(ui);
                 self.reference_line(ui);
-                if self.advanced(ui) {
+                if !self.zen() {
                     for (part, title) in files {
                         if !missing(self, part) {
                             self.file_menu(ui, part, title);
@@ -2150,7 +2190,11 @@ impl App {
         // Asked again, because the choice above may just have changed it.
         let kandinsky = self.with_kandinsky();
         let mut strength = self.upscale_strength();
+        let sliders = !self.zen();
         ui.horizontal(|ui| {
+            if !sliders {
+                return;
+            }
             let name = ui.label("Strength").rect.width();
             if kandinsky {
                 ui.add_space(62.0 - name); // as wide as the name below
@@ -2165,7 +2209,7 @@ impl App {
                 self.save_settings();
             }
         });
-        if kandinsky {
+        if kandinsky && sliders {
             let mut creativity = self.creativity();
             ui.horizontal(|ui| {
                 ui.label("Creativity");
@@ -2187,20 +2231,6 @@ impl App {
             let warning = "This is very large. It takes long, and may be too much for your graphics card. If it fails, you keep the normal image.";
             ui.label(RichText::new(warning).size(13.5).color(theme::WARN));
         }
-    }
-
-    /// Closed until opened: nobody needs these to make a picture.
-    fn advanced(&mut self, ui: &mut egui::Ui) -> bool {
-        let id = egui::Id::unique("advanced");
-        let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(cfg!(debug_assertions) && std::env::var("APP_DEMO").is_ok_and(|m| m == "done"));
-        line(ui, "Advanced", |ui| {
-            let steps = format!("{} steps, {} seed", self.steps, if self.keep_seed { "fixed" } else { "random" });
-            if dropdown_with(ui, &steps, theme::TEXT, if open { &icons::MENU_OPEN } else { &icons::MENU }).clicked() {
-                open = !open;
-            }
-        });
-        ui.data_mut(|d| d.insert_temp(id, open));
-        open
     }
 
     /// Beside the switch for enhancing.
@@ -2228,18 +2258,18 @@ impl App {
 
     /// Value Sign Flip, for the models that can do it.
     fn vsf_switch(&mut self, ui: &mut egui::Ui, writing: bool) {
-        if !self.can_flip() {
+        if !self.can_flip() || self.zen() {
             return;
         }
         let mut on = self.settings.vsf;
-                if switch(ui, &mut on, !writing, "VSF, keeps things out of the image", "VSF").on_hover_text(format!("{VSF} Opens a line for them.")).changed() {
+        if switch(ui, &mut on, !writing, "VSF, keeps things out of the image", "VSF").on_hover_text(format!("{VSF} Opens a line for them.")).changed() {
             self.settings.vsf = on;
             self.save_settings();
         }
     }
 
     fn boost_strength(&mut self, ui: &mut egui::Ui) {
-        let mut strength = self.settings.boost_strength.unwrap_or(USUAL_BOOST);
+        let mut strength = self.boost();
         ui.spacing_mut().slider_width = 80.0;
         let slider = rail(ui, egui::Slider::new(&mut strength, 0.05..=2.0).step_by(0.05).fixed_decimals(2));
         let slider = slider.on_hover_text("Strength of the boost. 1 is usual. Higher values can look overdone, and change text and logos.");
@@ -2328,7 +2358,8 @@ impl App {
 
     fn prompt_bar(&mut self, ui: &mut egui::Ui) {
         // Whether there is a second row of buttons.
-        let second = self.settings.enhance || self.boosts();
+        let (writer, boost) = self.second_row();
+        let second = writer || boost;
         let detailed = self.is_detailed();
         let avoids = self.avoids();
         let buttons = if second { 60.0 } else { 30.0 } + if detailed { 20.0 } else { 0.0 } + if avoids { 30.0 } else { 0.0 };
@@ -3019,6 +3050,13 @@ impl App {
         self.add_references(ctx, files.unwrap_or_default());
     }
 
+    /// Whether there is a line below the switches for who writes the prompt, and for the boost.
+    /// In Zen mode only when the writer is missing or has special instructions.
+    fn second_row(&self) -> (bool, bool) {
+        let zen = self.zen();
+        (self.settings.enhance && (!zen || self.writer().is_none() || self.task().is_some()), self.boosts() && !zen)
+    }
+
     fn enhance_row(&mut self, ui: &mut egui::Ui) {
         let writing = self.writing();
         let idle = matches!(self.stage, Stage::Idle);
@@ -3058,7 +3096,7 @@ impl App {
                 self.save_settings();
             }
             ui.add_space(8.0);
-            if self.family() == Family::Krea2 {
+            if self.family() == Family::Krea2 && !self.zen() {
                 ui.add_enabled_ui(!writing, |ui| self.boost_switch(ui, names.1));
             }
             self.vsf_switch(ui, writing);
@@ -3084,21 +3122,22 @@ impl App {
                 }
             });
         });
-        if !on && !self.boosts() {
+        let (writer, boost) = self.second_row();
+        if !writer && !boost {
             return;
         }
         ui.horizontal(|ui| {
             // The names of the instructions are longer than those of the lengths.
-            let named = ui.available_width() > if on && self.task().is_some() { 520.0 } else { 400.0 };
-            let strength = if !self.boosts() { 0.0 } else if named { 192.0 } else { 146.0 };
+            let named = ui.available_width() > if writer && self.task().is_some() { 520.0 } else { 400.0 };
+            let strength = if !boost { 0.0 } else if named { 192.0 } else { 146.0 };
             let rest = Vec2::new(ui.available_width() - strength, 30.0);
             ui.allocate_ui_with_layout(rest, Layout::left_to_right(Align::Center), |ui| {
                 ui.set_min_size(rest);
-                if on {
+                if writer {
                     self.writer_menu(ui, writing);
                 }
             });
-            if self.boosts() {
+            if boost {
                 if named {
                     ui.label(theme::muted("Boost"));
                 }

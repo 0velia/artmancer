@@ -18,7 +18,7 @@ Everything the app can do, from the first start to fixing problems. You need onl
 - [Upscaling](#upscaling)
 - [Several images at once](#several-images-at-once)
 - [Gallery and saved images](#gallery-and-saved-images)
-- [Advanced: steps, guidance, seed, variety](#advanced)
+- [Advanced mode: steps, guidance, seed, variety](#advanced)
 - [Keyboard](#keyboard)
 - [Where everything is, and updating](#where-everything-is-and-updating)
 - [If something goes wrong](#if-something-goes-wrong)
@@ -58,7 +58,7 @@ Not happy with it? Press Generate again. You get another image from the same wor
 2. **Generate**, and Stop while an image is being made.
 3. **Shape and size.** Click it to choose others.
 4. **Choices.** The model, LoRAs, Upscale, how many images, and a reference image. A style, a character or a RefMod shows up here too, once you pick one. You can leave all of them alone.
-5. **Advanced.** Model files, steps and seed. It's closed at first, and open in this picture.
+5. **Zen or Advanced.** Zen shows only what an image needs. Advanced adds model files, LoRAs, steps, seed and more, as in this picture.
 6. **Enhance prompt.** Turns a few words into a full description.
 7. **Below the image:** its seed, then info, copy the prompt, delete, preview and save. A right-click on the image shows more.
 8. **Styles, Character and RefMods.** Each tab pulls out a panel.
@@ -67,7 +67,7 @@ Not happy with it? Press Generate again. You get another image from the same wor
 
 ## Which model for what
 
-Choose it in the **Model** line at the top. It offers the ones you have files for, and says for each whether it can edit, take RefMods, remix, or use a negative prompt. LoRAs, text encoders and VAEs follow by themselves, so you only see what fits. If you have several files of the same model, choose one under **Advanced, Model file**. That list has a search box, and a star keeps your favourites on top.
+Choose it in the **Model** line at the top. It offers the ones you have files for, and says for each whether it can edit, take RefMods, remix, or use a negative prompt. LoRAs, text encoders and VAEs follow by themselves, so you only see what fits. If you have several files of the same model, choose one in **Advanced** mode under **Model file**. That list has a search box, and a star keeps your favourites on top.
 
 | Model | Good for | Edits images |
 |---|---|---|
@@ -189,7 +189,7 @@ RefMods work with **Qwen Image 2.1** and **FLUX.2 Klein**. With another model, t
 
 ## LoRAs
 
-A LoRA is a small file that teaches a model a style, a person or a trick. Put them in one of your model folders, and you can choose them in the **LoRA** line. It only offers the ones made for the model you have chosen.
+A LoRA is a small file that teaches a model a style, a person or a trick. Put them in one of your model folders, and you can choose them in the **LoRA** line in Advanced mode. It only offers the ones made for the model you have chosen.
 
 Click **Add** and pick one, or several. The slider sets how strongly it changes the image. 1 is usual. Go lower if it takes over. Some LoRAs are made to be sliders themselves, such as young to old, and take much more, or less than 0 for the other direction. Click the number beside the slider and type anything from -15 to 15.
 
@@ -323,7 +323,12 @@ Every image is saved by itself in the `output` folder, so you can't forget to sa
 
 ## Advanced
 
-Nobody needs these to make an image. The app sets steps and guidance to what suits your model.
+The switch beside the model has two sides:
+
+- **Zen** shows only what an image needs. The app sets steps, guidance and the rest to what suits your model, and gives every image a new seed.
+- **Advanced** shows everything: model files, LoRAs, steps, guidance, seed, variety, VSF, prompt boost, and how strong the upscaler is.
+
+What you set in Advanced mode is kept while you are in Zen mode, but doesn't count there. LoRAs you have added are the exception: they stay visible and in use until you remove them.
 
 **Steps.** More steps take longer and aren't always better.
 
@@ -387,7 +392,7 @@ By hand works too: close Artmancer, unzip the new version, and copy its files ov
 
 **"Your graphics card ran out of memory."** Close other programs that use the graphics card, such as games, ComfyUI or a browser with videos. Then try a smaller size, or fewer times under Upscale.
 
-**It's very slow.** The first image after changing the model always is. After that, look at the steps under Advanced. MOSS-Image without a turbo LoRA takes 50, for example. Models on a hard disk also take much longer to load than on an SSD.
+**It's very slow.** The first image after changing the model always is. After that, look at the steps in Advanced mode. MOSS-Image without a turbo LoRA takes 50, for example. Models on a hard disk also take much longer to load than on an SSD.
 
 **A model doesn't show up.** Settings, Folders says what was found and what is missing. It has to be a `.safetensors` file of one of the models above. Other models, such as SDXL or FLUX.1, don't work in Artmancer.
 

@@ -4,11 +4,12 @@ Every version that is sent out for testing gets its own number. It is in the win
 
 ## 0.30.0
 
+- Zen and Advanced mode, a switch beside the model. Zen shows only what an image needs and lets the app choose the rest. Advanced shows everything, in place of the line that had to be opened, and keeps your values while you are in Zen mode. New users start in Zen; for everyone else nothing changes until they switch
 - VSF, below the prompt, keeps things out of the image with Qwen Image 2.1, also with turbo models and without extra time. Write what you don't want, such as apple, or apple:1.4 to avoid it more, and set how hard with the slider. After the paper on Value Sign Flip, arXiv 2508.10931
 - A second upscaler, Kandinsky ImageSR 2.0, for 2 or 4 times the size. Its slider Creativity sets how much detail it may invent. Choose it below Upscale, next to SeedVR2. For NVIDIA cards
 - A Strength slider for every upscaler: less of it keeps more of your own image, when the result looks too sharp or shows things that were not there. SeedVR2 starts at 0.70 now; 1.00 is how it was before
 - The stripes on Stop keep moving while an image is made, also when you look at another window or a large file is read
-- Models with large uncompressed parts are read faster from a hard disk, and the log counts all of the reading
+- Models with large uncompressed parts are read faster from a hard disk, and the log counts all of the reading. The upscaler is read while the image is made, no longer at the same time as the model
 
 ## 0.29.0
 

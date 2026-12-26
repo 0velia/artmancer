@@ -196,6 +196,8 @@ pub struct Settings {
     /// Whether Qwen Image 2.1 stays away from those words, and how hard. See `words::against`.
     pub vsf: bool,
     pub vsf_strength: Option<f64>,
+    /// Shows only what an image needs. On for new users, see `load`.
+    pub zen: bool,
     /// The only one, in the first test version.
     #[serde(skip_serializing)]
     other_models: Option<PathBuf>,
@@ -292,7 +294,8 @@ pub struct Settings {
 impl Settings {
     pub fn load() -> Self {
         let text = std::fs::read_to_string(settings("settings.json")).unwrap_or_default();
-        let mut s: Self = serde_json::from_str(&text).unwrap_or_default();
+        // Whoever has used the app before finds everything where it was.
+        let mut s: Self = serde_json::from_str(&text).unwrap_or(Self { zen: true, ..Self::default() });
         if let Some(f) = s.other_models.take() {
             s.folders.entry(Part::ImageModel).or_insert(f);
         }
