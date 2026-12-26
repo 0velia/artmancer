@@ -871,7 +871,7 @@ fn beside(img: &RgbaImage, new: Size, pull: usize) -> Beside {
     let scale = (VIEW / w.max(h)).min(1.0);
     let step = EDIT_STEP as f64;
     let side = |v: f64| ((v * scale / step).round().max(1.0) * step) as u32;
-    Beside { pixels: as_it_is(pixels), view: as_it_is(resize(img, side(w), side(h), CatmullRom)), pull }
+    Beside { pixels: as_it_is(pixels), view: as_it_is(resize(img, side(w), side(h), CatmullRom)), pull, mask: None }
 }
 
 /// How many pixels of a RefMod's picture Krea 2 sees at most. As large as the new picture, it

@@ -87,27 +87,54 @@ impl Module for RmsNorm {
 
 /// A picture to edit, or to take things from, as the image model sees it.
 pub struct Seen {
-    /// (1, tokens, 64), without noise.
+    /// (1, tokens, 64), without noise. Only those that are shown.
     pub tokens: Tensor,
-    /// Rows and columns of tokens.
+    /// Rows and columns of tokens in the whole picture.
     pub grid: (usize, usize),
+    /// Which of them are shown, row by row. All without it.
+    pub mask: Option<Vec<bool>>,
     /// How many times the new picture looks at it, at least once.
     pub pull: usize,
+}
+
+impl Seen {
+    /// Takes the tokens of the whole picture. Those that the mask leaves out are not there at
+    /// all, so they can't be copied, and the others keep their size and their place.
+    pub fn new(tokens: Tensor, grid: (usize, usize), mask: Option<Vec<bool>>, pull: usize) -> Result<Self> {
+        let tokens = match &mask {
+            None => tokens,
+            Some(m) => {
+                let shown: Vec<u32> = (0u32..).zip(m).filter(|(_, on)| **on).map(|(i, _)| i).collect();
+                if m.len() != grid.0 * grid.1 || shown.is_empty() {
+                    candle_core::bail!("a mask with {} of {} places doesn't fit a picture of {grid:?}", shown.len(), m.len())
+                }
+                let shown = Tensor::new(shown, tokens.device())?;
+                tokens.index_select(&shown, 1)?
+            }
+        };
+        Ok(Self { tokens, grid, mask, pull })
+    }
 }
 
 /// The place of each token: the text at 0, then the rows and columns of the pictures to
 /// edit, and those of the new one. Pictures of another size lie in its middle, each in a
 /// layer of its own.
+fn positions(text: usize, seen: &[Seen], grid: (usize, usize)) -> Vec<[f64; 3]> {
+    let middle = |new: usize, old: usize| new.saturating_sub(old) as f64 / 2.0;
+    let old = seen.iter().enumerate().map(|(i, s)| ((i + 1) as f64, s.grid, (middle(grid.0, s.grid.0), middle(grid.1, s.grid.1)), s.mask.as_ref()));
+    let mut all = vec![[0.0; 3]; text];
+    for (layer, (rows, cols), (top, left), mask) in old.chain([(0.0, grid, (0.0, 0.0), None)]) {
+        let shown = (0..rows * cols).filter(|i| mask.is_none_or(|m| m[*i]));
+        all.extend(shown.map(|i| [layer, top + (i / cols) as f64, left + (i % cols) as f64]));
+    }
+    all
+}
+
 fn places(cfg: &Config, text: usize, seen: &[Seen], grid: (usize, usize), device: &Device) -> Result<Rope> {
+    let all = positions(text, seen, grid);
     let dim = cfg.features / cfg.heads;
     let side = 6 * (dim / 16);
     let axes = [dim - 2 * side, side, side];
-    let middle = |new: usize, old: usize| new.saturating_sub(old) as f64 / 2.0;
-    let old = seen.iter().enumerate().map(|(i, s)| ((i + 1) as f64, s.grid, (middle(grid.0, s.grid.0), middle(grid.1, s.grid.1))));
-    let mut all = vec![[0.0; 3]; text];
-    for (layer, (rows, cols), (top, left)) in old.chain([(0.0, grid, (0.0, 0.0))]) {
-        all.extend((0..rows * cols).map(|i| [layer, top + (i / cols) as f64, left + (i % cols) as f64]));
-    }
     let (mut cos, mut sin) = (Vec::with_capacity(all.len() * dim / 2), Vec::with_capacity(all.len() * dim / 2));
     for pos in &all {
         for (p, d) in pos.iter().zip(axes) {
@@ -667,7 +694,23 @@ impl Dit {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use candle_core::Device;
+    use candle_core::{Device, IndexOp};
+
+    /// What a mask shows stays where it was, and the rest is gone.
+    #[test]
+    fn masks_a_part() -> Result<()> {
+        let tokens = Tensor::arange(0f32, 24., &Device::Cpu)?.reshape((1, 12, 2))?;
+        let whole = Seen::new(tokens.clone(), (4, 3), None, 1)?;
+        let inside = [1usize, 5, 7, 8];
+        let mask = (0..12).map(|i| inside.contains(&i)).collect();
+        let part = Seen::new(tokens.clone(), (4, 3), Some(mask), 1)?;
+        assert_eq!(part.tokens.i(0)?.to_vec2::<f32>()?, inside.map(|i| vec![2.0 * i as f32, 2.0 * i as f32 + 1.0]));
+        let (all, some) = (positions(2, &[whole], (6, 6)), positions(2, &[part], (6, 6)));
+        assert_eq!(some[2..6], inside.map(|i| all[2 + i]));
+        assert_eq!(some[6..], all[14..]);
+        assert!(Seen::new(tokens, (4, 3), Some(vec![true; 11]), 1).is_err());
+        Ok(())
+    }
 
     /// The same as one attention with a mask, and with the opposite values for the picture.
     #[test]

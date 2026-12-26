@@ -100,6 +100,8 @@ pub struct Beside {
     /// How many times the new picture looks at it, as the LoRA needs it. At 0 only the text
     /// encoder does, which needs no LoRA and keeps less of it.
     pub pull: usize,
+    /// Which squares of 16 of `pixels` the image model sees, row by row. All without it.
+    pub mask: Option<Vec<bool>>,
 }
 
 pub struct Krea2 {
@@ -314,7 +316,7 @@ impl Krea2 {
         let beside = || edit.iter().filter(|e| e.pull > 0);
         let keys: Vec<u64> = beside().map(|e| &e.pixels).chain(redo.over.map(|o| o.0)).map(ToEdit::key).collect();
         self.edited.retain(|(key, _)| keys.contains(key));
-        let edited = beside().map(|e| Ok((self.encode(&e.pixels)?, e.pull))).collect::<Result<Vec<_>>>()?;
+        let edited = beside().map(|e| Ok((self.encode(&e.pixels)?, e.pull, e.mask.clone()))).collect::<Result<Vec<_>>>()?;
         let over = redo.over.map(|(p, _)| self.encode(p)).transpose()?;
         // Four latent pixels for each square.
         let kept = redo.kept(over.as_ref().or(edited.first().map(|e| &e.0)), 2)?;
@@ -340,7 +342,7 @@ impl Krea2 {
             self.dit.set_against(Some((words, &places)))?;
         }
         // Pictures to edit come along in every block.
-        let known: usize = beside().map(|e| e.pixels.width * e.pixels.height).sum();
+        let known: usize = beside().map(|e| e.mask.as_ref().map_or(e.pixels.width * e.pixels.height, |m| 256 * m.iter().filter(|on| **on).count())).sum();
         let size = self.dit.blocks().block_size();
         self.dit.blocks().set_resident(self.resident.unwrap_or_else(|| fitting(&self.device, size, width * height + known)));
         let shaken = if self.variety > 0.0 { Some(variety::shaken(&context, self.variety, seed)?) } else { None };

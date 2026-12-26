@@ -77,7 +77,7 @@ fn main() -> Result<()> {
                 let less = small.filter(|_| way != "full").map_or(1.0, |s| (s as f64 / (full.width * full.height) as f64).sqrt().min(1.0));
                 let side = |n: usize| ((n as f64 * less / 16.0).round() as usize * 16).max(16);
                 let pixels = if less < 1.0 { fitting(p, side(full.width), side(full.height), 16) } else { full };
-                Beside { pixels, view: fitting(p, 768, 768, 32), pull }
+                Beside { pixels, view: fitting(p, 768, 768, 32), pull, mask: None }
             })
             .collect();
         m.set_loras(if taught { &lora } else { &[] })?;
