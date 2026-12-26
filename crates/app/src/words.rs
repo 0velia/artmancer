@@ -38,6 +38,38 @@ pub fn plain(prompt: &str) -> String {
     new
 }
 
+/// Words to stay away from, separated by commas, each with its weight: `(apple:1.4)` and
+/// `apple:1.4` count 1.4 times the usual strength.
+pub fn against(typed: &str, strength: f64) -> Vec<(String, f64)> {
+    let mut found: Vec<(String, f64)> = Vec::new();
+    let mut add = |words: &str, weight: f64| {
+        for word in words.split(',').map(str::trim).filter(|w| !w.is_empty()) {
+            if !found.iter().any(|(old, _)| old == word) {
+                found.push((word.into(), strength * weight));
+            }
+        }
+    };
+    // Commas in brackets don't end an item.
+    let mut depth = 0;
+    let items = typed.split(|c| {
+        depth = match c {
+            '(' => depth + 1,
+            ')' => (depth - 1).max(0),
+            _ => depth,
+        };
+        c == ',' && depth == 0
+    });
+    for item in items.map(str::trim) {
+        let inside = item.strip_prefix('(').and_then(|i| i.strip_suffix(')')).unwrap_or(item);
+        match inside.rsplit_once(':').filter(|(words, number)| is_weight(words, number)) {
+            Some((words, number)) => add(words, number.trim().parse().unwrap_or(1.0)),
+            None => add(&plain(item), 1.0),
+        }
+    }
+    found.retain(|(_, weight)| *weight > 0.0);
+    found
+}
+
 /// Not the end of a time or of a shape, as in `(at 12:30)` and `(wide, 16:9)`.
 fn is_weight(words: &str, number: &str) -> bool {
     let digits = number.trim();
@@ -69,6 +101,16 @@ mod tests {
         ] {
             assert_eq!(plain(typed), meant);
         }
+    }
+
+    #[test]
+    fn reads_what_to_stay_away_from() {
+        let read = |typed| against(typed, 10.0).into_iter().map(|(w, n)| format!("{w} {n:.0}")).collect::<Vec<_>>().join("; ");
+        assert_eq!(read("apple"), "apple 10");
+        assert_eq!(read("(red apple:1.4), pear:0.5, , text"), "red apple 14; pear 5; text 10");
+        assert_eq!(read("(apple, pear:1.2), apple"), "apple 12; pear 12");
+        assert_eq!(read("a clock (at 12:30), apple:0"), "a clock (at 12:30) 10");
+        assert_eq!(read(" , "), "");
     }
 
     #[test]

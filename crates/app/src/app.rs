@@ -37,6 +37,9 @@ use crate::worker::{
 /// What Krea 2 Turbo was made for.
 /// The strength that Pixaroma's node starts with.
 const USUAL_BOOST: f64 = 1.0;
+/// Of VSF. Tried with Qwen Image 2.1: 1 does little, 12 keeps nearly everything out, 3 is enough for most things and leaves the rest alone.
+const USUAL_VSF: f64 = 3.0;
+const VSF: &str = "VSF (Value Sign Flip) keeps the things you name out of the image, like a negative prompt. It turns their meaning around inside the model, so it works with turbo models and takes no extra time.";
 const USUAL_CREATIVITY: usize = kandinsky::upscale::USUAL;
 /// How much of its work is kept. All of it is often too sharp.
 const USUAL_KANDINSKY: f32 = 0.8;
@@ -551,7 +554,12 @@ impl App {
     /// Whether a negative prompt does anything. It is what guidance steers away from, so models
     /// made to be quick, which go without guidance, have none.
     fn avoids(&self) -> bool {
-        self.family() != Family::Krea2 && self.guidance > 1.0
+        if self.can_flip() { self.settings.vsf } else { self.family() != Family::Krea2 && self.guidance > 1.0 }
+    }
+
+    /// Whether this model can stay away from words without guidance, which takes no more time.
+    fn can_flip(&self) -> bool {
+        self.family() == Family::Qwen21 && self.has_own_engine()
     }
 
     /// Another model or LoRA may need other steps.
@@ -678,6 +686,7 @@ impl App {
             steps: self.steps,
             guidance: self.guidance,
             negative: if self.avoids() { self.settings.negative.split_whitespace().collect::<Vec<_>>().join(" ") } else { String::new() },
+            vsf: if self.can_flip() && self.avoids() && !self.settings.negative.trim().is_empty() { self.settings.vsf_strength.unwrap_or(USUAL_VSF) } else { 0.0 },
             boost: if self.boosts() { self.settings.boost_strength.unwrap_or(USUAL_BOOST) } else { 0.0 },
             variety: self.variety(),
             seed: self.seed.into(),
@@ -1244,7 +1253,8 @@ impl App {
                     let row = ui.selectable_label(*f == now, f.name());
                     // Only what is not made to be quick steers away from something.
                     let steers = f.usual(self.chosen(f.parts()[0]).iter().map(|p| p.as_path())).1 > 1.0;
-                    let takes = format!("{}{}", f.takes(), if steers { ", Negative prompt" } else { "" });
+                    let flips = *f == Family::Qwen21 && self.has_own_engine();
+                    let takes = format!("{}{}", f.takes(), if flips { ", VSF" } else if steers { ", Negative prompt" } else { "" });
                     let ink = if *f == now { theme::INK } else { theme::YELLOW };
                     ui.painter().text(row.rect.right_center() - Vec2::new(10.0, 0.0), Align2::RIGHT_CENTER, takes, FontId::proportional(13.0), ink);
                     if row.clicked() {
@@ -2203,6 +2213,31 @@ impl App {
         }
     }
 
+    fn vsf_strength(&mut self, ui: &mut egui::Ui) {
+        let mut strength = self.settings.vsf_strength.unwrap_or(USUAL_VSF);
+        ui.spacing_mut().slider_width = 80.0;
+        let slider = rail(ui, egui::Slider::new(&mut strength, 0.5..=15.0).step_by(0.5).fixed_decimals(1));
+        let slider = slider.on_hover_text(format!("{VSF} 3 is usual. Raise it if they still show up, up to about 12. More also changes more of the rest."));
+        if slider.changed() {
+            self.settings.vsf_strength = Some(strength);
+        }
+        if settled(&slider) {
+            self.save_settings();
+        }
+    }
+
+    /// Value Sign Flip, for the models that can do it.
+    fn vsf_switch(&mut self, ui: &mut egui::Ui, writing: bool) {
+        if !self.can_flip() {
+            return;
+        }
+        let mut on = self.settings.vsf;
+                if switch(ui, &mut on, !writing, "VSF, keeps things out of the image", "VSF").on_hover_text(format!("{VSF} Opens a line for them.")).changed() {
+            self.settings.vsf = on;
+            self.save_settings();
+        }
+    }
+
     fn boost_strength(&mut self, ui: &mut egui::Ui) {
         let mut strength = self.settings.boost_strength.unwrap_or(USUAL_BOOST);
         ui.spacing_mut().slider_width = 80.0;
@@ -2234,7 +2269,7 @@ impl App {
             line(ui, "Guidance", |ui| {
                 let guidance = egui::DragValue::new(&mut self.guidance).range(1.0..=10.0).speed(0.02).fixed_decimals(1);
                 let hint = match family {
-                    Family::Qwen21 => "Qwen Image 2.1 is made for 1, which is off. Higher values steer harder towards your prompt, take twice the time, and give you a line for a negative prompt.",
+                    Family::Qwen21 => "Qwen Image 2.1 is made for 1, which is off. Higher values steer harder towards your prompt, and take twice the time. To leave something out, use VSF below the prompt.",
                     Family::ZImage => "Z-Image Turbo is made for 1, which is off. For the normal one 4 is usual, which takes twice the time and gives you a line for a negative prompt.",
                     Family::Klein4 | Family::Klein9 => "FLUX.2 Klein is made for 1, which is off. For its base model 4 is usual, which takes twice the time and gives you a line for a negative prompt.",
                     _ => "How hard it steers towards your prompt. 3 is usual. 1 turns it off, and the negative prompt with it. That takes half the time and is right for turbo LoRAs.",
@@ -2338,11 +2373,21 @@ impl App {
         if avoids {
             ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 30.0), Layout::left_to_right(Align::Center), |ui| {
                 ui.set_min_height(30.0);
-                ui.label(theme::muted("Negative prompt")).on_hover_text("What the image should not have. This model steers away from it.");
-                let hint = RichText::new("blurry, text, extra fingers").color(theme::RAIL);
-                let edit = egui::TextEdit::singleline(&mut self.settings.negative).hint_text(hint).desired_width(f32::INFINITY).margin(Margin::ZERO).align(Align2::LEFT_CENTER).frame(egui::Frame::NONE);
+                let flips = self.can_flip();
+                let mut room = f32::INFINITY;
+                if flips {
+                    ui.label(theme::muted("Without")).on_hover_text("What the image should not have. To avoid one thing more than the others, give it a weight: apple:1.4, text");
+                    room = ui.available_width() - 142.0;
+                } else {
+                    ui.label(theme::muted("Negative prompt")).on_hover_text("What the image should not have. This model steers away from it.");
+                }
+                let hint = RichText::new(if flips { "what to leave out" } else { "blurry, text, extra fingers" }).color(theme::RAIL);
+                let edit = egui::TextEdit::singleline(&mut self.settings.negative).hint_text(hint).desired_width(room).margin(Margin::ZERO).align(Align2::LEFT_CENTER).frame(egui::Frame::NONE);
                 if ui.add_enabled(!writing, edit).lost_focus() {
                     self.save_settings();
+                }
+                if flips {
+                    ui.add_enabled_ui(!writing, |ui| self.vsf_strength(ui));
                 }
             });
         }
@@ -2981,6 +3026,7 @@ impl App {
         if self.edits() || self.refmod_pictures() > 0 {
             ui.horizontal(|ui| {
                 ui.set_min_height(30.0);
+                self.vsf_switch(ui, writing);
                 let mut named = false;
                 rename(&self.prompt, |_| {
                     named = true;
@@ -3015,6 +3061,7 @@ impl App {
             if self.family() == Family::Krea2 {
                 ui.add_enabled_ui(!writing, |ui| self.boost_switch(ui, names.1));
             }
+            self.vsf_switch(ui, writing);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if writing {
                     ui.label(theme::muted("Writing…"));

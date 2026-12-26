@@ -84,8 +84,11 @@ pub struct Order {
     pub steps: usize,
     /// How hard MOSS-Image steers away from a picture of nothing.
     pub guidance: f64,
-    /// What the picture should not have. Empty without guidance, which it needs.
+    /// What the picture should not have. Empty when nothing steers away from it.
     pub negative: String,
+    /// How hard Qwen Image 2.1 stays away from it without guidance, by turning the sign of what
+    /// those words say (Value Sign Flip). 0 leaves it to guidance.
+    pub vsf: f64,
     pub seed: u64,
     /// How much harder than usual the model leans on the prompt, from 0 to 2.
     pub boost: f64,
@@ -1175,6 +1178,7 @@ struct PictureRequest<'a> {
     prompt: &'a str,
     /// Empty without guidance.
     negative: &'a str,
+    vsf: f64,
     edited: &'a [ToEdit],
     besides: &'a [Beside],
     redo: Redo<'a>,
@@ -1319,7 +1323,9 @@ impl Model {
             }
             Model::Qwen21(q) => {
                 q.set_loras(req.loras)?;
-                q.set_unwanted(req.negative.into());
+                let flips = req.vsf > 0.0;
+                q.set_unwanted(if flips { String::new() } else { req.negative.into() });
+                q.set_against(if flips { words::against(req.negative, req.vsf) } else { Vec::new() });
                 q.set_stress(req.look);
                 let pace = models::pace([req.files.image_model.as_path()].into_iter().chain(req.loras.iter().map(|l| l.0.as_path())));
                 let named = |prompt: &str| if req.edited.is_empty() { prompt.to_string() } else { rename(prompt, |n| format!("<image{n}>")) };
@@ -1393,7 +1399,7 @@ fn keep_reading(q: &QwenImage21, mut album: Album, pictures: &[ToEdit], file: &P
 }
 
 fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPrompt>, order: Order, stop: &AtomicBool, tell: &dyn Fn(News)) -> Result<News, BackendError> {
-    let Order { backend: backend_choice, attention_mode, family, files, loras, prompt, style, look, character, size, steps, guidance, negative, seed, boost, variety, edit, over, painted, refmod, upscale } = order;
+    let Order { backend: backend_choice, attention_mode, family, files, loras, prompt, style, look, character, size, steps, guidance, negative, vsf, seed, boost, variety, edit, over, painted, refmod, upscale } = order;
     let start = Instant::now();
     let time = |what: &str| log(&format!("{:7.1}s {what}", start.elapsed().as_secs_f32()));
     log(&format!("\n{} x {}, {steps} steps, seed {seed}", size.w, size.h));
@@ -1450,6 +1456,9 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
     }
     if family != Family::Krea2 {
         log(&format!("guidance {guidance:.1}{}", if negative.is_empty() { "" } else { ", with a negative prompt" }));
+        if vsf > 0.0 {
+            log(&format!("VSF {vsf:.1}"));
+        }
     }
     let partly = match (&painted, over.as_ref().map(|o| &o.0).or(edit.first())) {
         (Some(painted), Some(file)) => Partly::new(file, painted, size).map_err(BackendError::msg)?,
@@ -1535,6 +1544,7 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
             loras: &loras,
             prompt: &prompt,
             negative: &negative,
+            vsf,
             edited: &edited,
             besides: &besides,
             redo,
@@ -1608,6 +1618,9 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
     }
     // Last, because it may hold commas.
     if !negative.is_empty() {
+        if vsf > 0.0 {
+            settings += &format!(", VSF {vsf:.1}");
+        }
         settings += &format!(", negative prompt {negative}");
     }
     let prompt = typed;
@@ -1892,6 +1905,7 @@ mod tests {
                     loras: &[],
                     prompt,
                     negative: "",
+                    vsf: 0.0,
                     edited: &[],
                     besides: &[],
                     redo: Redo::default(),
@@ -1937,6 +1951,7 @@ mod tests {
                     loras: &[],
                     prompt: "A blue glass vase on a stone windowsill in morning light",
                     negative: "",
+                    vsf: 0.0,
                     edited: &[],
                     besides: &[],
                     redo: Redo::default(),
@@ -2000,6 +2015,7 @@ mod tests {
                         loras: &[],
                         prompt,
                         negative: "",
+                        vsf: 0.0,
                         edited: &[],
                         besides: &[],
                         redo: Redo::default(),
@@ -2083,6 +2099,7 @@ mod tests {
                         loras: &[],
                         prompt,
                         negative: "",
+                        vsf: 0.0,
                         edited: &[],
                         besides: &[],
                         redo: Redo::default(),

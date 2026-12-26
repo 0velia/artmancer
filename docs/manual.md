@@ -338,7 +338,9 @@ Nobody needs these to make an image. The app sets steps and guidance to what sui
 
 **Guidance.** How hard the model is steered towards your prompt. Turbo models and FLUX.2 Klein want 1, which means off. Anything higher takes twice as long. Krea 2 doesn't have it.
 
-**Negative prompt.** What the image should not have, such as `text, watermark`. The line appears below your prompt when Guidance is above 1, because guidance is what steers away from it. So it's there from the start for MOSS-Image, the normal Z-Image and the base models of FLUX.2 Klein. For the normal Qwen Image 2.1, set Guidance to about 4 first. Turbo models, turbo LoRAs and Krea 2 Turbo work without guidance, so they can't use one: write what you do want instead.
+**Negative prompt.** What the image should not have, such as `text, watermark`. The line appears below your prompt when Guidance is above 1, because guidance is what steers away from it. So it's there from the start for MOSS-Image, the normal Z-Image and the base models of FLUX.2 Klein. Qwen Image 2.1 has VSF instead, see below. Turbo models, turbo LoRAs and Krea 2 Turbo work without guidance, so they can't use one: write what you do want instead.
+
+**VSF.** For Qwen Image 2.1, also the turbo ones. Switch it on below your prompt and write what the image should not have, with commas between: `apple, text`. It takes no extra time. The slider sets how hard the model stays away from it: more of it also changes more of the rest, so start at 3 and raise it only until the thing is gone. Some things need about 12. To avoid one thing more than the others, give it a weight: `apple:1.4, text`. The name is short for Value Sign Flip.
 
 **Seed.** The number an image grows from. **Random** gives a new image every time. **Fixed** makes the same image again when the prompt, size and everything else stay the same, which is good for trying out one change at a time. The small sign beside the number is the seed as a picture, so you can recognise it.
 

@@ -193,6 +193,9 @@ pub struct Settings {
     pub folders: BTreeMap<Part, PathBuf>,
     /// What no image should have, for the models that can be steered away from it.
     pub negative: String,
+    /// Whether Qwen Image 2.1 stays away from those words, and how hard. See `words::against`.
+    pub vsf: bool,
+    pub vsf_strength: Option<f64>,
     /// The only one, in the first test version.
     #[serde(skip_serializing)]
     other_models: Option<PathBuf>,
