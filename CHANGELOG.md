@@ -9,6 +9,7 @@ Every version that is sent out for testing gets its own number. It is in the win
 - The line for several images is called Batch, takes any number up to 100, and says what happens with the seed. Generate shows the number too
 - A strip below the picture shows the images of a batch as they come in, so you can stop when the prompt goes wrong. Click one to look at it while the others are made, and afterwards keep the best with one button
 - A dice on the Batch line: every image gets another random style, from all of them, your favourites, or whatever the Styles panel shows
+- Enhance prompt keeps words such as blind, asleep or old, and shows them, where it could lose them before
 - A second upscaler, Kandinsky ImageSR 2.0, for 2 or 4 times the size. Its slider Creativity sets how much detail it may invent. Choose it below Upscale, next to SeedVR2. For NVIDIA cards
 - A Strength slider for every upscaler: less of it keeps more of your own image, when the result looks too sharp or shows things that were not there. SeedVR2 starts at 0.70 now; 1.00 is how it was before
 - The stripes on Stop keep moving while an image is made, also when you look at another window or a large file is read

@@ -1451,7 +1451,7 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
         log(&format!("variety {variety:.1}"));
     }
     if family != Family::Krea2 {
-        log(&format!("guidance {guidance:.1}{}", if negative.is_empty() { "" } else { ", with a negative prompt" }));
+        log(&format!("guidance {guidance:.1}{}", if negative.is_empty() || vsf > 0.0 { "" } else { ", with a negative prompt" }));
         if vsf > 0.0 {
             log(&format!("VSF {vsf:.1}"));
         }
