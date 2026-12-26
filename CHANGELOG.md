@@ -10,6 +10,8 @@ Every version that is sent out for testing gets its own number. It is in the win
 
 - The model has a line of its own at the top. Choose Krea 2, Qwen Image 2.1, FLUX.2 Klein, Z-Image or MOSS-Image there, and you only see the LoRAs, model files, text encoders and VAEs made for it. The menu says for each one whether it can edit, take RefMods, remix, or use a negative prompt
 - An update button in Settings. It asks GitHub only when you press it, checks what it fetched, and keeps the old version in case you want it back. Most updates are small, because NVIDIA's large files are only fetched again when they change. The app still never updates by itself
+- The time each image took, next to its seed
+- Enhance prompt without a model that can write no longer keeps Generate from working, and says what it needs
 - A line for a negative prompt, for models that use guidance: MOSS-Image, the normal Z-Image and the base models of FLUX.2 Klein. With the normal Qwen Image 2.1 it appears when you set Guidance above 1. Turbo models can't use one
 
 ## 0.27.1

@@ -632,7 +632,15 @@ impl App {
             self.notice = Some("Not upscaled, because SeedVR2 7B or its VAE was not found. Settings can download them.".into());
         }
         if self.enhances() && self.enhanced.as_ref() != Some(&self.prompt) {
-            return self.enhance(true);
+            if self.writer().is_some() {
+                return self.enhance(true);
+            }
+            self.waiting = self.looking.is_some();
+            if self.waiting {
+                self.notice = Some("Still looking for a model that can write your prompt. Your image starts as soon as it is found.".into());
+                return;
+            }
+            self.notice = Some("Your prompt was used as it is. Enhance prompt needs a model that writes, such as Qwen3.5 9B from the Downloads page.".into());
         }
         if !self.keep_seed {
             self.seed = new_seed();
@@ -2964,7 +2972,10 @@ impl App {
     fn writer_menu(&mut self, ui: &mut egui::Ui, writing: bool) {
         ui.horizontal(|ui| {
             let Some(current) = self.writer().cloned() else {
-                ui.label(theme::muted("Needs a text encoder, see Settings").color(theme::WARN));
+                let get = dropdown(ui, "Needs a model that writes", theme::WARN);
+                if get.on_hover_text("Download Qwen3.5 9B for it, or switch Enhance prompt off. Images can be made without it").clicked() {
+                    self.open_downloads();
+                }
                 return;
             };
             // The name needs the room more.
@@ -3292,6 +3303,10 @@ impl App {
                         }
                     } else {
                         ui.label(size);
+                    }
+                    if let Some(took) = picture.took {
+                        let text = if took < 100 { format!("{took} s") } else { format!("{}:{:02} min", took / 60, took % 60) };
+                        ui.label(theme::muted(text)).on_hover_text("How long this image took, from Generate until it was there. The first one with a model also waits until that is loaded");
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let mut others = |ui: &mut egui::Ui| {
