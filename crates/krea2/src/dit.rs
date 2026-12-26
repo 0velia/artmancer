@@ -93,9 +93,6 @@ pub struct Seen {
     pub grid: (usize, usize),
     /// How many times the new picture looks at it, at least once.
     pub pull: usize,
-    /// How many of the new picture's tokens one of its tokens covers to each side: more than
-    /// 1 for one that was made smaller to save time.
-    pub stretch: f64,
 }
 
 /// The place of each token: the text at 0, then the rows and columns of the pictures to
@@ -106,15 +103,10 @@ fn places(cfg: &Config, text: usize, seen: &[Seen], grid: (usize, usize), device
     let side = 6 * (dim / 16);
     let axes = [dim - 2 * side, side, side];
     let middle = |new: usize, old: usize| new.saturating_sub(old) as f64 / 2.0;
-    let old = seen.iter().enumerate().map(|(i, s)| {
-        let wide = |n: usize| (n as f64 * s.stretch).round() as usize;
-        ((i + 1) as f64, s.grid, (middle(grid.0, wide(s.grid.0)), middle(grid.1, wide(s.grid.1))), s.stretch)
-    });
+    let old = seen.iter().enumerate().map(|(i, s)| ((i + 1) as f64, s.grid, (middle(grid.0, s.grid.0), middle(grid.1, s.grid.1))));
     let mut all = vec![[0.0; 3]; text];
-    for (layer, (rows, cols), (top, left), stretch) in old.chain([(0.0, grid, (0.0, 0.0), 1.0)]) {
-        // The middle of what each one covers.
-        let at = |from: f64, n: usize| from + (n as f64 + 0.5) * stretch - 0.5;
-        all.extend((0..rows * cols).map(|i| [layer, at(top, i / cols), at(left, i % cols)]));
+    for (layer, (rows, cols), (top, left)) in old.chain([(0.0, grid, (0.0, 0.0))]) {
+        all.extend((0..rows * cols).map(|i| [layer, top + (i / cols) as f64, left + (i % cols) as f64]));
     }
     let (mut cos, mut sin) = (Vec::with_capacity(all.len() * dim / 2), Vec::with_capacity(all.len() * dim / 2));
     for pos in &all {

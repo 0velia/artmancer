@@ -115,7 +115,7 @@ fn pictures_to_edit_match() -> Result<()> {
     let seen = |i: usize, pull| {
         let latent = &e[&format!("seen.{i}")];
         let (_, _, h, w) = latent.dims4()?;
-        Ok::<_, candle_core::Error>(Seen { tokens: sampling::patchify(latent, 2)?, grid: (h / 2, w / 2), pull, stretch: 1.0 })
+        Ok::<_, candle_core::Error>(Seen { tokens: sampling::patchify(latent, 2)?, grid: (h / 2, w / 2), pull })
     };
     for (max_scores, resident) in [(usize::MAX, 2), (1000, 0)] {
         let dit = tiny(max_scores, resident, None)?;
@@ -127,7 +127,7 @@ fn pictures_to_edit_match() -> Result<()> {
             assert!(d < 1e-4);
         }
     }
-    let seen = [(e["seen.0"].clone(), 2, 1.0), (e["seen.1"].clone(), 1, 1.0)];
+    let seen = [(e["seen.0"].clone(), 2), (e["seen.1"].clone(), 1)];
     let run = |kept: Option<&Kept>| {
         let out = sampling::sample_edit(&mut tiny(usize::MAX, 2, None)?, &new["noise"], &new["context"], None, &seen, kept, 8, 1.15, false, |_, _| true)?;
         Ok::<_, candle_core::Error>(out.expect("not stopped"))
@@ -259,7 +259,7 @@ fn words_to_stay_away_from() -> Result<()> {
     let edit = data("tiny-dit-edit-expected");
     let latent = &edit["seen.0"];
     let (_, _, h, w) = latent.dims4()?;
-    let seen = [Seen { tokens: sampling::patchify(latent, 2)?, grid: (h / 2, w / 2), pull: 2, stretch: 1.0 }];
+    let seen = [Seen { tokens: sampling::patchify(latent, 2)?, grid: (h / 2, w / 2), pull: 2 }];
     let text = dit.prepare_text(&e["context"])?;
     let plain = dit.velocity(&img, &text, 0.7, grid, &seen)?;
     dit.set_against(Some((&e["context"], &[])))?;

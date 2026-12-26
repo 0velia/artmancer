@@ -259,8 +259,8 @@ pub fn sample(
     sample_edit(dit, noise, context, early, &[], None, steps, mu, adapt, on_step)
 }
 
-/// `sample` with pictures to edit in `seen`, each a latent like the noise, how many
-/// times the new picture looks at it, and how far it is stretched, for LoRAs that teach Krea 2 to use them. `kept` is
+/// `sample` with pictures to edit in `seen`, each a latent like the noise and how many
+/// times the new picture looks at it, for LoRAs that teach Krea 2 to use them. `kept` is
 /// what stays of the old picture.
 #[allow(clippy::too_many_arguments)]
 pub fn sample_edit(
@@ -268,7 +268,7 @@ pub fn sample_edit(
     noise: &Tensor,
     context: &Tensor,
     early: Option<(&Tensor, usize)>,
-    seen: &[(Tensor, usize, f64)],
+    seen: &[(Tensor, usize)],
     kept: Option<&Kept>,
     steps: usize,
     mu: f64,
@@ -282,9 +282,9 @@ pub fn sample_edit(
         Some((c, n)) => (Some(dit.prepare_text(c)?), n),
         None => (None, 0),
     };
-    let tokens = |(latent, pull, stretch): &(Tensor, usize, f64)| {
+    let tokens = |(latent, pull): &(Tensor, usize)| {
         let (_, _, h, w) = latent.dims4()?;
-        Ok(Seen { tokens: patchify(latent, p)?, grid: (h / p, w / p), pull: *pull, stretch: *stretch })
+        Ok(Seen { tokens: patchify(latent, p)?, grid: (h / p, w / p), pull: *pull })
     };
     let seen = seen.iter().map(tokens).collect::<Result<Vec<_>>>()?;
     let look = |dit: &Dit, i: usize, x: &Tensor, t| {

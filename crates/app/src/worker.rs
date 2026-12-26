@@ -871,14 +871,15 @@ fn beside(img: &RgbaImage, new: Size, pull: usize) -> Beside {
     let scale = (VIEW / w.max(h)).min(1.0);
     let step = EDIT_STEP as f64;
     let side = |v: f64| ((v * scale / step).round().max(1.0) * step) as u32;
-    Beside { pixels: as_it_is(pixels), view: as_it_is(resize(img, side(w), side(h), CatmullRom)), pull, stretch: 1.0 }
+    Beside { pixels: as_it_is(pixels), view: as_it_is(resize(img, side(w), side(h), CatmullRom)), pull }
 }
 
 /// How many pixels of a RefMod's picture Krea 2 sees at most. As large as the new picture, it
 /// took three times as long at 4 megapixels, because nothing of the model fitted beside it.
 const REFMOD_PIXELS: f64 = 1048576.0;
 
-/// The same, but small, and spread over all of the new picture.
+/// The same, but small, in the middle of the new picture. Spread over all of it, the face became
+/// another one; in the middle it is as good as at full size.
 fn beside_small(img: &RgbaImage, new: Size, pull: usize) -> Beside {
     let scale = (REFMOD_PIXELS / (new.w as f64 * new.h as f64)).sqrt();
     if scale >= 1.0 {
@@ -886,8 +887,7 @@ fn beside_small(img: &RgbaImage, new: Size, pull: usize) -> Beside {
     }
     let side = |n: u32| ((n as f64 * scale / 16.0).round() as u32 * 16).max(16);
     let small = Size { w: side(new.w), h: side(new.h) };
-    let stretch = (new.w as f64 / small.w as f64).min(new.h as f64 / small.h as f64);
-    Beside { stretch, ..beside(img, small, pull) }
+    beside(img, small, pull)
 }
 
 /// In its own shape, with about as many pixels as the new picture. Those after the first
@@ -1729,13 +1729,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_refmod_stays_small_and_covers_the_picture() {
+    fn a_refmod_stays_small() {
         let img = RgbaImage::new(1000, 1500);
         let b = beside_small(&img, Size { w: 1664, h: 2496 }, 1);
         assert_eq!((b.pixels.width, b.pixels.height), (832, 1248));
-        assert_eq!(b.stretch, 2.0);
         let b = beside_small(&img, Size { w: 832, h: 1216 }, 1);
-        assert_eq!((b.pixels.height, b.stretch), (1216, 1.0));
+        assert_eq!((b.pixels.width, b.pixels.height), (832, 1216));
     }
 
     #[test]
