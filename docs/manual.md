@@ -417,7 +417,7 @@ Everything is in the folder you unzipped:
 
 If Artmancer isn't allowed to write in its folder, for example under Program Files, it uses `%APPDATA%\Artmancer` instead.
 
-**Updating.** Artmancer never updates itself. When you want to, open Settings and press **Check for updates**. If there is a newer version, you can read what's new, then press **Update** and **Start it now**. Your images, models and settings stay, and the files it replaced are kept in `user\update\before`. To go back, close Artmancer and copy them over the new ones.
+**Updating.** Artmancer never updates itself. When you want to, open Settings and press **Check for updates**. If there is a newer version, you can read what's new, then press **Update**. After the download it unpacks for up to a minute or two. When it says that the new version is in place, press **Start it now**. Your images, models and settings stay, and the files it replaced are kept in `user\update\before`. To go back, close Artmancer and copy them over the new ones.
 
 By hand works too: close Artmancer, unzip the new version, and copy its files over the old ones. That's also the way when it lies in a folder it may not write to.
 
