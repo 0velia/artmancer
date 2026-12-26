@@ -265,6 +265,39 @@ pub fn latest_release(repo: &str) -> Result<Release, String> {
     release(&text).ok_or_else(|| "GitHub's answer can't be read.".into())
 }
 
+/// What Civitai knows about a file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OnCivitai {
+    /// As its author wrote them: each can be several, with commas between.
+    pub words: Vec<String>,
+    pub page: String,
+}
+
+/// Asks Civitai for a file by its fingerprint, which is all that is sent. `None` when it
+/// doesn't know the file.
+pub fn on_civitai(file: &Path) -> Result<Option<OnCivitai>, String> {
+    let read = |e| format!("The file can't be read: {e}");
+    let mut hash = Sha256::new();
+    std::io::copy(&mut std::io::BufReader::with_capacity(1 << 20, File::open(file).map_err(read)?), &mut hash).map_err(read)?;
+    let hash: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    let ask = Client::official().agent.get(format!("https://civitai.com/api/v1/model-versions/by-hash/{hash}")).call();
+    let mut answer = ask.map_err(|e| format!("Civitai can't be reached: {e}"))?;
+    match answer.status().as_u16() {
+        200 => {}
+        404 => return Ok(None),
+        s => return Err(format!("Civitai answered with error {s}.")),
+    }
+    let text = answer.body_mut().read_to_string().map_err(|e| format!("Civitai's answer didn't arrive: {e}"))?;
+    about(&text).map(Some).ok_or_else(|| "Civitai's answer can't be read.".into())
+}
+
+fn about(text: &str) -> Option<OnCivitai> {
+    let v: serde_json::Value = serde_json::from_str(text).ok()?;
+    let page = format!("https://civitai.com/models/{}?modelVersionId={}", v["modelId"].as_u64()?, v["id"].as_u64()?);
+    let words = v["trainedWords"].as_array().into_iter().flatten().filter_map(|w| Some(w.as_str()?.trim().to_string()));
+    Some(OnCivitai { words: words.filter(|w| !w.is_empty()).collect(), page })
+}
+
 fn release(text: &str) -> Option<Release> {
     let r: serde_json::Value = serde_json::from_str(text).ok()?;
     let files: Vec<RemoteFile> = r["assets"].as_array()?.iter().filter_map(|a| {

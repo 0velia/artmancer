@@ -290,3 +290,11 @@ fn github_answers() {
     println!("{r:?}");
     assert!(r.zip.is_some());
 }
+
+#[test]
+fn reads_what_civitai_says() {
+    let found = about(r#"{"id": 22, "modelId": 11, "trainedWords": ["sks person, red dress", " ", "blue dress"], "model": {"name": "X"}}"#).unwrap();
+    assert_eq!(found, OnCivitai { words: vec!["sks person, red dress".into(), "blue dress".into()], page: "https://civitai.com/models/11?modelVersionId=22".into() });
+    assert!(about(r#"{"id": 22, "modelId": 11}"#).unwrap().words.is_empty());
+    assert!(about(r#"{"error": "no"}"#).is_none());
+}

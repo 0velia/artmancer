@@ -271,6 +271,8 @@ pub struct Settings {
     /// Trigger words of LoRAs, by the LoRA's file. Kept when a LoRA is taken off,
     /// so that it still has its words when it comes back.
     pub lora_triggers: BTreeMap<PathBuf, String>,
+    /// Those of them that rest, because not all are wanted at once.
+    pub lora_triggers_off: BTreeMap<PathBuf, BTreeSet<String>>,
     /// Which kind of model makes the pictures.
     pub family: Family,
     /// How versions before 0.18.0 said that it is MOSS-Image.

@@ -22,7 +22,7 @@ Every version that is sent out for testing gets its own number. It is in the win
 - Put first, on the pictures of a RefMod you edit, chooses the one that Krea 2 looks at
 - The app reminds you when the name of a RefMod's character is missing in the prompt, and puts it in with one click. With an empty prompt in Gambit it writes the name by itself
 - When the graphics card runs out of memory, the app says what helps, in place of the driver's error
-- LoRAs remember their trigger words: click the pencil beside a LoRA and type them once. While that LoRA is on, they are added to the prompt and shown above it. Wished for and built by faiezyacob
+- LoRAs remember their trigger words: click the pencil beside a LoRA and type them once. While that LoRA is on, they are added to the prompt and shown above it. A click there switches one off, and Find on Civitai looks them up. Wished for and built by faiezyacob
 - More Krea 2 files open: krea2_turbo_fp8 and others with leftovers from training no longer stop with "parts this app does not know, such as last.down.weight". Reported by Legija-Riff
 - Enhance prompt works together with a RefMod now, and leaves out what the RefMod already shows, such as the face, but keeps the hair you describe yourself, and a portrait stays a portrait
 - The window is dark glass on Windows 11: what is behind it shines through, blurred. Maximised or on full screen it is solid. A switch in Settings, About turns it off

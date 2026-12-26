@@ -290,7 +290,7 @@ Click **Add** and pick one, or several. The slider sets how strongly it changes 
 
 Some LoRAs are there for speed, with names like "turbo" or "8 steps". When the name says how many steps it needs, Artmancer sets them for you. Use only one of these, and none with a model that is a turbo already.
 
-Some LoRAs also need a trigger word: the word or phrase from their page that calls up what they teach. Click the pencil beside the LoRA, type it and press Enter. While that LoRA is on, the word shows as a pill at the top of the prompt and is added to the end of your prompt for you. The app remembers it when you take the LoRA off, so it comes back by itself when you add it again.
+Some LoRAs also need a trigger word: the word or phrase from their page that calls up what they teach. Click the pencil beside the LoRA, type it and press Enter. Many LoRAs carry theirs inside, and then it's in the field already. **Find on Civitai**, below the field, looks it up for you if the file is from there, and links its page. When there are several, put commas between them: each one gets its own label above the prompt, and a click switches it on or off. While that LoRA is on, the word shows as a pill at the top of the prompt and is added to the end of your prompt for you. The app remembers it when you take the LoRA off, so it comes back by itself when you add it again.
 
 ## Editing an image
 

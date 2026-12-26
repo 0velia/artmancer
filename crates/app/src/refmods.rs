@@ -303,6 +303,13 @@ fn header(file: &Path) -> Option<(u64, Value)> {
     Some((8 + long, serde_json::from_slice(&text).ok()?))
 }
 
+/// The trigger words that a LoRA carries in its own notes, if whoever made it left some.
+pub fn trigger_in(lora: &Path) -> Option<String> {
+    let (_, header) = header(lora)?;
+    let words = header.get("__metadata__")?.get("modelspec.trigger_phrase")?.as_str()?.trim().to_string();
+    (!words.is_empty() && words.len() <= 500).then_some(words)
+}
+
 fn look_at(file: PathBuf) -> Option<RefMod> {
     let (_, header) = header(&file)?;
     let notes = header.get("__metadata__").and_then(|m| serde_json::from_value(m.clone()).ok()).unwrap_or_default();
@@ -578,6 +585,20 @@ mod tests {
         let (part, _) = back.pages[0].part([0.0, 0.0, 1.0, 0.5]);
         assert_eq!(part.mask.unwrap().dimensions(), part.picture.dimensions());
         assert!(back.pages[0].part([0.3, 0.05, 0.6, 0.3]).0.mask.is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn finds_the_trigger_in_a_lora() {
+        let dir = folder("trigger");
+        let file = dir.join("a.safetensors");
+        let save = |notes: Option<HashMap<String, String>>| {
+            let t = TensorView::new(Dtype::U8, vec![1], &[0]).unwrap();
+            safetensors::serialize_to_file([("x", t)], notes, &file).unwrap();
+            trigger_in(&file)
+        };
+        assert_eq!(save(Some(HashMap::from([("modelspec.trigger_phrase".into(), " sks person ".into())]))).as_deref(), Some("sks person"));
+        assert!(save(None).is_none() && save(Some(HashMap::from([("modelspec.trigger_phrase".into(), "".into())]))).is_none());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

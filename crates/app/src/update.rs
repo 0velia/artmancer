@@ -106,7 +106,7 @@ fn package(zip: &RemoteFile) -> Model {
 }
 
 /// Runs `work` on a thread of its own.
-fn aside<T: Send + 'static>(ctx: &egui::Context, work: impl FnOnce() -> T + Send + 'static) -> Receiver<T> {
+pub fn aside<T: Send + 'static>(ctx: &egui::Context, work: impl FnOnce() -> T + Send + 'static) -> Receiver<T> {
     let (tell, hear) = channel();
     let ctx = ctx.clone();
     std::thread::spawn(move || {
