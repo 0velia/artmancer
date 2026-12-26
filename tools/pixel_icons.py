@@ -68,13 +68,29 @@ def dice():
     return [sum(1 << x for x in range(24) if on(x, y)) for y in range(24)]
 
 
+def pencil():
+    """A pencil, leaning from the bottom left to the top right, on 2 x 2 spots."""
+    def on(x, y):
+        u, p = x - y, x + y - 11
+        if -8 <= u <= -5:  # the tip
+            return abs(p) <= (0 if u == -8 else 1)
+        if -4 <= u <= 3:  # the body
+            return abs(p) <= 1
+        return 5 <= u <= 8 and abs(p) <= 1  # the eraser, after a gap
+    rows = []
+    for y in range(12):
+        bits = sum(3 << (2 * x) for x in range(12) if on(x, y))
+        rows += [bits, bits]
+    return rows
+
+
 def main(folder):
     text = ["//! Icons from Pixelarticons by Gerrit Halfmann (MIT, see assets), a bit for each spot of", "//! their 24 x 24 grid. Written by `tools/pixel_icons.py`.", "", "pub type Icon = [u32; 24];", ""]
     for name, file in ICONS.items():
         bits = rows((Path(folder) / f"{file}.svg").read_text())
         assert any(bits), file
         text.append(f"pub const {name}: Icon = [{', '.join(f'{b:#x}' for b in bits)}];")
-    text += ["// Ours, on the same grid: the set has none.", f"pub const DICE: Icon = [{', '.join(f'{b:#x}' for b in dice())}];"]
+    text += ["// Ours, on the same grid: the set has none.", f"pub const DICE: Icon = [{', '.join(f'{b:#x}' for b in dice())}];", f"pub const PENCIL: Icon = [{', '.join(f'{b:#x}' for b in pencil())}];"]
     (Path(__file__).parent.parent / "crates/app/src/icons.rs").write_text("\n".join(text) + "\n")
 
 
