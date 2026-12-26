@@ -496,6 +496,15 @@ pub fn is_only(prompt: &str, name: &str) -> bool {
     count(prompt) == 0 || count(prompt) == count(name) && says(prompt, name)
 }
 
+/// With the name at the start, unless the prompt says it already.
+pub fn with_name(prompt: &str, name: &str) -> String {
+    match prompt.trim() {
+        "" => name.into(),
+        _ if says(prompt, name) => prompt.into(),
+        words => format!("{name}, {words}"),
+    }
+}
+
 /// The description of a person with their name in it.
 pub fn introduced(words: &str, name: &str) -> String {
     const OF: &str = "portrait of ";
@@ -674,6 +683,13 @@ mod tests {
         (shelf.only, shelf.search) = (None, "rain NEON".into());
         assert_eq!(shelf.matching().len(), 1);
         std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn the_name_is_written_once() {
+        assert_eq!(with_name("", "Br4m"), "Br4m");
+        assert_eq!(with_name(" cooks noodles", "Br4m"), "Br4m, cooks noodles");
+        assert_eq!(with_name("noodles by br4m", "Br4m"), "noodles by br4m");
     }
 
     #[test]

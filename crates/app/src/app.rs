@@ -161,8 +161,15 @@ enum Ask {
 #[derive(Clone)]
 struct Trigger {
     word: String,
+    /// Empty when it is the name of the RefMod.
     lora: PathBuf,
     on: bool,
+}
+
+impl Trigger {
+    fn is_name(&self) -> bool {
+        self.lora.as_os_str().is_empty()
+    }
 }
 
 pub struct App {
@@ -463,7 +470,7 @@ impl App {
                     self.settings.refmod = Some(file);
                 }
             }
-            self.prompt = "Old Knight eats noodles at a street stall".into();
+            self.prompt = "eats noodles at a street stall".into();
             self.drawer = (mode != "refmod-on").then_some(Drawer::RefMods);
             if mode == "refmod-form" {
                 self.refmods.demo(ctx, &files[..3.min(files.len())]);
@@ -685,6 +692,14 @@ impl App {
     }
 
     fn switch_trigger(&mut self, t: &Trigger) {
+        if t.is_name() {
+            if let Some(file) = self.settings.refmod.clone() {
+                let off = &mut self.settings.refmod_names_off;
+                if t.on { off.insert(file); } else { off.remove(&file); }
+                self.save_settings();
+            }
+            return;
+        }
         let off = self.settings.lora_triggers_off.entry(t.lora.clone()).or_default();
         if t.on {
             off.insert(t.word.clone());
@@ -1517,7 +1532,7 @@ impl App {
             return self.dressed(self.own_words());
         }
         // Whoever wrote it may have watered the style down: its own words go around that.
-        let written = self.prompt.trim();
+        let written = &self.own_name().map_or(self.prompt.trim().to_string(), |n| refmods::with_name(self.prompt.trim(), n));
         match self.style().filter(|s| self.style_strength() > 1.0 && !written.contains(s.look())) {
             Some(style) => style.prompt(written),
             None => written.to_string(),
@@ -1593,10 +1608,17 @@ impl App {
         self.name_and_card() && self.idea.as_deref().unwrap_or(self.own_words()).split_whitespace().nth(FEW).is_some()
     }
 
-    /// Whether the prompt has words, but not the name of the RefMod's character.
+    /// The same, if the app writes it wherever the prompt doesn't have it.
+    fn own_name(&self) -> Option<&str> {
+        let off = self.settings.refmod.as_ref().is_some_and(|r| self.settings.refmod_names_off.contains(r));
+        self.refmod_name().filter(|_| !off && !self.names_pictures())
+    }
+
+    /// Whether the prompt has words, but not the name of the RefMod's character, and the user
+    /// doesn't want it written for them.
     fn misses_name(&self) -> bool {
         let words = self.own_words();
-        !words.trim().is_empty() && !self.name_and_card() && !self.has_person() && !self.names_pictures() && self.refmod_name().is_some_and(|n| !refmods::says(words, n))
+        !words.trim().is_empty() && self.own_name().is_none() && !self.names_pictures() && self.refmod_name().is_some_and(|n| !refmods::says(words, n))
     }
 
     /// Whether the image is of the RefMod's character and nothing says what happens.
@@ -1611,8 +1633,9 @@ impl App {
         let name = self.refmod_name();
         let words = if self.gambit.played().is_some() && self.prompt_waits() { "" } else { words };
         let words = if words.trim().is_empty() && !self.has_person() { name.unwrap_or(words) } else { words };
-        let with_name = match name.filter(|n| self.name_and_card() && !self.has_person() && !refmods::says(words, n)) {
-            Some(name) => format!("{name}, {}", words.trim()),
+        // Whoever is in the picture comes first.
+        let with_name = match self.own_name().filter(|_| !self.has_person()) {
+            Some(name) => refmods::with_name(words, name),
             None => words.to_string(),
         };
         let words = with_name.as_str();
@@ -1635,7 +1658,7 @@ impl App {
         let who = if name.is_some() { who.without_face() } else { who };
         let words = who.words(&words, style.is_some(), self.outfit(), self.references.is_empty() && self.refmod().is_none());
         // The described person and the one of the RefMod are the same.
-        let words = match name.filter(|n| self.has_person() && !refmods::says(&words, n)) {
+        let words = match self.own_name().filter(|n| self.has_person() && !refmods::says(&words, n)) {
             Some(name) => refmods::introduced(&words, name),
             None => words,
         };
@@ -1661,7 +1684,7 @@ impl App {
 
     /// Whether there is anything to make a picture from.
     fn has_words(&self) -> bool {
-        self.has_idea() || !self.active_triggers().is_empty()
+        self.has_idea() || self.own_name().is_some() || !self.active_triggers().is_empty()
     }
 
     /// The same without the trigger words, which are nothing to enhance.
@@ -3024,8 +3047,10 @@ impl App {
         let buttons = if second { 60.0 } else { 30.0 } + if detailed { 20.0 } else { 0.0 } + if avoids { 30.0 } else { 0.0 };
         let writing = self.writing();
         // Those that are written there already need no label.
-        let triggers: Vec<_> = self.all_triggers().into_iter().filter(|t| !mentions(&self.prompt, &t.word)).collect();
-        let full = self.with_triggers(&self.prompt);
+        let name = self.refmod_name().filter(|n| !self.names_pictures() && !refmods::says(&self.prompt, n));
+        let name = name.map(|n| Trigger { word: n.into(), lora: PathBuf::new(), on: self.own_name().is_some() });
+        let triggers: Vec<_> = name.into_iter().chain(self.all_triggers().into_iter().filter(|t| !mentions(&self.prompt, &t.word))).collect();
+        let full = self.with_triggers(&self.own_name().map_or(self.prompt.clone(), |n| refmods::with_name(&self.prompt, n)));
         let hint = match (self.edits(), self.references.len()) {
             (true, _) if self.references[0].painted.is_some() => "Write what the painted part should become",
             (true, 1) => "Write what should change",
@@ -3581,9 +3606,10 @@ impl App {
                     }
                     if self.misses_name() {
                         ui.label(theme::muted("Its name isn't in your prompt").color(theme::WARN));
-                        let hint = format!("Write {} where you say who does what. Without the name, somebody else can appear. This puts it at the start.", r.name.trim());
+                        let hint = format!("Write {} where you say who does what. Without the name, somebody else can appear. This lets the app write it at the start by itself.", r.name.trim());
                         if action(ui, &icons::WRITE, "Put the name in", true).on_hover_text(hint).clicked() {
-                            self.prompt = format!("{}, {}", r.name.trim(), self.prompt.trim_start());
+                            self.settings.refmod_names_off.remove(r.file.file_name().and_then(|f| f.to_str()).unwrap_or_default());
+                            self.save_settings();
                         }
                     }
                     if self.prompt_waits() && !self.prompt.trim().is_empty() && !refmods::is_only(&self.prompt, r.name.trim()) {
@@ -4671,6 +4697,8 @@ fn paint_pills(ui: &mut egui::Ui, top_left: Pos2, rows: &[Vec<TriggerPill>]) -> 
             let id = ui.scope_id().with(("trigger-pill", row, column, &pill.trigger.word));
             let t = &pill.trigger;
             let hint = match t.on {
+                true if t.is_name() => "The name of your RefMod goes to the start of your prompt, or where you type it. Click to leave it out".into(),
+                false if t.is_name() => "The name of your RefMod is left out, so somebody else can appear. Click to add it".into(),
                 true => format!("Goes to the end of your prompt, for the LoRA {}. Click to leave it out", models::name(&t.lora)),
                 false => format!("Left out of your prompt. Click to add it, for the LoRA {}", models::name(&t.lora)),
             };

@@ -4,7 +4,7 @@ use candle_core::Result;
 use image::imageops::{crop_imm, resize, FilterType};
 use image::{GrayImage, Luma, RgbImage};
 
-use crate::{Cutout, Part, SIDE};
+use crate::{Cutout, Found, Part, SIDE};
 
 /// What is wanted from a picture of a person.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -58,12 +58,16 @@ impl Cutout {
         let mut area = [0, 0, w, h];
         let mut best = None;
         for _ in 0..LOOKS {
-            let sure = self.look(picture, area, wanted.parts())?;
+            let found = self.look(picture, area)?;
+            let mut sure = found.sure_of(wanted.parts());
+            if wanted == Wanted::Head {
+                with_glasses(&mut sure, &found.sure_of(&[Part::Other]));
+            }
             let on = tidy(sure.iter().map(|s| *s >= 0.5).collect(), wanted);
             // From far away it can miss the head, but still sees that someone is there.
             let near = match bounds(&on) {
                 Some(b) => b,
-                None if best.is_none() => match bounds(&tidy(self.look(picture, area, &PERSON)?.iter().map(|s| *s >= 0.5).collect(), Wanted::Head)) {
+                None if best.is_none() => match bounds(&tidy(found.sure_of(&PERSON).iter().map(|s| *s >= 0.5).collect(), Wanted::Head)) {
                     Some(b) => b,
                     None => return Ok(None),
                 },
@@ -83,9 +87,9 @@ impl Cutout {
         Ok(best.map(|(area, sure, on)| paste([w, h], area, &sure, &on)))
     }
 
-    fn look(&self, picture: &RgbImage, [x, y, w, h]: Area, parts: &[Part]) -> Result<Vec<f32>> {
+    fn look(&self, picture: &RgbImage, [x, y, w, h]: Area) -> Result<Found> {
         let small = resize(&*crop_imm(picture, x, y, w, h), SIDE as u32, SIDE as u32, FilterType::Triangle);
-        Ok(self.find(small.iter().map(|v| *v as f32 / 255.0).collect())?.sure_of(parts))
+        self.find(small.iter().map(|v| *v as f32 / 255.0).collect())
     }
 }
 
@@ -112,6 +116,27 @@ fn closer([x, y, w, h]: Area, [x0, y0, x1, y1]: [f32; 4], picture: [u32; 2]) -> 
     let (left, width) = along(x, w, (x0 + x1) / 2.0, picture[0]);
     let (top, height) = along(y, h, (y0 + y1) / 2.0, picture[1]);
     [left, top, width, height]
+}
+
+/// Glasses are not a part of the face for the model, and neither are the eyes behind them. What
+/// has mostly face and hair around it belongs to the head, unlike a hat or a cup.
+fn with_glasses(sure: &mut [f32], other: &[f32]) {
+    let both: Vec<f32> = sure.iter().zip(other).map(|(a, b)| (a + b).min(1.0)).collect();
+    let on: Vec<bool> = sure.iter().zip(&both).map(|(s, b)| *s < 0.5 && *b >= 0.5).collect();
+    let head: Vec<bool> = sure.iter().map(|s| *s >= 0.5).collect();
+    for p in patches(&on, true) {
+        let edge: Vec<usize> = p.iter().flat_map(|i| around(*i)).filter(|j| !on[*j]).collect();
+        if 2 * edge.iter().filter(|j| head[**j]).count() > edge.len() {
+            p.iter().for_each(|i| sure[*i] = both[*i]);
+        }
+    }
+}
+
+/// The places beside this one.
+fn around(i: usize) -> impl Iterator<Item = usize> {
+    let (x, y) = (i % SIDE, i / SIDE);
+    let all = [(x > 0, i.wrapping_sub(1)), (x + 1 < SIDE, i + 1), (y > 0, i.wrapping_sub(SIDE)), (y + 1 < SIDE, i + SIDE)];
+    all.into_iter().filter(|(inside, _)| *inside).map(|(_, j)| j)
 }
 
 /// Takes small patches out, and fills small holes.
@@ -143,9 +168,7 @@ fn patches(on: &[bool], like: bool) -> Vec<Vec<usize>> {
         let mut next = 0;
         while let Some(&i) = patch.get(next) {
             next += 1;
-            let (x, y) = (i % SIDE, i / SIDE);
-            let around = [(x > 0, i.wrapping_sub(1)), (x + 1 < SIDE, i + 1), (y > 0, i.wrapping_sub(SIDE)), (y + 1 < SIDE, i + SIDE)];
-            for (_, j) in around.into_iter().filter(|(inside, _)| *inside) {
+            for j in around(i) {
                 if !seen[j] && on[j] == like {
                     seen[j] = true;
                     patch.push(j);
@@ -191,6 +214,23 @@ mod tests {
         assert_eq!(count(&tidy(on.clone(), Wanted::Head)), 10_000);
         // A face inside of long hair stays out.
         assert_eq!(count(&tidy(on, Wanted::Hair)), 9_600);
+    }
+
+    #[test]
+    fn glasses_from_side_to_side_belong_to_the_head() {
+        let (mut head, mut other) = (vec![false; SIDE * SIDE], vec![false; SIDE * SIDE]);
+        square(&mut head, 50, 50, 100, true);
+        for y in 80..95 {
+            head[y * SIDE + 50..][..100].fill(false);
+            other[y * SIDE + 50..][..100].fill(true);
+        }
+        // A cup at the chin, and a hat.
+        square(&mut other, 90, 150, 30, true);
+        square(&mut other, 60, 10, 40, true);
+        let share = |v: Vec<bool>| v.into_iter().map(|v| if v { 0.9 } else { 0.0 }).collect::<Vec<f32>>();
+        let mut sure = share(head);
+        with_glasses(&mut sure, &share(other));
+        assert_eq!(sure.iter().filter(|s| **s >= 0.5).count(), 10_000);
     }
 
     #[test]

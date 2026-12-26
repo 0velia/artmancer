@@ -20,7 +20,7 @@ Every version that is sent out for testing gets its own number. It is in the win
 - A RefMod with one of Gambit's cards: with Krea 2 the app writes the name, and the card brings the costume, the style, a new pose for every image and often the place. Enhance prompt rests then, because its words take the likeness away. A few words of your own say what happens, and a long text waits
 - A character's RefMod can say whether Gambit's cards bring it outfits for a woman, for a man, or any
 - Put first, on the pictures of a RefMod you edit, chooses the one that Krea 2 looks at
-- The app reminds you when the name of a RefMod's character is missing in the prompt, and puts it in with one click. With an empty prompt in Gambit it writes the name by itself
+- The name of a RefMod's character goes into your prompt by itself, like the trigger words of a LoRA. It stands above the prompt as a label, and a click on it leaves it out
 - When the graphics card runs out of memory, the app says what helps, in place of the driver's error
 - LoRAs remember their trigger words: click the pencil beside a LoRA and type them once. While that LoRA is on, they are added to the prompt and shown above it. A click there switches one off, and Find on Civitai looks them up. Wished for and built by faiezyacob
 - More Krea 2 files open: krea2_turbo_fp8 and others with leftovers from training no longer stop with "parts this app does not know, such as last.down.weight". Reported by Legija-Riff

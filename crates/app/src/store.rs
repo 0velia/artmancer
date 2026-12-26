@@ -273,6 +273,8 @@ pub struct Settings {
     pub lora_triggers: BTreeMap<PathBuf, String>,
     /// Those of them that rest, because not all are wanted at once.
     pub lora_triggers_off: BTreeMap<PathBuf, BTreeSet<String>>,
+    /// RefMods whose name the app leaves to the user.
+    pub refmod_names_off: BTreeSet<String>,
     /// Which kind of model makes the pictures.
     pub family: Family,
     /// How versions before 0.18.0 said that it is MOSS-Image.
