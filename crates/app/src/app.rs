@@ -1024,7 +1024,9 @@ impl App {
             words: self.settings.length.words(),
             idea: words::plain(&self.styled()),
             avoid: self.unwanted(),
-            reference: self.references.first().map(|r| (r.file.clone(), first)),
+            more: self.refmod().filter(|_| self.refmod_pictures() > 0).map_or(String::new(), |r| refmods::for_writer(&r.name, r.kind)),
+            // The RefMod is what counts then.
+            reference: self.references.first().filter(|_| self.refmod_pictures() == 0).map(|r| (r.file.clone(), first)),
             seed: new_seed().into(),
         });
     }
@@ -1167,7 +1169,21 @@ impl App {
     /// Whether Enhance prompt has a say. It would turn "make the hair red" into the
     /// description of a new picture.
     fn enhances(&self) -> bool {
-        self.capabilities().enhance && self.settings.enhance && !self.edits() && self.refmod_pictures() == 0
+        self.capabilities().enhance && self.settings.enhance && !self.goes_as_it_is()
+    }
+
+    /// Whether the prompt speaks of pictures by their number, or tells what to change in one.
+    fn goes_as_it_is(&self) -> bool {
+        self.edits() || self.refmod_pictures() > 0 && self.names_pictures()
+    }
+
+    fn names_pictures(&self) -> bool {
+        let mut named = false;
+        rename(&self.prompt, |_| {
+            named = true;
+            String::new()
+        });
+        named
     }
 
     /// The chosen one, if its file is still there.
@@ -1354,7 +1370,7 @@ impl App {
 
     /// Whether there is anything to make a picture from.
     fn has_words(&self) -> bool {
-        !self.prompt.trim().is_empty() || self.settings.character.counts() || self.plays() || (self.enhances() && !self.references.is_empty())
+        !self.prompt.trim().is_empty() || self.settings.character.counts() || self.plays() || (self.enhances() && !self.references.is_empty() && self.refmod_pictures() == 0)
     }
 
     /// Whether Enhance prompt would only shorten what is in the box. Nothing is said about
@@ -3237,11 +3253,15 @@ impl App {
                     } else if used == 0 {
                         ui.label(theme::muted("No room beside your images").color(theme::WARN));
                     } else if krea && !self.can_edit() {
-                        ui.label(theme::muted("Only roughly alike, without an editing LoRA"));
+                        ui.label(theme::muted("Krea 2 alone makes it only similar"));
                         let lora = self.found.all(Part::Lora).iter().find(|l| models::edits_with(l).is_some()).cloned();
                         if let Some(lora) = lora {
                             let hint = format!("Adds the LoRA {}, which lets Krea 2 look closely.", models::name(&lora));
-                            if action(ui, &icons::WRITE, "Keep it closer with a LoRA", true).on_hover_text(hint).clicked() {
+                            let name = match r.kind {
+                                refmods::Kind::Character => "Keep the same face, adds a LoRA",
+                                _ => "Make it more alike, adds a LoRA",
+                            };
+                            if action(ui, &icons::WRITE, name, true).on_hover_text(hint).clicked() {
                                 self.add_edit_lora(lora);
                                 self.enhanced = None;
                                 self.save_settings();
@@ -3458,16 +3478,11 @@ impl App {
         let writing = self.writing();
         let idle = matches!(self.stage, Stage::Idle);
         let mut on = self.settings.enhance;
-        if self.edits() || self.refmod_pictures() > 0 {
+        if self.goes_as_it_is() {
             ui.horizontal(|ui| {
                 ui.set_min_height(30.0);
                 self.vsf_switch(ui, writing);
-                let mut named = false;
-                rename(&self.prompt, |_| {
-                    named = true;
-                    String::new()
-                });
-                if self.edits() && self.references.len() > 1 && !named {
+                if self.edits() && self.references.len() > 1 && !self.names_pictures() {
                     ui.label(RichText::new("Click an image to add its name here").color(theme::YELLOW));
                 } else {
                     let with = self.refmod_pictures() > 0;

@@ -230,7 +230,7 @@ RefMods work with **Qwen Image 2.1**, **FLUX.2 Klein** and **Krea 2**. With anot
 - **New hair or clothes for someone you have already?** Load their image, choose **Edit**, and click the card of the hairstyle or the clothes.
 - **Together with your own images.** You can load images to edit as well. They come first, and together there can be 10.
 - **Change or delete one** with the pencil that appears on its card.
-- While you use one, your words go to the model without Enhance prompt.
+- **Enhance prompt** works together with a RefMod. It leaves out what the RefMod already shows, such as the face or the light. If your prompt names pictures by their number, or you edit a loaded image, your words go to the model as they are.
 
 **The same person several times?** If you see your evil clone, roll with it: some seeds put the same character in twice, and a new seed gets rid of them. It also helps to describe one person, with their hair and what they wear. When the prompt leaves that open, the model may take each of your pictures for someone else.
 

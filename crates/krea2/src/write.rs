@@ -40,6 +40,15 @@ fn without(request: String, avoid: &str) -> String {
     format!("{request}\n\nTHE PICTURE MUST STAY AWAY FROM THIS: {avoid}\nNever name it or anything like it in your paragraph. Describe what is there in its place: if an empty background is on that list, fill the background with what belongs to the place in the idea, and if a realistic look is, write of simple shapes and flat colours.")
 }
 
+/// A request with what only the image model gets to see, and what to leave to it.
+fn knowing(request: String, more: &str) -> String {
+    let more = more.trim();
+    if more.is_empty() {
+        return request;
+    }
+    format!("{request}\n\nTHIS COUNTS MORE THAN ALL OF THE ABOVE: {more}")
+}
+
 /// Which one wins where a reference picture and the user's words differ.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum First {
@@ -207,7 +216,8 @@ pub struct Enhanced {
 }
 
 /// Writes a full prompt from an idea, a picture or both. `task` has the user's own
-/// instructions, `words` is the length for the built-in ones, and `avoid` is what the picture should not have. `None` when `each` stopped it.
+/// instructions, `words` is the length for the built-in ones, `avoid` is what the picture should not have,
+/// and `more` what the writer must know besides. `None` when `each` stopped it.
 #[allow(clippy::too_many_arguments)]
 pub fn enhance(
     text_encoder: &[PathBuf],
@@ -215,6 +225,7 @@ pub fn enhance(
     words: (usize, usize),
     idea: &str,
     avoid: &str,
+    more: &str,
     reference: Option<&Reference>,
     seed: u64,
     device: &Device,
@@ -225,7 +236,7 @@ pub fn enhance(
     // The eyes leave before the rest needs the room.
     let eyes = if own { vision::Config::qwen35() } else { vision::Config::qwen3_vl_4b() };
     let sight = reference.map(|r| see(text_encoder, eyes, r, device)).transpose()?;
-    let request = without(request(task, words, idea.trim(), reference.map(|r| r.first)), avoid);
+    let request = knowing(without(request(task, words, idea.trim(), reference.map(|r| r.first)), avoid), more);
     device.synchronize()?;
     let start = Instant::now();
     if own {
