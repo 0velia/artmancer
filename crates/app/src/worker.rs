@@ -879,12 +879,13 @@ fn squares(mask: &GrayImage) -> Vec<bool> {
     (0..down).flat_map(|y| (0..across).map(move |x| (x, y))).map(|(x, y)| white(x, y)).collect()
 }
 
-/// The largest rectangle of a mask with hardly any black in it, as x, y, width and height.
+/// The largest rectangle of a mask with little black in it, as x, y, width and height.
 /// The text encoder can't leave parts of a picture out, so it gets nothing but this one.
 fn heart(mask: &GrayImage) -> Option<[u32; 4]> {
     const FINE: u32 = 64;
-    /// Black counts this many times as much as white.
-    const BLACK: i64 = 3;
+    /// How many times as much black counts as white. With 3, a tilted head lost one of its eyes,
+    /// and the face came out as another one. A little of what is around it does no harm.
+    const BLACK: i64 = 1;
     let (w, h) = mask.dimensions();
     let step = w.max(h).div_ceil(FINE).max(1);
     let (across, down) = ((w / step) as usize, (h / step) as usize);
