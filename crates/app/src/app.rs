@@ -2023,7 +2023,7 @@ impl App {
                 ui.set_min_height(30.0);
                 ui.label(theme::muted("Negative prompt")).on_hover_text("What the image should not have. This model steers away from it.");
                 let hint = RichText::new("blurry, text, extra fingers").color(theme::RAIL);
-                let edit = egui::TextEdit::singleline(&mut self.settings.negative).hint_text(hint).desired_width(f32::INFINITY).margin(Margin::ZERO).frame(egui::Frame::NONE);
+                let edit = egui::TextEdit::singleline(&mut self.settings.negative).hint_text(hint).desired_width(f32::INFINITY).margin(Margin::ZERO).align(Align2::LEFT_CENTER).frame(egui::Frame::NONE);
                 if ui.add_enabled(!writing, edit).lost_focus() {
                     self.save_settings();
                 }
