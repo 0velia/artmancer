@@ -22,7 +22,7 @@ powershell -ExecutionPolicy Bypass -File tools\build.ps1 -Cuda $env:CUDA_PATH
 powershell -ExecutionPolicy Bypass -File tools\pack.ps1 -Cuda $env:CUDA_PATH
 ```
 
-The first one keeps your own folders, and with them your user name, out of the program. While you work on the code, `cargo build --release --locked -p app --features cuda` is enough, with `CUDA_COMPUTE_CAP` set to `80` and the toolkit's `bin` folder first in `Path`; with CUDA 12.8 or newer, that build also includes RTX 50 kernels. The last line puts the program, NVIDIA's libraries and all licences into `out\Artmancer`, and makes the zip.
+The first one keeps your own folders, and with them your user name, out of the program. While you work on the code, `cargo build --release --locked -p app --features cuda` is enough, with `CUDA_COMPUTE_CAP` set to `80` and the toolkit's `bin` folder first in `Path`; with CUDA 12.8 or newer, that build also includes RTX 50 kernels. The last line puts the program, NVIDIA's libraries and all licences into `out\Artmancer`, and makes two zips: one with everything, and a small one without NVIDIA's libraries for the update button. A release needs both.
 
 ## Adding another engine, for example for AMD cards
 

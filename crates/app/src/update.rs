@@ -62,6 +62,19 @@ fn can_install() -> bool {
     cfg!(windows) && beside.is_some_and(|b| b == store::home())
 }
 
+/// Takes the small zip where NVIDIA's libraries are already the right ones. `tools/pack.ps1`
+/// writes their mark into this file.
+fn smaller(mut r: Release, home: &Path) -> Release {
+    const LIBRARIES: [&str; 4] = ["cudart64_12.dll", "curand64_10.dll", "cublas64_12.dll", "cublasLt64_12.dll"];
+    let ours = fs::read_to_string(home.join("libraries.txt")).unwrap_or_default();
+    let there = LIBRARIES.iter().all(|l| home.join(l).is_file());
+    if let Some((mark, zip)) = r.small.take().filter(|s| there && ours.lines().next().map(str::trim) == Some(&s.0)) {
+        store::log(&format!("update: the libraries stay ({mark})"));
+        r.zip = Some(zip);
+    }
+    r
+}
+
 fn package(zip: &RemoteFile) -> Model {
     Model { repo: REPO.into(), commit: String::new(), files: vec![zip.clone()] }
 }
@@ -184,7 +197,7 @@ impl Update {
     #[cfg(debug_assertions)]
     pub fn demo(&mut self, mode: &str) {
         let zip = RemoteFile { path: "artmancer-0.99.0-windows.zip".into(), size: 681_551_797, sha256: "0".repeat(64), elsewhere: None, url: None };
-        let r = Release { version: "0.99.0".into(), page: format!("https://github.com/{REPO}/releases"), zip: Some(zip) };
+        let r = Release { version: "0.99.0".into(), page: format!("https://github.com/{REPO}/releases"), zip: Some(zip), small: None };
         *self = match mode {
             "updated" => Self::Ready(r),
             "updating" => Self::Installing(r, channel().1),
@@ -198,7 +211,7 @@ impl App {
     pub fn tend_update(&mut self, ctx: &egui::Context) {
         let next = match &self.update {
             Update::Asking(answer) => match answer.try_recv() {
-                Ok(Ok(r)) if newer(&r.version, store::VERSION) => Update::Offer(r),
+                Ok(Ok(r)) if newer(&r.version, store::VERSION) => Update::Offer(smaller(r, store::home())),
                 Ok(Ok(_)) => Update::Newest,
                 Ok(Err(e)) => Update::Failed(e),
                 Err(_) => return,
@@ -310,6 +323,23 @@ mod tests {
         assert!(newer("0.28.0", "0.27.9") && newer("0.27.10", "0.27.9") && newer("1.0.0", "0.99.0"));
         assert!(newer("0.27.1", "0.27.1 test 2"));
         assert!(!newer("0.27.1", "0.27.1") && !newer("0.27.0", "0.27.1 test 1") && !newer("next", "0.27.1"));
+    }
+
+    #[test]
+    fn takes_the_small_zip_only_with_the_right_libraries() {
+        let (home, _) = old_home("small");
+        let file = |name: &str| RemoteFile { path: name.into(), size: 1, sha256: String::new(), elsewhere: None, url: None };
+        let r = Release { version: "1.0.0".into(), page: String::new(), zip: Some(file("large")), small: Some(("1a2b".into(), file("small"))) };
+        let taken = || smaller(r.clone(), &home).zip.unwrap().path;
+        fs::write(home.join("libraries.txt"), "1a2b\r\nmore").unwrap();
+        assert_eq!(taken(), "large");
+        for l in ["cudart64_12.dll", "curand64_10.dll", "cublas64_12.dll", "cublasLt64_12.dll"] {
+            fs::write(home.join(l), "x").unwrap();
+        }
+        assert_eq!(taken(), "small");
+        fs::write(home.join("libraries.txt"), "ffff").unwrap();
+        assert_eq!(taken(), "large");
+        fs::remove_dir_all(home).unwrap();
     }
 
     fn zip_with(path: &Path, files: &[(&str, &str)]) {

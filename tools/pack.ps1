@@ -25,9 +25,13 @@ New-Item -ItemType Directory "$to\models", "$to\licences" | Out-Null
 Copy-Item "target\release\artmancer.exe" "$to\Artmancer.exe"
 Copy-Item "CHANGELOG.md" "$to\What is new.txt"
 Copy-Item "docs\put-models-here.txt" "$to\models\Put models here.txt"
-foreach ($dll in "cudart64_12.dll", "curand64_10.dll", "cublas64_12.dll", "cublasLt64_12.dll") {
-    Copy-Item "$Cuda\bin\$dll" $to
-}
+$libraries = "cudart64_12.dll", "curand64_10.dll", "cublas64_12.dll", "cublasLt64_12.dll"
+foreach ($dll in $libraries) { Copy-Item "$Cuda\bin\$dll" $to }
+# The update button (update.rs) fetches the small zip when this mark is still the same.
+$sums = ($libraries | ForEach-Object { (Get-FileHash "$to\$_").Hash }) -join ""
+$sha = [Security.Cryptography.SHA256]::Create()
+$mark = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::ASCII.GetBytes($sums))).Replace("-", "").Substring(0, 8).ToLower()
+Set-Content "$to\libraries.txt" @($mark, "Tells the update button which of NVIDIA's libraries are here.") -Encoding ASCII
 
 $licences = @{
     "crates\flash\LICENSE"                                 = "flash-attention"
@@ -49,10 +53,16 @@ Copy-Item $nvidia "$to\licences\NVIDIA-CUDA-LICENSE.txt"
 
 if (-not $NoZip) {
     $zip = "out\artmancer-$version-windows.zip"
-    if (Test-Path $zip) { throw "$zip is already there. Move it away first." }
-    # Windows' own tar, not one that comes with Git: only this one makes zips.
-    & "$env:SystemRoot\System32\tar.exe" -a -c -f $zip -C out Artmancer
-    if ($LASTEXITCODE) { throw "tar ended with $LASTEXITCODE" }
-    "$zip  $([math]::Round((Get-Item $zip).Length / 1MB)) MB  SHA-256 $((Get-FileHash $zip).Hash.ToLower())"
+    # Both go to the release. People take the first, the update button mostly the second.
+    $small = "out\artmancer-$version-update-$mark.zip"
+    $without = $libraries | ForEach-Object { "--exclude"; "Artmancer/$_" }
+    foreach ($z in @(@($zip, @()), @($small, $without))) {
+        $name, $leave = $z
+        if (Test-Path $name) { throw "$name is already there. Move it away first." }
+        # Windows' own tar, not one that comes with Git: only this one makes zips.
+        & "$env:SystemRoot\System32\tar.exe" -a -c -f $name @leave -C out Artmancer
+        if ($LASTEXITCODE) { throw "tar ended with $LASTEXITCODE" }
+        "$name  $([math]::Round((Get-Item $name).Length / 1MB)) MB  SHA-256 $((Get-FileHash $name).Hash.ToLower())"
+    }
 }
 Get-ChildItem $to -File | ForEach-Object { "{0,-24}{1,8:N0} MB" -f $_.Name, ($_.Length / 1MB) }

@@ -246,6 +246,9 @@ pub struct Release {
     pub page: String,
     /// The Windows zip, with the checksum that GitHub worked out when it was put there.
     pub zip: Option<RemoteFile>,
+    /// The same without NVIDIA's libraries, which are most of it, and the mark of the
+    /// libraries that it needs to find.
+    pub small: Option<(String, RemoteFile)>,
 }
 
 /// Asks GitHub for the newest release of `repo`, such as `0velia/artmancer`. Test releases
@@ -264,16 +267,22 @@ pub fn latest_release(repo: &str) -> Result<Release, String> {
 
 fn release(text: &str) -> Option<Release> {
     let r: serde_json::Value = serde_json::from_str(text).ok()?;
-    let zip = r["assets"].as_array()?.iter().find_map(|a| {
+    let files: Vec<RemoteFile> = r["assets"].as_array()?.iter().filter_map(|a| {
         let (name, url) = (a["name"].as_str()?, a["browser_download_url"].as_str()?);
         let sha256 = a["digest"].as_str()?.strip_prefix("sha256:")?;
         // The name becomes a file, so nothing that leads to another folder.
-        let plain = name.ends_with("-windows.zip") && !name.contains(['/', '\\', ':']);
+        let plain = name.ends_with(".zip") && !name.contains(['/', '\\', ':']);
         let sound = sha256.len() == 64 && sha256.bytes().all(|b| b.is_ascii_hexdigit()) && url.starts_with("https://github.com/");
         let size = a["size"].as_u64()?;
         (plain && sound).then(|| RemoteFile { path: name.into(), size, sha256: sha256.to_lowercase(), elsewhere: None, url: Some(url.into()) })
+    }).collect();
+    let zip = files.iter().find(|f| f.path.ends_with("-windows.zip")).cloned();
+    // artmancer-0.28.1-update-1a2b3c4d.zip
+    let small = files.iter().find_map(|f| {
+        let mark = f.path.strip_suffix(".zip")?.rsplit_once("-update-")?.1;
+        Some((mark.to_string(), f.clone()))
     });
-    Some(Release { version: r["tag_name"].as_str()?.trim_start_matches('v').into(), page: r["html_url"].as_str()?.into(), zip })
+    Some(Release { version: r["tag_name"].as_str()?.trim_start_matches('v').into(), page: r["html_url"].as_str()?.into(), zip, small })
 }
 
 enum Stop {
