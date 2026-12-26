@@ -7,6 +7,8 @@ use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
 
+use crate::app::new_seed;
+
 static ALL: LazyLock<All> = LazyLock::new(|| serde_json::from_str(include_str!("../assets/costumes.json")).expect("checked by a test"));
 
 #[derive(Deserialize)]
@@ -63,6 +65,73 @@ impl Kind {
     }
 }
 
+/// Whom a costume is made for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Whom {
+    Woman,
+    Man,
+}
+
+impl Whom {
+    /// Those in the prompt. Nobody in particular when it names both or neither.
+    pub fn in_words(text: &str) -> Option<Self> {
+        const WOMAN: [&str; 38] = [
+            "woman", "women", "girl", "girls", "lady", "ladies", "female", "she", "her", "hers", "herself", "queen", "princess", "empress", "duchess", "goddess", "heroine",
+            "actress", "waitress", "mermaid", "nun", "mother", "mom", "grandmother", "grandma", "sister", "daughter", "aunt", "wife", "bride", "girlfriend", "businesswoman",
+            "wanita", "perempuan", "cewek", "gadis", "ibu", "nenek",
+        ];
+        const MAN: [&str; 38] = [
+            "man", "men", "boy", "boys", "gentleman", "gentlemen", "male", "guy", "guys", "he", "him", "his", "himself", "king", "prince", "emperor", "duke", "waiter",
+            "father", "dad", "grandfather", "grandpa", "brother", "son", "uncle", "husband", "groom", "boyfriend", "businessman", "fisherman", "bloke", "dude",
+            "pria", "lelaki", "laki", "cowok", "bapak", "kakek",
+        ];
+        const USUAL: [&str; 7] = ["Black", "White", "Red", "Silver", "Big", "Dark", "Ice"];
+        let words: Vec<&str> = text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+        let small: Vec<String> = words.iter().map(|w| w.to_lowercase()).collect();
+        let has = |list: &[&str]| small.iter().any(|w| list.contains(&w.as_str()));
+        let (mut woman, mut man) = (has(&WOMAN), has(&MAN));
+        // Known characters. A name of one word can be a usual word too, such as King or Fire.
+        for c in &ALL.cosplay {
+            let name: Vec<&str> = c.name.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+            let there = match name.as_slice() {
+                [] => false,
+                [one] => words.contains(one) && (one.len() > 4 || one.contains(|c: char| c.is_ascii_digit())),
+                // A train is not A-Train, and a black cat not Black Cat.
+                several if several.iter().any(|w| w.len() == 1) || USUAL.contains(&several[0]) => words.windows(several.len()).any(|w| w == several),
+                several => small.windows(several.len()).any(|w| w.iter().zip(several).all(|(a, b)| *a == b.to_lowercase())),
+            };
+            if there {
+                woman |= c.who == "f";
+                man |= c.who == "m";
+            }
+        }
+        match (woman, man) {
+            (true, false) => Some(Whom::Woman),
+            (false, true) => Some(Whom::Man),
+            _ => None,
+        }
+    }
+
+    /// The described person's.
+    pub fn called(gender: &str) -> Option<Self> {
+        let is = |what: &str| gender.split(' ').any(|w| w == what);
+        if is("woman") || is("female") {
+            Some(Whom::Woman)
+        } else if is("man") || is("male") {
+            Some(Whom::Man)
+        } else {
+            None
+        }
+    }
+
+    fn mark(self) -> &'static str {
+        match self {
+            Whom::Woman => "f",
+            Whom::Man => "m",
+        }
+    }
+}
+
 /// What the user chose.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Wish {
@@ -88,6 +157,12 @@ pub struct Worn {
 impl Costume {
     pub fn group(&self) -> &'static str {
         ALL.groups.get(self.group).map_or("", |g| g)
+    }
+
+    /// Whether one of its versions is for them.
+    fn has_for(&self, whom: Whom) -> bool {
+        let fits = |who: &String| who.is_empty() || who == whom.mark();
+        if self.whose.is_empty() { fits(&self.who) } else { self.whose.iter().any(fits) }
     }
 
     fn worn(&self, dice: &mut impl FnMut(usize) -> usize) -> Worn {
@@ -284,6 +359,28 @@ impl Outfit {
         Outfit { kind, wish, name, seed }
     }
 
+    /// Any that is made for them, or for everyone.
+    pub fn any_for(kind: Kind, whom: Option<Whom>, not: &mut Vec<String>) -> Self {
+        let any = |not: &mut Vec<String>| Self::new(kind, Wish::Any(None), new_seed(), not);
+        let Some(whom) = whom else { return any(not) };
+        let mut left: Vec<_> = kind.all().iter().filter(|c| c.has_for(whom) && !not.contains(&c.name)).collect();
+        if left.is_empty() {
+            not.retain(|n| kind.all().iter().all(|c| c.name != *n));
+            left = kind.all().iter().filter(|c| c.has_for(whom)).collect();
+        }
+        let Some(c) = left.get(crate::lists::dice(new_seed())(left.len())) else { return any(not) };
+        not.push(c.name.clone());
+        // The seed decides which version it is, and some have one for each.
+        let one = || Outfit { kind, wish: Wish::Any(None), name: c.name.clone(), seed: new_seed() };
+        (0..200).map(|_| one()).find(|o| o.suits(Some(whom))).unwrap_or_else(one)
+    }
+
+    /// Whether it is for them, or for everyone.
+    pub fn suits(&self, whom: Option<Whom>) -> bool {
+        let who = self.worn().who;
+        who.is_empty() || whom.is_none_or(|w| who == w.mark())
+    }
+
     /// The next one, if chance decides.
     pub fn roll(&mut self, seed: u32, not: &mut Vec<String>) {
         *self = Self::new(self.kind, self.wish.clone(), seed, not);
@@ -336,6 +433,27 @@ mod tests {
             }
         }
         assert!(not.is_empty());
+    }
+
+    #[test]
+    fn knows_whom_a_costume_is_for() {
+        for (words, whom) in [
+            ("a woman on a train", Some(Whom::Woman)), ("a train at night", None), ("a black cat", None), ("Black Cat", Some(Whom::Woman)), ("She laughs", Some(Whom::Woman)), ("ada wong from resident evil, reclining", Some(Whom::Woman)),
+            ("2B in a dining car", Some(Whom::Woman)), ("an old man with a manga", Some(Whom::Man)), ("seorang pria di kereta", Some(Whom::Man)),
+            ("2 robots, a duck", None), ("a man and a woman", None), ("crash test dummy, human size, fire", None), ("", None),
+        ] {
+            assert_eq!(Whom::in_words(words), whom, "{words}");
+        }
+        assert_eq!((Whom::called("transgender woman"), Whom::called("man"), Whom::called("androgynous person")), (Some(Whom::Woman), Some(Whom::Man), None));
+        for kind in [Kind::Archetype, Kind::Cosplay] {
+            for (whom, other) in [(Whom::Woman, "m"), (Whom::Man, "f")] {
+                let mut not = Vec::new();
+                for _ in 0..300 {
+                    let o = Outfit::any_for(kind, Some(whom), &mut not);
+                    assert!(o.worn().who != other, "{}", o.name);
+                }
+            }
+        }
     }
 
     #[test]

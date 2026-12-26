@@ -6,7 +6,7 @@ use std::time::Instant;
 use eframe::egui::{self, Align, Color32, FontId, Layout, Pos2, Rect, Sense, TextureHandle, Vec2};
 
 use crate::app::{choice_row, dropdown, new_seed, switch};
-use crate::costume::{Kind, Outfit, Recipe, Wish};
+use crate::costume::{Kind, Outfit, Recipe, Whom};
 use crate::lists::Lists;
 use crate::person::Character;
 use crate::styles::Style;
@@ -103,6 +103,11 @@ pub struct Gambit {
     dealt: Option<Instant>,
     /// The user's own character and outfit are not for the cards.
     aside: bool,
+    /// Whom the costumes are for, and what that was read from.
+    whom: Option<Whom>,
+    read: Option<(String, Character)>,
+    /// Any costume for anybody.
+    mixed: bool,
     /// A card came back, so the table should be in sight.
     look: bool,
 }
@@ -191,8 +196,8 @@ impl Gambit {
             };
             let who = match (idea, deck) {
                 (Some(idea), _) => Who::Idea(idea),
-                (None, Deck::Only(kind)) => Who::Outfit(Outfit::new(kind, Wish::Any(None), new_seed(), &mut self.used)),
-                (None, _) => Who::Outfit(Outfit::new(Kind::Archetype, Wish::Any(None), new_seed(), &mut self.used)),
+                (None, Deck::Only(kind)) => Who::Outfit(Outfit::any_for(kind, self.whom, &mut self.used)),
+                (None, _) => Who::Outfit(Outfit::any_for(Kind::Archetype, self.whom, &mut self.used)),
             };
             self.cards.push(Card { who, style, picked: false, picture: None });
         }
@@ -224,14 +229,37 @@ impl Gambit {
         }
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, styles: &[&'static Style], lists: &Lists, who: &Character) {
+    /// Other costumes for the cards that nobody picked, once it is clear whom they are for.
+    fn look_whom(&mut self, words: &str, who: &Character) {
+        let who = Character { on: who.on && !self.aside, ..who.clone() };
+        if self.read.as_ref().is_some_and(|(w, c)| w == words && *c == who) {
+            return;
+        }
+        self.whom = who.whom(words).filter(|_| !self.mixed);
+        self.read = Some((words.into(), who));
+        for card in self.cards.iter_mut().filter(|c| !c.picked) {
+            if let Who::Outfit(o) = &mut card.who {
+                if !o.suits(self.whom) {
+                    *o = Outfit::any_for(o.kind, self.whom, &mut self.used);
+                    // It may show what was made with the one before.
+                    card.picture = None;
+                }
+            }
+        }
+    }
+
+    /// `words` are the user's own.
+    pub fn show(&mut self, ui: &mut egui::Ui, styles: &[&'static Style], lists: &Lists, who: &Character, words: &str) {
         const HEAD: f32 = 36.0;
         const GAP: f32 = 6.0;
+        // Not while they are being used.
+        let idle = self.played.is_none();
+        if idle {
+            self.look_whom(words, who);
+        }
         if self.cards.is_empty() {
             self.deal(styles, lists);
         }
-        // Not while they are being used.
-        let idle = self.played.is_none();
         let wide = ui.available_width();
         ui.allocate_ui_with_layout(Vec2::new(wide, HEAD), Layout::right_to_left(Align::Center), |ui| {
             if deal_button(ui, idle) {
@@ -297,6 +325,12 @@ impl Gambit {
             egui::Popup::menu(&button).align(egui::RectAlign::BOTTOM_START).gap(6.0).show(|ui| {
                 ui.set_width(300.0);
                 ui.spacing_mut().item_spacing.y = 2.0;
+                let mut fitting = !self.mixed;
+                let hint = "With a woman in your prompt, or as your character, the cards only bring costumes for women and for everyone. The same goes for men. Off, anybody wears anything.";
+                if switch(ui, &mut fitting, true, "Match outfits to gender", "Match outfits to gender").on_hover_text(hint).changed() {
+                    // Read again, with the next look.
+                    (self.mixed, self.read) = (!fitting, None);
+                }
                 egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                     let decks = [Deck::All, Deck::Only(Kind::Archetype), Deck::Only(Kind::Cosplay)];
                     let own = lists.own.iter().map(|o| Deck::Own(o.name.clone()));
@@ -367,6 +401,7 @@ fn one(ui: &mut egui::Ui, i: usize, card: &mut Card, own: Option<&str>, area: Re
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::costume::Wish;
     use crate::lists::Own;
     use crate::styles::Library;
 
@@ -384,6 +419,12 @@ mod tests {
         g.play(2);
         assert!(g.played().is_none());
         g.end();
+        // Those that were picked stay, the others change for whoever is in the prompt.
+        let kept = g.cards[2].name().to_string();
+        g.look_whom("a woman", &Character::default());
+        assert!(g.cards[2].name() == kept && g.cards.iter().filter(|c| !c.picked).all(|c| c.outfit().is_none_or(|o| o.suits(Some(Whom::Woman)))));
+        g.look_whom("a duck", &Character::default());
+        assert!(g.whom.is_none());
         // The card of an image comes back once, in the same clothes, and alone.
         let outfit = Outfit::new(Kind::Archetype, Wish::Any(None), 7, &mut Vec::new());
         let mut recipe = Recipe { outfit: Some(outfit.clone()), style: Some(styles[3].id.clone()), ..Recipe::default() };

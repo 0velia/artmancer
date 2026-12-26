@@ -2429,7 +2429,7 @@ impl App {
         ui.add_space(14.0);
         let shown = self.styles.as_ref().map(|p| p.matching(&self.library, &self.settings.favourite_styles)).filter(|s| !s.is_empty());
         let styles = shown.unwrap_or_else(|| self.library.styles.clone());
-        self.gambit.show(ui, &styles, &self.lists, &self.settings.character);
+        self.gambit.show(ui, &styles, &self.lists, &self.settings.character, self.idea.as_ref().unwrap_or(&self.prompt));
     }
 
     fn upscale_choices(&mut self, ui: &mut egui::Ui) {

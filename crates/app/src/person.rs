@@ -6,7 +6,7 @@ use eframe::egui::{self, Align, FontId, Layout, Margin, Rect, RichText, Sense, V
 use serde::{Deserialize, Serialize};
 
 use crate::app::{action, choice_row, dropdown, icon_button, line, new_seed, switch};
-use crate::costume::{Kind, Outfit, Wish};
+use crate::costume::{Kind, Outfit, Whom, Wish};
 use crate::{icons, theme};
 
 /// Every field, with a name that fits in front of its choice.
@@ -218,6 +218,20 @@ impl Character {
     /// Whether there is anything of the user's own for Gambit's cards.
     pub fn for_cards(&self) -> bool {
         self.on || self.has_own_outfit()
+    }
+
+    /// Whom the cards should bring costumes for: the described person, or whoever is in the
+    /// prompt.
+    pub fn whom(&self, words: &str) -> Option<Whom> {
+        if !self.on {
+            return Whom::in_words(words);
+        }
+        match self.order.picks.get("gender")? {
+            Pick::Fixed(gender) => Whom::called(gender),
+            // Another one for each image.
+            Pick::Random if self.every => None,
+            Pick::Random => Whom::called(self.order.person().get("gender")?),
+        }
     }
 
     /// What is worn on a card with this costume: the user's own choice comes first.

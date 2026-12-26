@@ -183,6 +183,8 @@ The same dummy with two other cards, and nearly the same few words, `white facel
 
 **Your own character on the cards.** Choose an archetype, a cosplay or a character in the Character panel, and a switch **Use my character** or **Use my outfit** appears above the cards. On, every card uses your choice and brings what you left open: the style, and a costume if you chose no clothes. Off, the cards decide everything. A RefMod always wears what the card brings.
 
+**Outfits matched by gender.** When your prompt says who is in it, such as `a woman`, `he` or `Ada Wong`, or when you described a character, the cards on the table change to costumes made for them or for everyone. Two robots and a duck may wear anything. For a woman in a groom's suit, switch off **Match outfits to gender** in the deck's menu.
+
 **A look you want to keep?** Right-click an image and choose **Play this card again**. Its costume and style are back on the table, picked and ready, and so is your own character if there was one. Then type what happens next: the look stays, and the scene is new. This works for every image from 0.29.0 on that was made with a style and a costume or character.
 
 **Deal** throws eight new cards. The menu beside "Pick one or more from" changes the deck: only archetypes, only cosplay, or one of your own lists. The styles come from what the Styles panel shows, so choose your favourites there to play with only those.
