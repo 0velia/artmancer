@@ -210,7 +210,11 @@ impl Worker {
                     tell(News::ModelLoaded(None));
                     krea2::laps::take_notes().iter().for_each(|n| log(&format!("         {n}")));
                     log(&format!("failed: {e}"));
-                    News::Failed(format!("{what}: {e}"))
+                    if e.is_full() {
+                        News::Failed(format!("{what}: your graphics card ran out of memory. Make the image smaller, such as 832 x 1248, and larger afterwards with Upscale. Reference images and RefMods need memory too."))
+                    } else {
+                        News::Failed(format!("{what}: {e}"))
+                    }
                 }));
             }
         });

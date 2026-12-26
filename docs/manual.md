@@ -217,9 +217,11 @@ RefMods work with **Qwen Image 2.1**, **FLUX.2 Klein** and **Krea 2**. With anot
 **Use one**
 
 1. Click its card. A second click takes it off again.
-2. Write your prompt. For a character, use the name: `Old Knight eats noodles at a street stall`. For a hairstyle or clothes, say who has them: `a woman reading on a train`. For light or a style, write only what the image should show.
+2. Write your prompt. **A character's name must be in your prompt:** `Old Knight eats noodles at a street stall`. For a hairstyle or clothes, say who has them: `a woman reading on a train`. For light or a style, write only what the image should show.
 3. Press Generate.
 
+- **Without the name, somebody else can appear.** The model then reads "a woman" and may draw any woman. The app reminds you below the RefMod, and **Put the name in** writes it for you. This counts for every model.
+- **In Gambit too.** Name the character in the prompt: `Old Knight on a rooftop at night`. Only when the prompt is empty, or when you described a character in the Character panel, the app writes the name by itself.
 - **The slider** sets how long the RefMod is looked at while the image is made. 1 is until the end, and right for most. At 0.8, the last part of the way follows only your prompt, which gives more freedom. Below 0.7, little of the RefMod is left.
 - **Good pictures matter most:** 5 good ones are better than 10 bad ones. Take sharp ones of about 1000 × 1000 pixels or more, where the face is easy to see. The app marks those that are small.
 - **Three angles make a good character:** from the front, in profile, and a close-up of the face. The other pictures are up to you.
@@ -252,7 +254,7 @@ Then, for each character:
 
 1. Choose **Krea 2** in the Model line, and click the card of your RefMod.
 2. Below its name, click **Keep the same face, adds a LoRA**. The LoRA now stands in the LoRA line, at 1.00. If you don't see this button, look at the LoRA line: it may be there already.
-3. Write what the character does and where, with the name: `Bram cooks noodles at a night market, neon light`. Leave the face and hair out. The RefMod has them.
+3. Write what the character does and where. **The name of the RefMod must be in the prompt**, also in Gambit: `Bram cooks noodles at a night market, neon light`. Leave the face and hair out. The RefMod has them.
 4. Press Generate.
 
 **Only the first picture counts.** Krea 2 looks at that one and leaves the others. Make it a sharp one from the front, with the whole face, soft light and nobody else in it. With several good pictures from different sides, Qwen Image 2.1 or FLUX.2 Klein get more out of your RefMod.
@@ -261,6 +263,7 @@ Then, for each character:
 
 | What you see | What helps |
 |---|---|
+| Somebody else | The name of the RefMod is missing in the prompt. Click **Put the name in** |
 | Someone similar, but not the same person | The LoRA isn't on. Click **Keep the same face, adds a LoRA**, and leave it at 1.00 |
 | The button isn't there, and no LoRA either | Artmancer hasn't found the file. It must have `edit` in its name, and lie in one of the folders in Settings, **Folders** |
 | Noise or a broken image | Two editing LoRAs are on at the same time. Take one off |
@@ -268,6 +271,7 @@ Then, for each character:
 | The same clothes every time | Name others: `wearing a red raincoat` |
 | The face is still off | Use a better first picture: larger, sharper, from the front. Or try another seed |
 | Worse in large images | The LoRA's maker advises 2 megapixels at most, such as 1664 × 1216. Make it larger afterwards with [Upscale](#upscaling) |
+| Out of memory | Make the image smaller, such as 832 × 1248, and larger afterwards with [Upscale](#upscaling) |
 | It takes longer | That's normal with the LoRA, because Krea 2 looks at your picture in every step. Smaller images suffer less |
 
 There is no slider for a RefMod with Krea 2.

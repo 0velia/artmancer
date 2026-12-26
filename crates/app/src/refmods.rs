@@ -387,6 +387,22 @@ pub fn told(prompt: &str, name: &str, kind: Kind, first: usize, count: usize) ->
     format!("{line} {}", prompt.trim())
 }
 
+/// Whether the prompt says the name, in whole words. Capitals don't matter.
+pub fn says(prompt: &str, name: &str) -> bool {
+    let words = |s: &str| s.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect::<Vec<_>>();
+    let (prompt, name) = (words(prompt), words(name));
+    name.is_empty() || prompt.windows(name.len()).any(|w| w == name)
+}
+
+/// The description of a person with their name in it.
+pub fn introduced(words: &str, name: &str) -> String {
+    const OF: &str = "portrait of ";
+    match words.split_once(OF) {
+        Some((before, who)) => format!("{before}{OF}{name}, {who}"),
+        None => format!("{name}, {words}"),
+    }
+}
+
 /// What the model that writes prompts must know of a RefMod. It can't see the pictures, and
 /// would make up another face for them.
 pub fn for_writer(name: &str, kind: Kind) -> String {
@@ -403,6 +419,16 @@ pub fn for_writer(name: &str, kind: Kind) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_the_name_in_the_prompt() {
+        assert!(says("At night, old knight's horse", "Old Knight"));
+        assert!(says("Bram eats noodles", " Bram "));
+        assert!(!says("a brambleberry pie", "Bram"));
+        assert!(!says("", "Bram"));
+        assert_eq!(introduced("A photograph, portrait of a man, he laughs.", "Bram"), "A photograph, portrait of Bram, a man, he laughs.");
+        assert_eq!(introduced("a man dressed as a pirate", "Bram"), "Bram, a man dressed as a pirate");
+    }
 
     fn folder(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("refmods-{name}-{}", std::process::id()));

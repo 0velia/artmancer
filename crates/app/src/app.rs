@@ -1338,8 +1338,23 @@ impl App {
         serde_json::to_string(&recipe).unwrap_or_default()
     }
 
+    /// The character of the RefMod in use, which the prompt has to name.
+    fn refmod_name(&self) -> Option<&str> {
+        let r = self.refmod().filter(|r| r.kind == refmods::Kind::Character)?;
+        (self.refmod_pictures() > 0).then(|| r.name.trim())
+    }
+
+    /// Whether the prompt has words, but not the name of the RefMod's character.
+    fn misses_name(&self) -> bool {
+        let words = self.own_words();
+        !words.trim().is_empty() && !self.has_person() && !self.names_pictures() && self.refmod_name().is_some_and(|n| !refmods::says(words, n))
+    }
+
     fn dressed(&self, words: &str) -> String {
         let style = self.style();
+        // With nothing else to go by, the picture is of whoever the RefMod shows.
+        let name = self.refmod_name();
+        let words = if words.trim().is_empty() && !self.has_person() { name.unwrap_or(words) } else { words };
         let words = match self.gambit.played().and_then(|c| c.words()) {
             // An idea of the user's own, so it stands as it is.
             Some(idea) if words.trim().is_empty() => idea.to_string(),
@@ -1348,6 +1363,11 @@ impl App {
         };
         let who = Character { on: self.has_person(), ..self.settings.character.clone() };
         let words = who.words(&words, style.is_some(), self.outfit(), self.references.is_empty() && self.refmod().is_none());
+        // The described person and the one of the RefMod are the same.
+        let words = match name.filter(|n| self.has_person() && !refmods::says(&words, n)) {
+            Some(name) => refmods::introduced(&words, name),
+            None => words,
+        };
         style.map_or(words.clone(), |s| s.prompt(&words))
     }
 
@@ -3226,6 +3246,13 @@ impl App {
                     if used > 0 {
                         let numbers = if used == 1 { name_of(loaded + 1) } else { format!("{} to {}", name_of(loaded + 1), name_of(loaded + used)) };
                         about.on_hover_text(format!("In your prompt they are {numbers}, but you don't need to name them."));
+                    }
+                    if self.misses_name() {
+                        ui.label(theme::muted("Its name isn't in your prompt").color(theme::WARN));
+                        let hint = format!("Write {} where you say who does what. Without the name, somebody else can appear. This puts it at the start.", r.name.trim());
+                        if action(ui, &icons::WRITE, "Put the name in", true).on_hover_text(hint).clicked() {
+                            self.prompt = format!("{}, {}", r.name.trim(), self.prompt.trim_start());
+                        }
                     }
                     let krea = self.family() == Family::Krea2;
                     if used > 0 && !krea {
