@@ -221,7 +221,7 @@ pub struct App {
     remembered: BTreeMap<Part, PathBuf>,
     /// What is typed above the open list, and the button it belongs to.
     search: Option<(egui::Id, String)>,
-    show_settings: bool,
+    pub show_settings: bool,
     page: Page,
     pub downloads: Downloads,
     pub update: Update,
