@@ -507,9 +507,13 @@ pub fn with_name(prompt: &str, name: &str) -> String {
     }
 }
 
-/// The description of a person with their name in it.
+/// The description of a person with their name in it. Where the user chose no framing, it only says
+/// "portrait", and that alone made every image a close-up.
 pub fn introduced(words: &str, name: &str) -> String {
     const OF: &str = "portrait of ";
+    if let Some((before, who)) = words.split_once(&format!(", {OF}")) {
+        return format!("{before} of {name}, {who}");
+    }
     match words.split_once(OF) {
         Some((before, who)) => format!("{before}{OF}{name}, {who}"),
         None => format!("{name}, {words}"),
@@ -540,7 +544,8 @@ mod tests {
         assert!(!says("a brambleberry pie", "Bram"));
         assert!(!says("", "Bram"));
         assert!(is_only("", "Bram") && is_only(" old knight. ", "Old Knight") && !is_only("Bram runs", "Bram") && !is_only("a duck", "Old Knight"));
-        assert_eq!(introduced("A photograph, portrait of a man, he laughs.", "Bram"), "A photograph, portrait of Bram, a man, he laughs.");
+        assert_eq!(introduced("A photograph, portrait of a man, he laughs.", "Bram"), "A photograph of Bram, a man, he laughs.");
+        assert_eq!(introduced("A photograph, full-body portrait of a man, he laughs.", "Bram"), "A photograph, full-body portrait of Bram, a man, he laughs.");
         assert_eq!(introduced("a man dressed as a pirate", "Bram"), "Bram, a man dressed as a pirate");
     }
 

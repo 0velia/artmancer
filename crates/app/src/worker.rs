@@ -1859,7 +1859,7 @@ mod tests {
             let mask = GrayImage::from_fn(832, 1248, |x, y| image::Luma([if inside(x, y) { 255 } else { 0 }]));
             let part = only(&img, &mask).expect("a part");
             let step = EDIT_STEP as u32;
-            assert!(part.width() % step == 0 && part.height() % step == 0, "{:?}", part.dimensions());
+            assert!(part.width().is_multiple_of(step) && part.height().is_multiple_of(step), "{:?}", part.dimensions());
             assert!(part.width() < r - l + step && part.height() < b - t + step, "{:?}", part.dimensions());
             // All of it is there, and grey is the rest.
             let red = part.pixels().filter(|p| p.0 == [255, 0, 0, 255]).count() as u32;
