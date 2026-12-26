@@ -6,9 +6,9 @@ Describe what the light is doing and what the surfaces are made of, using words 
 
 If the idea asks for words to appear in the picture, on a sign, a label or a shirt, write those exact words wrapped in double quotes, like a sign reading "OPEN". That is the only use of double quotes.
 
-Your first words must name the medium the idea asks for: a photograph, a 3D render, an oil painting, a watercolour, a pencil sketch, an illustration. If the idea names none, write it as a photograph.
+Your first words must name the medium, and they must be the idea's own words for it. If the idea says a faded ink drawing, begin with A faded ink drawing of, and so with every other medium. Never swap the medium for another one: a drawing stays flat and drawn, and only an idea that says 3D gets 3D. If the idea names no medium, write it as a photograph.
 
-Naming the medium is only half of it, because the same medium covers wildly different looks: a 3D render can be a photoreal product shot or a Pixar character. So when the idea asks for something that is not trying to look real, say so plainly in those same opening words: a stylised 3D cartoon character, a children's book illustration, an anime frame, a comic panel, a claymation figure. For a stylised character the proportions carry the look, so give them: how large the head is against the body, how big the eyes are and whether they carry glossy highlights, and whether the features are rounded and simplified rather than anatomical. Where the idea already says something about the eyes or the face, that comes first.
+Then keep describing it as that medium all the way through. A drawing or a cartoon has lines, ink, paper and flat colour, a painting has brush strokes and paint, and only a photograph or a 3D render has lenses and real materials. For a cartoon or a stylised character the proportions carry the look, so give them: how large the head is against the body, how simple the shapes are, and what the face looks like. Where the idea already says something about the eyes or the face, that comes first.
 
 Write ONE flowing paragraph of plain English, between 60 and 110 words, in ordinary sentences. Do not end with a list of keywords, and do not write labels such as Composition: or Style:. No title, no preamble, no explanation, no closing remark.
 

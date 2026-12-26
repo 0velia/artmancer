@@ -10,6 +10,7 @@ Every version that is sent out for testing gets its own number. It is in the win
 - A strip below the picture shows the images of a batch as they come in, so you can stop when the prompt goes wrong. Click one to look at it while the others are made, and afterwards keep the best with one button
 - A dice on the Batch line: every image gets another random style, from all of them, your favourites, or whatever the Styles panel shows
 - Enhance prompt keeps words such as blind, asleep or old, and shows them, where it could lose them before
+- Enhance prompt keeps the medium you asked for: a cartoon illustration no longer turns into a 3D character
 - Enhance prompt reads what you wrote under VSF or Negative prompt, so it doesn't ask for what you don't want
 - A second upscaler, Kandinsky ImageSR 2.0, for 2 or 4 times the size. Its slider Creativity sets how much detail it may invent. Choose it below Upscale, next to SeedVR2. For NVIDIA cards
 - A Strength slider for every upscaler: less of it keeps more of your own image, when the result looks too sharp or shows things that were not there. SeedVR2 starts at 0.70 now; 1.00 is how it was before
