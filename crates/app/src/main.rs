@@ -3,10 +3,12 @@
 
 mod app;
 mod batch;
+mod costume;
 mod credits;
 mod downloads;
 mod frame;
 mod gallery;
+mod gambit;
 mod icons;
 mod info;
 mod list_panel;

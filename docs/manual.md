@@ -10,6 +10,8 @@ Everything the app can do, from the first start to fixing problems. You need onl
 - [Better prompts](#better-prompts)
 - [Styles](#styles)
 - [Characters](#characters)
+- [Gambit: cards for days without an idea](#gambit)
+- [Words by chance](#words-by-chance)
 - [RefMods: your own characters and looks](#refmods)
 - [LoRAs](#loras)
 - [Editing an image](#editing-an-image)
@@ -147,6 +149,33 @@ Pull out **Character** on the right edge, or press Ctrl+K. It describes a person
 - Your own prompt goes in too. Use it for what the lists don't have, such as what the person is doing.
 
 The text at the bottom shows what the model will read. The same description gives you a similar person, not exactly the same face each time. For that, use a [RefMod](#refmods).
+
+### Archetypes and cosplay
+
+At the top of the Character panel are two lists for ready-made looks:
+
+- **Archetype** is a whole character with clothes and props: a pirate, a wizard, a chef.
+- **Cosplay** is the costume of a known character. Search by name, game or series. If yours isn't there, type its name and choose Use.
+
+They dress whoever is in your prompt. "Two robots and a duck" with the pirate gives you two robots and a duck dressed as pirates. With an empty prompt you get the character itself. The dice picks another one for every image, and the lock keeps the one you have.
+
+## Gambit
+
+*Just for giggles and awe.* Gambit is below the choices in Zen mode, for days without an idea:
+
+1. Type only what you want to see, or nothing at all.
+2. Click the cards you like. Each one is a character with a style.
+3. Press Generate. Every card makes one image, and then shows it.
+
+**Deal** throws eight new cards. The menu beside "Pick one or more from" changes the deck: only archetypes, only cosplay, or one of your own lists. The styles come from what the Styles panel shows, so choose your favourites there to play with only those.
+
+## Words by chance
+
+- `a {red|blue|golden} dragon` picks one of the words, and another one for each image of a batch.
+- `{2$$fog|rain|snow}` picks two of them, and `{1-3$$...}` one to three.
+- `a cat in __places__` picks a line from a list. Type `__` and a menu shows all lists.
+
+**Settings, Lists** has the lists that come with Artmancer and is the place for your own: one idea per line. Wildcard files from elsewhere (.txt) work as they are.
 
 ## RefMods
 

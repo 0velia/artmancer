@@ -6,6 +6,7 @@ use eframe::egui::{self, Align, FontId, Layout, Margin, Rect, RichText, Sense, V
 use serde::{Deserialize, Serialize};
 
 use crate::app::{action, choice_row, dropdown, icon_button, line, new_seed, switch};
+use crate::costume::{Kind, Outfit, Wish};
 use crate::{icons, theme};
 
 /// Every field, with a name that fits in front of its choice.
@@ -144,18 +145,76 @@ pub struct Character {
     /// Someone new for every image.
     pub every: bool,
     pub order: Order,
+    /// Worn by this person, or by whoever is in the prompt.
+    pub outfit: Option<Outfit>,
+    /// Names that the user typed, because they are in no list.
+    pub own: Vec<(Kind, String)>,
 }
 
 impl Default for Character {
     fn default() -> Self {
         let picks = FIRST.map(|k| (k.to_string(), Pick::Random)).into();
-        Character { on: false, every: false, order: Order { picks, seed: new_seed().into(), ..Order::default() } }
+        Character { on: false, every: false, order: Order { picks, seed: new_seed().into(), ..Order::default() }, outfit: None, own: Vec::new() }
     }
 }
 
+/// The sections that an outfit takes the place of.
+const WORN: [&str; 3] = ["Clothes", "Costume", "Accessories"];
+
 impl Character {
+    /// Whether it adds anything to the user's words.
+    pub fn counts(&self) -> bool {
+        self.on || self.outfit.is_some()
+    }
+
+    /// Whether the next image needs other words.
+    pub fn changes(&self) -> bool {
+        self.on && self.every || self.outfit.as_ref().is_some_and(Outfit::is_any)
+    }
+
+    /// The user's words with everything about the character. `styled` when a style has its
+    /// own words for the medium.
+    pub fn words(&self, words: &str, styled: bool, outfit: Option<&Outfit>) -> String {
+        let words = words.trim();
+        let Some(worn) = outfit.map(Outfit::worn) else {
+            return match (self.on, styled) {
+                (false, _) => words.to_string(),
+                (true, false) => self.order.prompt(words),
+                (true, true) => self.order.subject(words),
+            };
+        };
+        if !self.on {
+            return if words.is_empty() { worn.alone() } else { worn.on(words) };
+        }
+        let mut order = self.order.clone();
+        for (key, _) in SECTIONS.iter().filter(|s| WORN.contains(&s.0)).flat_map(|s| s.1) {
+            order.picks.remove(*key);
+        }
+        let words = worn.on(words);
+        if styled { order.subject(&words) } else { order.prompt(&words) }
+    }
+
     /// Who it is, in a few words.
     pub fn name(&self) -> String {
+        let outfit = self.outfit.as_ref().map(|o| match &o.wish {
+            Wish::This(name) => name.clone(),
+            Wish::Any(group) => match (o.kind, group) {
+                (Kind::Archetype, _) => "Random archetype".into(),
+                (_, None) => "Random cosplay".into(),
+                (_, Some(g)) => format!("Random cosplay, {g}"),
+            },
+        });
+        match outfit {
+            Some(outfit) if self.on => format!("{outfit}, {}", self.person()),
+            Some(outfit) => outfit,
+            None => self.person(),
+        }
+    }
+
+    fn person(&self) -> String {
+        if self.every {
+            return "someone new for every image".into();
+        }
         let person = self.order.person();
         let words: Vec<_> = ["hair_color", "origin_age", "gender"].iter().filter_map(|k| Some((*k, person.get(k)?.as_str()))).collect();
         let hair = words.iter().find(|w| w.0 == "hair_color").map(|w| format!(", {} hair", w.1)).unwrap_or_default();
@@ -171,6 +230,8 @@ pub struct Panel {
     /// What is typed above the open list, and the button it belongs to.
     search: Option<(egui::Id, String)>,
     open: Option<usize>,
+    /// The outfits that had their turn.
+    worn: Vec<String>,
 }
 
 impl Panel {
@@ -183,6 +244,13 @@ impl Panel {
     pub fn roll(&mut self, who: &mut Character) {
         self.before.push((who.order.seed, None));
         who.order.seed = new_seed().into();
+    }
+
+    /// Another outfit, if chance decides.
+    pub fn roll_outfit(&mut self, who: &mut Character) {
+        if let Some(o) = &mut who.outfit {
+            o.roll(new_seed(), &mut self.worn);
+        }
     }
 
     fn back(&mut self, who: &mut Character) {
@@ -207,6 +275,8 @@ impl Panel {
     /// Changes `who`. `text` is what the image will be made from.
     pub fn show(&mut self, ui: &mut egui::Ui, who: &mut Character, text: &str) {
         const TEXT: f32 = 128.0;
+        self.outfits(ui, who);
+        ui.add_space(10.0);
         ui.horizontal(|ui| {
             switch(ui, &mut who.on, true, "Use this character", "Use this character").on_hover_text("Your words go in too. They can say what the lists don't.");
         });
@@ -248,9 +318,117 @@ impl Panel {
         ui.add_space(8.0);
         egui::ScrollArea::vertical().id_salt("the text").auto_shrink(false).show(ui, |ui| {
             ui.set_max_width(ui.available_width() - 14.0);
-            let text = RichText::new(text).size(13.5).color(if who.on { theme::TEXT } else { theme::MUTED });
+            let text = RichText::new(text).size(13.5).color(if who.counts() { theme::TEXT } else { theme::MUTED });
             ui.add(egui::Label::new(text).wrap().selectable(true));
         });
+    }
+
+    /// Two lists for those who don't want to think of a character.
+    fn outfits(&mut self, ui: &mut egui::Ui, who: &mut Character) {
+        let rows = [
+            (Kind::Archetype, "Archetype", "A whole character with the right clothes and props. Whoever is in your prompt gets dressed like that, even two robots and a duck. With an empty prompt, you get the character."),
+            (Kind::Cosplay, "Cosplay", "The costume of a known character from a game, a film, an anime or a comic. Your own people keep their faces. If yours isn't in the list, type its name."),
+        ];
+        for (kind, name, hint) in rows {
+            line(ui, name, |ui| {
+                let now = who.outfit.clone().filter(|o| o.kind == kind);
+                ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
+                    match &now {
+                        Some(o) if o.is_any() => {
+                            if icon_button(ui, "Another one now", &icons::DICE).clicked() {
+                                self.roll_outfit(who);
+                            }
+                            if lock(ui, false, "Another one for every image. Click to keep this one.").clicked() {
+                                who.outfit = Some(o.kept());
+                            }
+                        }
+                        Some(_) => {
+                            if icon_button(ui, "Leave it out", &icons::CLOSE).clicked() {
+                                who.outfit = None;
+                            }
+                        }
+                        None => {
+                            if icon_button(ui, "Another one for every image", &icons::DICE).clicked() {
+                                who.outfit = Some(Outfit::new(kind, Wish::Any(None), new_seed(), &mut self.worn));
+                            }
+                        }
+                    }
+                    ui.with_layout(Layout::left_to_right(Align::TOP), |ui| {
+                        let (text, ink) = now.as_ref().map_or(("None", theme::MUTED), |o| (o.name.as_str(), theme::TEXT));
+                        let button = dropdown(ui, text, ink);
+                        if let Some(wish) = self.outfit_list(&button, kind, now.as_ref(), &mut who.own) {
+                            who.outfit = wish.map(|w| Outfit::new(kind, w, new_seed(), &mut self.worn));
+                        }
+                        button.on_hover_text(hint);
+                    });
+                });
+            });
+        }
+    }
+
+    /// Returns what was clicked: none, or a wish.
+    fn outfit_list(&mut self, button: &egui::Response, kind: Kind, now: Option<&Outfit>, own: &mut Vec<(Kind, String)>) -> Option<Option<Wish>> {
+        const ROW: f32 = 30.0;
+        let mut picked = None;
+        let popup = egui::Popup::menu(button).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).align(egui::RectAlign::BOTTOM_START).gap(6.0);
+        let shown = popup.show(|ui| {
+            ui.set_width(420.0);
+            let new = self.search.as_ref().is_none_or(|(id, _)| *id != button.id);
+            if new {
+                self.search = Some((button.id, String::new()));
+            }
+            let search = &mut self.search.as_mut().expect("set above").1;
+            let hint = if kind == Kind::Cosplay { "Search, also by game or series, or type your own" } else { "Search, or type your own" };
+            let edit = egui::TextEdit::singleline(search).hint_text(hint).desired_width(f32::INFINITY).margin(Margin::symmetric(10, 8));
+            let edit = ui.add(edit.background_color(theme::RAISED));
+            if new {
+                edit.request_focus();
+            }
+            let typed = search.trim().to_string();
+            let words = typed.to_lowercase();
+            let fits = |v: &str| words.split_whitespace().all(|w| v.to_lowercase().contains(w));
+            let wish = now.map(|o| &o.wish);
+            // Name, what is beside it, and what it stands for.
+            let mut rows: Vec<(String, &str, Option<Wish>)> = Vec::new();
+            if words.is_empty() {
+                rows.push(("None".into(), "", None));
+                rows.push(("Random".into(), "", Some(Wish::Any(None))));
+                rows.extend(kind.groups().iter().map(|g| (format!("Random: {g}"), "", Some(Wish::Any(Some(g.clone()))))));
+            }
+            let mine = own.iter().filter(|o| o.0 == kind && fits(&o.1));
+            rows.extend(mine.map(|o| (o.1.clone(), "yours", Some(Wish::This(o.1.clone())))));
+            let all = kind.all().iter().filter(|c| fits(&format!("{} {} {}", c.name, c.from, c.group())));
+            rows.extend(all.map(|c| (c.name.clone(), c.from.as_str(), Some(Wish::This(c.name.clone())))));
+            let known = |rows: &[(String, &str, Option<Wish>)]| rows.iter().any(|r| r.0.to_lowercase() == words);
+            let is_new = !words.is_empty() && !known(&rows);
+            if is_new {
+                rows.push((format!("Use \"{typed}\""), "", Some(Wish::This(typed.clone()))));
+            }
+            let first = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !words.is_empty();
+            ui.spacing_mut().item_spacing.y = 0.0;
+            egui::ScrollArea::vertical().max_height(360.0).show_rows(ui, ROW, rows.len(), |ui, shown| {
+                for (name, end, w) in &rows[shown] {
+                    if choice_row(ui, name, end, wish == w.as_ref()).clicked() {
+                        picked = Some(w.clone());
+                    }
+                }
+            });
+            if first {
+                picked = rows.first().map(|r| r.2.clone());
+            }
+            if let (true, Some(Some(Wish::This(name)))) = (is_new, &picked) {
+                if *name == typed {
+                    own.push((kind, typed));
+                }
+            }
+            if picked.is_some() {
+                ui.close();
+            }
+        });
+        if shown.is_none() && self.search.as_ref().is_some_and(|(id, _)| *id == button.id) {
+            self.search = None;
+        }
+        picked
     }
 
     fn section(&mut self, ui: &mut egui::Ui, i: usize, (name, rows): &Section, who: &mut Character, person: &Person) {
@@ -434,6 +612,19 @@ mod tests {
         panel.back(&mut who);
         panel.back(&mut who);
         assert!(who == first);
+    }
+
+    #[test]
+    fn outfits_replace_the_clothes() {
+        let mut who = Character { outfit: Some(Outfit::new(Kind::Archetype, Wish::This("Geisha".into()), 1, &mut Vec::new())), ..Character::default() };
+        who.order.picks = [("gender", "woman"), ("top_type", "polo shirt")].map(|(k, v)| (k.to_string(), Pick::Fixed(v.into()))).into();
+        let outfit = who.outfit.clone();
+        let words = |who: &Character, text| who.words(text, true, outfit.as_ref());
+        assert!(words(&who, "").starts_with("a woman dressed as a geisha, "), "{}", words(&who, ""));
+        assert!(words(&who, "a duck").starts_with("a duck, dressed as a geisha: "));
+        who.on = true;
+        let all = words(&who, "she laughs");
+        assert!(all.contains("she laughs, dressed as a geisha: ") && !all.contains("polo"), "{all}");
     }
 
     #[test]

@@ -14,6 +14,8 @@ use crate::frame;
 use crate::gallery::{self, Gallery};
 use crate::icons::{self, Icon};
 use crate::models::{self, Family, Found, Part};
+use crate::costume::Outfit;
+use crate::gambit::Gambit;
 use crate::person::Panel;
 use crate::quips;
 use crate::batch::{self, Batch};
@@ -218,6 +220,8 @@ pub struct App {
     batch: Batch,
     /// Which of how many the next one is.
     turn: (u32, u32),
+    /// The cards of Zen mode.
+    gambit: Gambit,
     /// What is being made, for the ones after it.
     order: Option<Box<Order>>,
     worker: Worker,
@@ -292,6 +296,7 @@ impl App {
             rolled: Vec::new(),
             batch: Batch::default(),
             turn: (1, 1),
+            gambit: Gambit::default(),
             order: None,
             worker: Worker::start(cc.egui_ctx.clone()),
             backend_status: BackendStatus { choice: settings.backend, ..Default::default() },
@@ -471,6 +476,17 @@ impl App {
             self.prompt = "she holds a cup of coffee".into();
             self.drawer = (mode == "character").then_some(Drawer::Character);
             self.character = Panel::demo(std::env::var("APP_STEP").ok().and_then(|s| s.parse().ok()).unwrap_or(2));
+        }
+        if mode == "outfit" {
+            self.settings.character = Default::default();
+            self.settings.character.outfit = Some(Outfit::new(crate::costume::Kind::Archetype, crate::costume::Wish::Any(None), 5, &mut Vec::new()));
+            self.prompt = "2 robots, a duck".into();
+            self.drawer = Some(Drawer::Character);
+        }
+        if mode == "gambit" {
+            self.settings.zen = true;
+            self.prompt = "2 robots, a duck".into();
+            self.gambit.demo(&self.library.styles, &self.lists);
         }
         self.show_sizes = mode == "sizes" || mode == "edit-sizes";
         self.show_settings = ["models", "task", "downloads", "more-styles", "lists", "about", "update", "updating", "updated"].contains(&mode.as_str());
@@ -670,21 +686,62 @@ impl App {
     /// The button was pressed, so it may be someone new. Not for a prompt that is used as
     /// it is, from an older picture.
     fn go(&mut self) {
+        if self.plays() {
+            // The cards go on the user's own words, one card for each image.
+            self.forget_enhanced();
+            self.gambit.play(self.turn.0 as usize - 1);
+        }
         let as_it_is = self.enhanced.as_ref() == Some(&self.prompt) && self.idea.is_none();
+        if self.outfit().is_some_and(Outfit::is_any) && self.gambit.played().is_none() && !as_it_is {
+            self.character.roll_outfit(&mut self.settings.character);
+            self.forget_enhanced();
+            self.save_settings();
+        }
         if self.settings.character.on && self.settings.character.every && !as_it_is {
             self.character.roll(&mut self.settings.character);
             self.forget_enhanced();
             self.save_settings();
         }
-        if self.dice {
+        if self.dice && self.gambit.played().is_none() {
             self.roll_style();
         }
         if as_it_is || self.draw_words() {
             self.generate();
+            if matches!(self.stage, Stage::Idle) && !self.waiting {
+                // It could not start.
+                self.end_game();
+            }
         } else {
             (self.order, self.turn) = (None, (1, 1));
             self.batch.end();
+            self.end_game();
         }
+    }
+
+    /// Whether the picked cards decide what is made.
+    fn plays(&self) -> bool {
+        self.zen() && self.gambit.picked() > 0
+    }
+
+    /// How many images Generate makes.
+    fn to_make(&self) -> u32 {
+        if self.plays() { self.gambit.picked() as u32 } else { self.images }
+    }
+
+    /// The card's style and outfit were only for its image.
+    fn end_game(&mut self) {
+        if self.gambit.played().is_some() {
+            self.forget_enhanced();
+            self.gambit.end();
+        }
+    }
+
+    /// What chance picked for this image, for the strip.
+    fn picked_words(&self) -> String {
+        let outfit = self.outfit().filter(|o| o.is_any() || self.gambit.played().is_some()).map(|o| o.name.clone());
+        let idea = self.gambit.played().and_then(|c| c.words()).map(String::from);
+        let lists = self.drawn.iter().flat_map(|d| d.picked.iter().cloned());
+        outfit.into_iter().chain(idea).chain(lists).collect::<Vec<_>>().join(", ")
     }
 
     /// Picks the words for this image, if the prompt asks for some. False when one of its
@@ -842,7 +899,7 @@ impl App {
             return;
         };
         self.turn.0 += 1;
-        if self.dice || self.drawn.is_some() || self.settings.character.on && self.settings.character.every {
+        if self.dice || self.drawn.is_some() || self.gambit.played().is_some() || self.settings.character.changes() {
             // Someone new needs new words, and so does another style.
             return self.go();
         }
@@ -1184,7 +1241,15 @@ impl App {
         }
     }
 
+    /// What is worn in the next image: that of the card, or the choice in the panel.
+    fn outfit(&self) -> Option<&Outfit> {
+        self.gambit.played().map_or(self.settings.character.outfit.as_ref(), |c| c.outfit())
+    }
+
     fn style(&self) -> Option<&'static Style> {
+        if let Some(card) = self.gambit.played() {
+            return Some(card.style);
+        }
         self.library.called(self.settings.style.as_ref()?)
     }
 
@@ -1216,12 +1281,14 @@ impl App {
     }
 
     fn dressed(&self, words: &str) -> String {
-        let (style, who) = (self.style(), &self.settings.character);
-        let words = match (who.on, style) {
-            (false, _) => words.trim().to_string(),
-            (true, None) => who.order.prompt(words),
-            (true, Some(_)) => who.order.subject(words),
+        let style = self.style();
+        let words = match self.gambit.played().and_then(|c| c.words()) {
+            // An idea of the user's own, so it stands as it is.
+            Some(idea) if words.trim().is_empty() => idea.to_string(),
+            Some(idea) => format!("{}, {idea}", words.trim().trim_end_matches(['.', ','])),
+            None => words.to_string(),
         };
+        let words = self.settings.character.words(&words, style.is_some(), self.outfit());
         style.map_or(words.clone(), |s| s.prompt(&words))
     }
 
@@ -1244,7 +1311,7 @@ impl App {
 
     /// Whether there is anything to make a picture from.
     fn has_words(&self) -> bool {
-        !self.prompt.trim().is_empty() || self.settings.character.on || (self.enhances() && !self.references.is_empty())
+        !self.prompt.trim().is_empty() || self.settings.character.counts() || self.plays() || (self.enhances() && !self.references.is_empty())
     }
 
     /// Whether Enhance prompt would only shorten what is in the box. Nothing is said about
@@ -1317,6 +1384,7 @@ impl App {
                 News::Upscaling(done) => self.stage = Stage::Upscaling(done),
                 News::Done { image, before, size, prompt, remark, file } => {
                     self.gallery.back = Some(gallery::backdrop(ctx, &image));
+                    self.gambit.made(ctx, &image);
                     let texture = ctx.load_texture("picture", image, egui::TextureOptions::LINEAR);
                     let file = match file {
                         Ok(f) => Some(f),
@@ -1329,7 +1397,7 @@ impl App {
                         self.notice = remark;
                     }
                     let held = self.batch.held(&self.gallery).and_then(|i| self.gallery.pictures[i].file.clone());
-                    self.batch.add(file.clone(), self.last_seed, self.style().map(|s| s.name.as_str()), self.drawn.as_ref().map(|d| d.picked.join(", ")).unwrap_or_default());
+                    self.batch.add(file.clone(), self.last_seed, self.style().map(|s| s.name.as_str()), self.picked_words());
                     self.gallery.add(file, prompt, size, self.last_seed.map(u64::from), texture, before);
                     // Whoever looks at an earlier one of the batch goes on doing so.
                     if let Some(i) = held.and_then(|f| self.gallery.place_of(&f)) {
@@ -1340,6 +1408,7 @@ impl App {
                     self.next_image();
                     if matches!(self.stage, Stage::Idle) {
                         self.batch.end();
+                        self.end_game();
                     }
                 }
                 News::Prompt(text, false) => self.prompt = text,
@@ -1363,6 +1432,7 @@ impl App {
                     // Stop is for all of them.
                     (self.order, self.turn) = (None, (1, 1));
                     self.batch.end();
+                    self.end_game();
                     if let News::Failed(e) = news {
                         self.notice = Some(e);
                     }
@@ -1946,7 +2016,7 @@ impl App {
         let caps = self.capabilities();
         let can_stop = working && caps.cancel;
         let ready = if working { can_stop } else { self.has_words() };
-        let label = match self.images {
+        let label = match self.to_make() {
             _ if working => "STOP".to_string(),
             1 => "GENERATE".into(),
             n => format!("GENERATE {n}"),
@@ -1958,7 +2028,7 @@ impl App {
         let p = ui.painter();
         p.rect_filled(area, 0.0, fill);
         // The longer word is smaller and higher, so that both have stripes below them.
-        let (size, up) = match self.images {
+        let (size, up) = match self.to_make() {
             _ if working => (25.0, 0.0),
             1 => (22.0, 14.0),
             2..=9 => (18.0, 16.0),
@@ -1990,8 +2060,9 @@ impl App {
                     self.worker.stop();
                 }
             } else {
-                self.turn = (1, self.images);
-                self.batch.begin(self.images);
+                let count = self.to_make();
+                self.turn = (1, count);
+                self.batch.begin(count);
                 self.go();
             }
         }
@@ -2090,6 +2161,9 @@ impl App {
                 self.upscale_menu(ui);
                 self.images_line(ui);
                 self.reference_line(ui);
+                if self.zen() {
+                    self.gambit_table(ui);
+                }
                 if !self.zen() {
                     for (part, title) in files {
                         if !missing(self, part) {
@@ -2263,6 +2337,17 @@ impl App {
 
     fn images_line(&mut self, ui: &mut egui::Ui) {
         ui.add_space(4.0);
+        if self.plays() {
+            line(ui, "Batch", |ui| {
+                ui.add_space(6.0);
+                ui.label(match self.gambit.picked() {
+                    1 => "1 card picked, 1 image".into(),
+                    n => format!("{n} cards picked, {n} images"),
+                });
+                self.batch_state(ui);
+            });
+            return;
+        }
         line(ui, "Batch", |ui| {
             let hint = "How many images one press of Generate makes, one after another, all with the same prompt";
             let kinds = [(1, "1", hint), (2, "2", hint), (4, "4", hint), (8, "8", hint), (20, "20", hint)];
@@ -2286,10 +2371,22 @@ impl App {
                 };
                 ui.add(egui::Label::new(theme::muted(words)).truncate());
             });
-            if self.turn.1 > 1 && !matches!(self.stage, Stage::Idle) {
-                ui.label(theme::muted(format!("Making {} of {}. Stop ends them all", self.turn.0, self.turn.1)));
-            }
+            self.batch_state(ui);
         });
+    }
+
+    fn batch_state(&self, ui: &mut egui::Ui) {
+        if self.turn.1 > 1 && !matches!(self.stage, Stage::Idle) {
+            ui.label(theme::muted(format!("Making {} of {}. Stop ends them all", self.turn.0, self.turn.1)));
+        }
+    }
+
+    /// Ideas for those who have none, in the room that Zen mode leaves.
+    fn gambit_table(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(14.0);
+        let shown = self.styles.as_ref().map(|p| p.matching(&self.library, &self.settings.favourite_styles)).filter(|s| !s.is_empty());
+        let styles = shown.unwrap_or_else(|| self.library.styles.clone());
+        self.gambit.show(ui, &styles, &self.lists);
     }
 
     fn upscale_choices(&mut self, ui: &mut egui::Ui) {
@@ -3008,7 +3105,7 @@ impl App {
 
     /// Who is in the image. Everything about them is in its own panel.
     fn character_line(&mut self, ui: &mut egui::Ui) {
-        if !self.settings.character.on {
+        if !self.settings.character.counts() {
             return;
         }
         line(ui, "Character", |ui| {
@@ -3016,14 +3113,14 @@ impl App {
                 ui.set_min_height(30.0);
                 let name = Vec2::new(ui.available_width() - 36.0, 30.0);
                 ui.allocate_ui_with_layout(name, Layout::left_to_right(Align::Center), |ui| {
-                    let who = if self.settings.character.every { "New for every image".into() } else { self.settings.character.name() };
+                    let who = self.settings.character.name();
                     if dropdown_with(ui, &who, theme::TEXT, &icons::RIGHT).on_hover_text("Change them in the panel on the right").clicked() {
                         self.drawer = (self.drawer != Some(Drawer::Character)).then_some(Drawer::Character);
                     }
                 });
                 if icon_button(ui, "No character", &icons::CLOSE).clicked() {
                     self.forget_enhanced();
-                    self.settings.character.on = false;
+                    (self.settings.character.on, self.settings.character.outfit) = (false, None);
                     self.save_settings();
                 }
             });

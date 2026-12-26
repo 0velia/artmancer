@@ -39,6 +39,7 @@ const CREDITS: [(&str, &[Credit]); 5] = [
             ("comfyui-krea2edit", "lbouaraba", "The method behind editing with Krea 2", "Apache 2.0", "https://github.com/lbouaraba/comfyui-krea2edit"),
             ("Nougan_Nodes", "Winnougan", "RefMods: the idea and the file format", "MIT", "https://github.com/Winnougan/Nougan_Nodes"),
             ("ComfyUI-CharacterArchitect", "InspectaGadget", "The lists and rules of Character", "MIT", "https://github.com/InspectaGadget/ComfyUI-CharacterArchitect"),
+            ("comfyui-identity-forge", "EnragedAntelope", "The archetypes and costumes of Character and Gambit", "MIT", "https://github.com/EnragedAntelope/comfyui-identity-forge"),
             ("SeedVarianceEnhancer", "ChangeTheConstants", "Variety, for Z-Image", "MIT-0", "https://github.com/ChangeTheConstants/SeedVarianceEnhancer"),
             ("KreaSeedVarianceEnhancer", "HARUKI", "Variety for Krea 2", "MIT-0", "https://github.com/harukimix/KreaSeedVarianceEnhancer"),
             ("ComfyUI-Krea-Moodboards-Local", "ANe5s", "Moodboards by Krea, read from your own copy", "Not part of the app", "https://github.com/ANe5s/ComfyUI-Krea-Moodboards-Local"),

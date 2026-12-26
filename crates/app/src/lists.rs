@@ -124,6 +124,13 @@ impl Lists {
         Ok(())
     }
 
+    /// Fills a line in without remembering what was picked. A list that is not there leaves
+    /// it as it is.
+    pub fn filled(&self, line: &str, seed: u32) -> String {
+        let mut fresh = Lists { own: self.own.clone(), ..Lists::default() };
+        fresh.draw(line, seed).map_or_else(|_| line.into(), |d| d.text)
+    }
+
     /// Fills a prompt in. None comes twice before all of its list had their turn. An error
     /// is the name of a list that is not there.
     pub fn draw(&mut self, prompt: &str, seed: u32) -> Result<Drawn, String> {
@@ -237,7 +244,7 @@ fn same(a: &str, b: &str) -> bool {
 }
 
 /// Lines with a `#` in front are remarks.
-fn entries(text: &str) -> Vec<&str> {
+pub fn entries(text: &str) -> Vec<&str> {
     text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).collect()
 }
 
@@ -262,6 +269,12 @@ fn weightless(choice: &str) -> &str {
         Some((n, rest)) if n.trim().parse::<f32>().is_ok() => rest,
         _ => choice,
     }
+}
+
+/// Numbers below what is asked for, the same for the same seed.
+pub fn dice(seed: u32) -> impl FnMut(usize) -> usize {
+    let mut dice = u64::from(seed);
+    move |below| roll(&mut dice) % below.max(1)
 }
 
 /// SplitMix64.

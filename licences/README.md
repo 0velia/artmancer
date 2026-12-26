@@ -13,6 +13,7 @@ Artmancer's own code is under the [Apache License 2.0](../LICENSE). These parts 
 | ComfyUI-Pixaroma, by pixaroma | Styles, instructions for Enhance prompt, Prompt boost, image sizes | [MIT](../crates/krea2/assets/pixaroma-LICENSE.txt) |
 | ComfyUI-Krea2T-Enhancer, by capitan01R | The method behind Prompt boost | [MIT](../crates/krea2/assets/krea2t-enhancer-LICENSE.txt) |
 | ComfyUI-CharacterArchitect, by InspectaGadget | The lists and rules of Character | [MIT](../crates/character/character-architect-LICENSE.txt) |
+| comfyui-identity-forge, by EnragedAntelope | The archetypes and costumes of Character and Gambit | [MIT](../crates/app/assets/identity-forge-LICENSE.txt) |
 | Pixelarticons, by Gerrit Halfmann | Icons | [MIT](../crates/app/assets/pixelarticons-LICENSE.txt) |
 | Michroma | Headlines, also in a heavier version of our own | [SIL Open Font License](../crates/app/assets/Michroma-LICENSE.txt) |
 | Barlow | Text | [SIL Open Font License](../crates/app/assets/Barlow-LICENSE.txt) |
