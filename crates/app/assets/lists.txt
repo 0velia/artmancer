@@ -212,6 +212,26 @@ waiting for a train
 cooking
 juggling
 
+[poses]
+walking toward the camera
+seen from the side, walking past
+looking back over one shoulder
+crouching low
+sitting on the ground with one knee up
+kneeling on one knee
+leaning against a wall
+leaning forward with both hands on a table
+running at full speed
+jumping in the air
+dancing
+standing tall, seen from below
+standing with legs apart, seen from above
+lying on the ground, propped up on one elbow
+sitting backwards on a chair
+climbing a flight of stairs
+turning around in surprise
+stretching both arms out wide
+
 [objects]
 an umbrella
 an old suitcase

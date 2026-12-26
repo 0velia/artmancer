@@ -165,6 +165,9 @@ impl Default for Character {
 /// The sections that an outfit takes the place of.
 const WORN: [&str; 3] = ["Clothes", "Costume", "Accessories"];
 
+/// The sections that say what happens, where, and how it is seen.
+const SCENE: [&str; 3] = ["Pose", "Place", "Camera"];
+
 /// What makes a face that of one person. With a RefMod on, words for it only spoil the likeness.
 const FACE: [&str; 12] = [
     "origin_age", "origin_ethnicity", "eye_color", "eye_shape", "eyebrows", "eyelashes", "face_shape", "nose_shape", "lip_shape", "jawline", "chin_shape", "skin_finish",
@@ -238,6 +241,16 @@ impl Character {
     /// Whether the person was described with clothes.
     fn has_clothes(&self) -> bool {
         self.on && SECTIONS.iter().filter(|s| WORN.contains(&s.0)).flat_map(|s| s.1).any(|(key, _)| self.order.picks.contains_key(*key))
+    }
+
+    /// Whether the person was described with something to do.
+    pub fn is_posed(&self) -> bool {
+        self.on && ["pose", "scene_scenario", "composition_archetype"].iter().any(|k| self.order.picks.contains_key(*k))
+    }
+
+    /// Whether the person was described in a place.
+    pub fn is_somewhere(&self) -> bool {
+        self.on && ["setting", "scene_scenario"].iter().any(|k| self.order.picks.contains_key(*k))
     }
 
     /// Whether there is anything of the user's own for Gambit's cards.
@@ -332,8 +345,10 @@ impl Panel {
         who.order.seed = new_seed().into();
     }
 
-    /// Someone from an older image.
-    pub fn bring_back(&mut self, who: &mut Character, order: Order, outfit: Option<Outfit>) {
+    /// Someone from an older image, for a new scene: only who it is and what is worn.
+    pub fn bring_back(&mut self, who: &mut Character, mut order: Order, outfit: Option<Outfit>) {
+        let scene: Vec<&str> = SECTIONS.iter().filter(|s| SCENE.contains(&s.0)).flat_map(|s| s.1).map(|r| r.0).collect();
+        order.picks.retain(|key, _| !scene.contains(&key.as_str()) && ![EYES, "eye_expression"].contains(&key.as_str()));
         self.before.push((who.order.seed, Some(who.clone())));
         *who = Character { on: true, every: false, order, outfit, ..who.clone() };
     }
@@ -802,6 +817,15 @@ mod tests {
         who.order.picks.extend([slim]);
         who.fit_gender();
         assert_eq!(who.order.picks.len(), 3);
+    }
+
+    #[test]
+    fn comes_back_without_the_scene() {
+        let fixed = |k: &str, v: &str| (k.to_string(), Pick::Fixed(v.into()));
+        let order = Order { picks: [fixed("gender", "man"), fixed("setting", "a night train"), fixed("pose", "sitting"), fixed(EYES, "down"), fixed("camera_angle", "low")].into(), ..Order::default() };
+        let mut who = Character::default();
+        Panel::default().bring_back(&mut who, order, None);
+        assert!(who.on && who.order.picks.keys().eq(["gender"]) && !who.is_posed() && !who.is_somewhere());
     }
 
     #[test]

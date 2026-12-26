@@ -17,7 +17,7 @@ Every version that is sent out for testing gets its own number. It is in the win
 - RefMods work with Krea 2 too, with the first picture of each. With an editing LoRA such as Identity Edit by conradlocke they keep the face, without one they are roughly alike
 - When the prompt names a child, a costume that shows a lot of skin stays off
 - With a RefMod of a character, the Character panel leaves out the age and the face, which come from there. Hair, clothes and everything else can still be changed
-- A RefMod with one of Gambit's cards: with Krea 2 the app uses only the name, your prompt waits, and the card brings the costume, the style and often the place. Enhance prompt rests then, because its words take the likeness away
+- A RefMod with one of Gambit's cards: with Krea 2 the app writes the name, and the card brings the costume, the style, a new pose for every image and often the place. Enhance prompt rests then, because its words take the likeness away. A few words of your own say what happens, and a long text waits
 - A character's RefMod can say whether Gambit's cards bring it outfits for a woman, for a man, or any
 - Put first, on the pictures of a RefMod you edit, chooses the one that Krea 2 looks at
 - The app reminds you when the name of a RefMod's character is missing in the prompt, and puts it in with one click. With an empty prompt in Gambit it writes the name by itself

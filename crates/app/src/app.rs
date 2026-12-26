@@ -214,6 +214,8 @@ pub struct App {
     /// Words to pick from, and what they made of the prompt for this image.
     lists: Lists,
     drawn: Option<Drawn>,
+    /// What somebody does whom only the card describes, another one for each image.
+    pose: Option<String>,
     list_editor: list_panel::Editor,
     /// The menu of lists is open, for the words before this place in the prompt.
     listing: Option<usize>,
@@ -315,6 +317,7 @@ impl App {
             page: Page::Folders,
             lists: Lists::load(store::home().join("user/lists")),
             drawn: None,
+            pose: None,
             list_editor: list_panel::Editor::default(),
             listing: None,
             downloads: Downloads::default(),
@@ -709,6 +712,9 @@ impl App {
             self.forget_enhanced();
             self.save_settings();
         }
+        // Nothing else says it, and the RefMod's picture would give every image its own.
+        let pose = self.gambit.played().is_some() && self.names_only();
+        self.pose = if pose { self.lists.draw("__poses__", new_seed()).ok().map(|d| d.text) } else { None };
         if self.dice && self.gambit.played().is_none() {
             self.roll_style();
         }
@@ -1363,16 +1369,28 @@ impl App {
         (self.refmod_pictures() > 0).then(|| r.name.trim())
     }
 
-    /// With Krea 2, a card and the name are enough. Any more words take the likeness away, so
-    /// the prompt waits until no card is picked.
-    fn prompt_waits(&self) -> bool {
+    /// With Krea 2, a card and the name are enough, and the app writes the name.
+    fn name_and_card(&self) -> bool {
         self.enhance_rests() && self.family() == Family::Krea2
+    }
+
+    /// A few words of the user's own say what happens there. A long text would take the
+    /// likeness away, so it waits until no card is picked.
+    fn prompt_waits(&self) -> bool {
+        const FEW: usize = 25;
+        self.name_and_card() && self.idea.as_deref().unwrap_or(self.own_words()).split_whitespace().nth(FEW).is_some()
     }
 
     /// Whether the prompt has words, but not the name of the RefMod's character.
     fn misses_name(&self) -> bool {
         let words = self.own_words();
-        !words.trim().is_empty() && !self.prompt_waits() && !self.has_person() && !self.names_pictures() && self.refmod_name().is_some_and(|n| !refmods::says(words, n))
+        !words.trim().is_empty() && !self.name_and_card() && !self.has_person() && !self.names_pictures() && self.refmod_name().is_some_and(|n| !refmods::says(words, n))
+    }
+
+    /// Whether the image is of the RefMod's character and nothing says what happens.
+    fn names_only(&self) -> bool {
+        let who = &self.settings.character;
+        !(self.has_person() && who.is_posed()) && self.refmod_name().is_some_and(|n| self.prompt_waits() || refmods::is_only(self.own_words(), n))
     }
 
     fn dressed(&self, words: &str) -> String {
@@ -1381,6 +1399,11 @@ impl App {
         let name = self.refmod_name();
         let words = if self.gambit.played().is_some() && self.prompt_waits() { "" } else { words };
         let words = if words.trim().is_empty() && !self.has_person() { name.unwrap_or(words) } else { words };
+        let with_name = match name.filter(|n| self.name_and_card() && !self.has_person() && !refmods::says(words, n)) {
+            Some(name) => format!("{name}, {}", words.trim()),
+            None => words.to_string(),
+        };
+        let words = with_name.as_str();
         let words = match self.gambit.played().and_then(|c| c.words()) {
             // An idea of the user's own, so it stands as it is.
             Some(idea) if words.trim().is_empty() => idea.to_string(),
@@ -1390,9 +1413,13 @@ impl App {
         let who = Character { on: self.has_person(), ..self.settings.character.clone() };
         let who = if name.is_some() { who.without_face() } else { who };
         let words = who.words(&words, style.is_some(), self.outfit(), self.references.is_empty() && self.refmod().is_none());
+        let words = match self.pose.as_ref().filter(|_| self.gambit.played().is_some() && self.names_only()) {
+            Some(pose) => format!("{words}, {pose}"),
+            None => words,
+        };
         // Nothing but the name was typed, so the place comes from the card too.
         let only_name = name.is_some_and(|n| self.prompt_waits() || refmods::is_only(self.own_words(), n));
-        let place = self.outfit().filter(|_| only_name && !self.has_person() && self.gambit.played().is_some()).map(|o| o.worn().scene);
+        let place = self.outfit().filter(|_| only_name && !(self.has_person() && self.settings.character.is_somewhere()) && self.gambit.played().is_some()).map(|o| o.worn().scene);
         let words = match place.filter(|p| !p.is_empty()) {
             Some(place) => format!("{words}, {place}"),
             None => words,
@@ -3294,7 +3321,7 @@ impl App {
                         }
                     }
                     if self.prompt_waits() && !self.prompt.trim().is_empty() && !refmods::is_only(&self.prompt, r.name.trim()) {
-                        ui.label(theme::muted("The card and the name are enough")).on_hover_text("Your prompt waits until no card is picked. With Krea 2, more words take the likeness away.");
+                        ui.label(theme::muted("Long prompts wait while a card is picked")).on_hover_text("With Krea 2, many words take the likeness away. Up to 25 go in beside the card. The name goes in by itself.");
                     }
                     let krea = self.family() == Family::Krea2;
                     if used > 0 && !krea {
@@ -4368,7 +4395,7 @@ fn use_prompt(ui: &mut egui::Ui, prompt: &str) -> bool {
 }
 
 fn play_again(ui: &mut egui::Ui) -> bool {
-    ui.button("Play this card again").on_hover_text("Puts its costume and style on Gambit's table, so your next images keep this look. You only type what happens in them.").clicked()
+    ui.button("Play this card again").on_hover_text("Puts its costume and style on Gambit's table, so your next images keep this look in another scene.").clicked()
 }
 
 /// Words that open a list, with an arrow at the end. A name that is too long loses its
