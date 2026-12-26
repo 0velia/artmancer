@@ -237,6 +237,8 @@ pub struct Settings {
     pub denoise: Option<f64>,
     /// No quips while a model loads.
     pub serious: bool,
+    /// The window isn't glass, where Windows could do that.
+    pub solid: bool,
     /// The user's own instructions for it, before each had a file.
     #[serde(skip_serializing)]
     pub task: Option<String>,

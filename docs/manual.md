@@ -416,6 +416,8 @@ What you set in Advanced mode is kept while you are in Zen mode, but doesn't cou
 | F11 | Full screen |
 | Esc | Close the gallery, a preview or a window |
 
+On Windows 11 the window is dark glass, and your desktop shines through it, blurred. Maximised or on full screen it is solid. If you prefer it solid always, switch off Glass in Settings, About.
+
 While you paint: **B** brush, **E** eraser, **L** lasso, **[** and **]** or Shift and scrolling for the size, scrolling to zoom, **Space** to move, **Ctrl+Z** and **Ctrl+Y** to undo and redo, **Esc** when you're done.
 
 ## Where everything is, and updating

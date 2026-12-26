@@ -69,8 +69,8 @@ const CREDITS: [(&str, &[Credit]); 5] = [
     ),
 ];
 
-/// Returns whether the switch for the quips was pressed.
-pub fn show(ui: &mut egui::Ui, quips: &mut bool) -> bool {
+/// Returns whether one of the switches was pressed. No glass, no switch for it.
+pub fn show(ui: &mut egui::Ui, quips: &mut bool, glass: Option<&mut bool>) -> bool {
     ui.add_space(6.0);
     ui.label(RichText::new("Artmancer was born from wishes.").font(theme::michroma(18.0)).color(theme::YELLOW));
     ui.label("Its logo is a glass half full.");
@@ -104,6 +104,10 @@ pub fn show(ui: &mut egui::Ui, quips: &mut bool) -> bool {
     let mut pressed = false;
     ui.horizontal(|ui| {
         pressed = switch(ui, quips, true, "Jokes", "Jokes while a model loads").changed();
+        if let Some(glass) = glass {
+            ui.add_space(18.0);
+            pressed |= switch(ui, glass, true, "Glass", "Your desktop shines through the window, except on full screen. Turning it on may need a restart").changed();
+        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if ui.button("Done").clicked() {
                 ui.close();

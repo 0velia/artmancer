@@ -13,6 +13,7 @@ Every version that is sent out for testing gets its own number. It is in the win
 - VSF is in Zen mode too, a small switch below the prompt
 - Zen mode shows the LoRA line too, for those who have LoRAs for their model
 - Play this card again, in the right-click menu of an image: its costume and style are back on Gambit's table, so the next scene keeps the look of a happy accident
+- The window is dark glass on Windows 11: what is behind it shines through, blurred. Maximised or on full screen it is solid. A switch in Settings, About turns it off
 
 ## 0.28.0 (2026-12-26)
 
