@@ -116,6 +116,12 @@ impl Family {
         }
     }
 
+    /// Whether VSF works. FLUX.2 Klein keeps what it should avoid, and falls apart when
+    /// pushed harder.
+    pub fn flips(self) -> bool {
+        matches!(self, Family::Krea2 | Family::Qwen21 | Family::ZImage | Family::Moss)
+    }
+
     /// Whether it can change pictures by itself. Krea 2 needs a LoRA, see `edits_with`.
     pub fn edits(self) -> bool {
         matches!(self, Family::Qwen21 | Family::QwenEdit2511) || self.is_klein()

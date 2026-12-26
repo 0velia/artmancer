@@ -162,23 +162,3 @@ fn goes_without_some_pictures() -> Result<()> {
     assert!(without(Share::Mixed(0.9)).is_needed() && !without(Share::Until(1.0)).is_needed());
     Ok(())
 }
-
-#[test]
-fn words_to_stay_away_from() -> Result<()> {
-    let e = data("tiny-klein-expected");
-    let m = load(data("tiny-klein"), 2)?;
-    let pictures = seen(&e);
-    let look = |pictures: &[Tensor], other: &Tensor, weight| {
-        let mut text = m.read(&e["text"], pictures)?;
-        text.avoid(&m.read(other, &[])?, &[(1..3, weight)]);
-        m.velocity(&e["noise"], &text, 0.7)
-    };
-    let other = (&e["text"] * 0.5)?;
-    for pictures in [&[][..], &pictures] {
-        let some = look(pictures, &other, 1.0)?;
-        assert_eq!(some.dims(), e["noise"].dims());
-        assert!(largest_difference(&look(pictures, &other, 3.0)?, &some)? > 1e-4);
-        assert!(largest_difference(&look(pictures, &e["text"], 1.0)?, &some)? > 1e-5);
-    }
-    Ok(())
-}

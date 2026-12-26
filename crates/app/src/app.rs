@@ -615,7 +615,7 @@ impl App {
 
     /// Whether this model can stay away from words without guidance, which takes no more time.
     fn can_flip(&self) -> bool {
-        self.has_own_engine()
+        self.family().flips() && self.has_own_engine()
     }
 
     /// Whether it does so now. Then it needs no negative prompt.
@@ -1351,7 +1351,7 @@ impl App {
                     let row = ui.selectable_label(*f == now, f.name());
                     // Only what is not made to be quick steers away from something.
                     let steers = f.usual(self.chosen(f.parts()[0]).iter().map(|p| p.as_path())).1 > 1.0;
-                    let flips = self.can_flip();
+                    let flips = f.flips() && self.has_own_engine();
                     let takes = format!("{}{}", f.takes(), if steers && *f != Family::Qwen21 { ", Negative prompt" } else if flips { ", VSF" } else { "" });
                     let ink = if *f == now { theme::INK } else { theme::YELLOW };
                     ui.painter().text(row.rect.right_center() - Vec2::new(10.0, 0.0), Align2::RIGHT_CENTER, takes, FontId::proportional(13.0), ink);

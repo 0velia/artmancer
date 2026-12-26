@@ -1,14 +1,13 @@
 //! Tries how strongly a model can be kept away from some words, with one seed. Krea 2 Turbo
 //! takes 8 steps, MOSS-Image its usual guidance, the others go without guidance.
 //!
-//!     unwanted <qwen|krea|zimage|klein|moss> <image model> <text encoder> <decoder> <folder> <width> <height> <steps> <seed> <prompt> <words> <weight>...
+//!     unwanted <qwen|krea|zimage|moss> <image model> <text encoder> <decoder> <folder> <width> <height> <steps> <seed> <prompt> <words> <weight>...
 
 use std::time::Instant;
 
 use candle_core::quantized::GgmlDType;
 use candle_core::{Device, Error, Result};
 use krea2::gpu;
-use krea2::klein_pipeline::KleinPipeline;
 use krea2::moss_pipeline::MossImage;
 use krea2::pipeline::{Files, Krea2, Memory, Picture};
 use krea2::qwen21_pipeline::QwenImage21;
@@ -47,13 +46,6 @@ fn main() -> Result<()> {
             Box::new(move |against| {
                 m.set_against(against);
                 Ok((m.picture(prompt, redo(), w, h, steps, 1.0, seed, |_| true, |_| ())?, m.resident()))
-            })
-        }
-        "klein" => {
-            let mut m = KleinPipeline::load(files, &device, |_| ())?;
-            Box::new(move |against| {
-                m.set_against(against);
-                Ok((m.picture(prompt, &[], redo(), w, h, steps, 1.0, seed, |_| true, |_| ())?, m.resident()))
             })
         }
         "moss" => {

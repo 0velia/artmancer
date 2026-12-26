@@ -1173,13 +1173,9 @@ fn done_from(before: Vec<u8>, size: Size, mut news: News) -> News {
     news
 }
 
-/// Krea 2 feels VSF much more than Qwen Image 2.1. With this, a place on the slider means
-/// about the same for both: 3 is 0.5, where an apple was gone and the rest stayed.
+/// Krea 2 feels VSF much more than the others. With this, a place on the slider means
+/// about the same for all: 3 is 0.5, where an apple was gone and the rest stayed.
 const KREA_VSF: f64 = 1.0 / 6.0;
-/// Not tried yet, so as strong as asked for.
-const ZIMAGE_VSF: f64 = 1.0;
-const KLEIN_VSF: f64 = 1.0;
-const MOSS_VSF: f64 = 1.0;
 
 struct PictureRequest<'a> {
     #[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
@@ -1317,14 +1313,14 @@ impl Model {
             Model::Moss(m) => {
                 m.set_loras(req.loras)?;
                 m.set_unwanted(negative);
-                m.set_against(against(MOSS_VSF));
+                m.set_against(against(1.0));
                 m.set_stress(req.look);
                 m.picture(prompt, redo, w, h, steps, guidance, seed, report, show)?
             }
             Model::ZImage(z) => {
                 z.set_loras(req.loras)?;
                 z.set_unwanted(negative);
-                z.set_against(against(ZIMAGE_VSF));
+                z.set_against(against(1.0));
                 z.set_stress(req.look);
                 z.set_variety(req.variety);
                 z.picture(prompt, redo, w, h, steps, guidance, seed, report, show)?
@@ -1332,7 +1328,6 @@ impl Model {
             Model::Klein(k) => {
                 k.set_loras(req.loras)?;
                 k.set_unwanted(negative);
-                k.set_against(against(KLEIN_VSF));
                 k.set_stress(req.look);
                 // It knows no signs for them, only words.
                 let named = |prompt: &str| if req.edited.is_empty() { prompt.to_string() } else { rename(prompt, |n| format!("image {n}")) };

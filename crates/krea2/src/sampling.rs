@@ -411,7 +411,7 @@ pub struct Asked<'a, E> {
     /// The text to steer away from, and how hard.
     pub unwanted: Option<(&'a Tensor, f64)>,
     /// A text with words whose effect is turned around, and which of its tokens they are,
-    /// each with its weight.
+    /// each with its weight. Only for Qwen Image 2.1.
     pub against: Option<(&'a Tensor, &'a [Stress])>,
     pub edited: &'a [E],
 }
@@ -558,9 +558,6 @@ pub fn sample_klein(
         let mut read = |text: &Tensor| with_room(model, noise.device(), |m| m.read(text, asked.edited));
         let mut text = read(asked.text)?;
         text.stress(asked.stress);
-        if let Some((other, parts)) = asked.against {
-            text.avoid(&read(other)?, parts);
-        }
         Ok::<_, candle_core::Error>((text, asked.unwanted.map(|(t, guidance)| Ok::<_, candle_core::Error>((read(t)?, guidance))).transpose()?))
     };
     let first = read(asked)?;
