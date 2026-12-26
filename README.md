@@ -24,7 +24,7 @@ Artmancer makes and edits images on your own Windows PC. It's a native program w
 
 ## What it does
 
-- **Images from words** with Krea 2, FLUX.2 Klein, Z-Image, Qwen Image 2.1 and MOSS-Image, up to 4 megapixels, also with your own LoRAs
+- **Images from words** with Krea 2, FLUX.2 Klein, Z-Image, Qwen Image 2.1 and MOSS-Image, up to 4 megapixels, also with your own LoRAs and their trigger words
 - **Edits images**: say what should change, combine several images, or paint over the part to change (Qwen Image 2.1, FLUX.2 Klein, and Krea 2 with an editing LoRA)
 - **Upscales** to 2 or more times the size, with SeedVR2 or Kandinsky ImageSR 2.0
 - **Writes better prompts** from a few words or from a picture, with a language model that also runs on your PC
@@ -32,8 +32,10 @@ Artmancer makes and edits images on your own Windows PC. It's a native program w
 - **Keeps things out**: VSF, a negative prompt that also works with turbo models and costs no extra time (Qwen Image 2.1, Krea 2, Z-Image, MOSS-Image)
 - **Zen or Advanced**: only what an image needs, or every setting there is
 - **Remixes images**: image to image with a denoise slider, and painting over a part, with every model
-- **RefMods**: keep a character, clothes, a light or a look across your images, from a few pictures and without training (Qwen Image 2.1 and FLUX.2 Klein)
-- **Over 1,100 styles** to pick from by their pictures, and a Character tab that describes a person for you, or rolls the dice
+- **RefMods**: keep a character, clothes, a light or a look across your images, from a few pictures and without training (Krea 2 with an editing LoRA, Qwen Image 2.1 and FLUX.2 Klein). One click finds the face and hair, so the rest of your pictures stays out
+- **Gambit**: eight cards, each a character with a style. Type "a duck", or nothing at all, pick a card and see what happens
+- **Words by chance**: `{red|blue|golden}` picks another one for each image, and so do your own lists
+- **Over 1,100 styles** to pick from by their pictures, and a Character tab that describes a person for you, dresses them from more than 2,000 costumes, or rolls the dice
 - **Keeps everything**: each image is in the gallery with its prompt, seed, model and LoRAs
 
 It uses the model files you already have, such as the ones for ComfyUI. Point it to your folders; it finds out by itself what each file is, and never moves or changes them.
