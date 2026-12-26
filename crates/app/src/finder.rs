@@ -46,70 +46,84 @@ pub fn wanted(kind: Kind) -> Option<(Wanted, &'static str)> {
 }
 
 /// A picture, and what was found in it.
-type Found = (RgbImage, Result<Option<GrayImage>, String>);
+pub type Found = (RgbImage, Result<Option<GrayImage>, String>);
 
 pub struct Finder {
-    picture: RgbImage,
     wanted: Wanted,
     step: Step,
+    all: usize,
+    done: usize,
 }
 
 enum Step {
-    Fetch(Download),
+    /// The model is on its way, and the pictures wait.
+    Fetch(Download, Vec<RgbImage>),
     Look(Receiver<Found>),
 }
 
 impl Finder {
-    pub fn start(ctx: &Context, picture: RgbImage, wanted: Wanted) -> Self {
-        let step = if ready() { look(ctx, picture.clone(), wanted) } else { Step::Fetch(Download::start(&model(), store::models())) };
-        Self { picture, wanted, step }
+    pub fn start(ctx: &Context, pictures: Vec<RgbImage>, wanted: Wanted) -> Self {
+        let all = pictures.len();
+        let step = if ready() { look(ctx, pictures, wanted) } else { Step::Fetch(Download::start(&model(), store::models()), pictures) };
+        Self { wanted, step, all, done: 0 }
     }
 
     /// What it does right now.
     pub fn words(&self) -> String {
         match &self.step {
-            Step::Fetch(d) => {
+            Step::Fetch(d, _) => {
                 let p = d.progress();
                 format!("Fetching the small model, {}%…", 100 * p.done / p.total.max(1))
             }
+            Step::Look(_) if self.all > 1 => format!("Looking, {} of {}…", (self.done + 1).min(self.all), self.all),
             Step::Look(_) => "Looking…".into(),
         }
     }
 
-    /// Call it in every frame, until it gives the result.
-    pub fn tend(&mut self, ctx: &Context) -> Option<Found> {
+    /// Call it in every frame, until it says that it is done. Gives what was found since.
+    pub fn tend(&mut self, ctx: &Context) -> Result<(Vec<Found>, bool), String> {
         ctx.request_repaint_after(Duration::from_millis(100));
-        match &self.step {
-            Step::Fetch(d) if d.running() => None,
-            Step::Fetch(d) => match d.progress().phase {
-                Phase::Done => {
-                    self.step = look(ctx, self.picture.clone(), self.wanted);
-                    None
+        if let Step::Fetch(d, pictures) = &mut self.step {
+            if d.running() {
+                return Ok((Vec::new(), false));
+            }
+            match d.progress().phase {
+                Phase::Done => self.step = look(ctx, std::mem::take(pictures), self.wanted),
+                Phase::Failed(e) => return Err(e),
+                _ => return Err("The download was stopped.".into()),
+            }
+        }
+        let Step::Look(inbox) = &self.step else { return Ok((Vec::new(), false)) };
+        let mut found = Vec::new();
+        loop {
+            match inbox.try_recv() {
+                Ok(f) => found.push(f),
+                Err(end) => {
+                    self.done += found.len();
+                    return Ok((found, end == TryRecvError::Disconnected));
                 }
-                Phase::Failed(e) => Some((std::mem::take(&mut self.picture), Err(e))),
-                _ => Some((std::mem::take(&mut self.picture), Err("The download was stopped.".into()))),
-            },
-            Step::Look(inbox) => match inbox.try_recv() {
-                Ok(found) => Some(found),
-                Err(TryRecvError::Empty) => None,
-                Err(TryRecvError::Disconnected) => Some((std::mem::take(&mut self.picture), Err("It could not look at this picture. Paint it by hand.".into()))),
-            },
+            }
         }
     }
 }
 
-/// On a thread of its own. It takes about a second on the processor.
-fn look(ctx: &Context, picture: RgbImage, wanted: Wanted) -> Step {
+/// On a thread of its own. Each takes about a second on the processor.
+fn look(ctx: &Context, pictures: Vec<RgbImage>, wanted: Wanted) -> Step {
     let (out, inbox) = channel();
     let ctx = ctx.clone();
     std::thread::spawn(move || {
-        let found = Cutout::open(&file()).and_then(|c| c.mask(&picture, wanted)).map_err(|e| {
-            store::log(&format!("finding {wanted:?} failed: {e}"));
-            "It could not look at this picture. Paint it by hand.".to_string()
-        });
-        // Nobody listens any more if the form was closed.
-        let _ = out.send((picture, found));
-        ctx.request_repaint();
+        let model = Cutout::open(&file()).map_err(|e| e.to_string());
+        for picture in pictures {
+            let found = model.as_ref().map_err(String::clone).and_then(|c| c.mask(&picture, wanted).map_err(|e| e.to_string()));
+            if let Err(e) = &found {
+                store::log(&format!("finding {wanted:?} failed: {e}"));
+            }
+            // Nobody listens any more if the form was closed.
+            if out.send((picture, found)).is_err() {
+                return;
+            }
+            ctx.request_repaint();
+        }
     });
     Step::Look(inbox)
 }

@@ -18,6 +18,7 @@ use crate::theme;
 
 /// More pictures than this don't help.
 const ENOUGH: usize = 7;
+const ONLY_PEOPLE: &str = " It only knows people: put the picture first and paint it by hand, or leave it.";
 const GAP: f32 = 12.0;
 /// Below the picture of a card: its name and what is in it.
 const WORDS: f32 = 48.0;
@@ -54,7 +55,7 @@ struct Form {
     frame: Option<Frame>,
     /// Open while the user paints what counts in the first picture.
     painter: Option<Painter>,
-    /// Looks for what counts in the first picture.
+    /// Looks for what counts in the pictures.
     finder: Option<Finder>,
 }
 
@@ -191,28 +192,40 @@ impl Form {
         }
     }
 
+    /// In every picture that has no mask yet. Those that the user made stay.
     fn find(&mut self, ctx: &Context) {
-        if let (Some((wanted, _)), Some((page, ..))) = (finder::wanted(self.kind), self.pages.first()) {
-            self.problem = None;
-            self.finder = Some(Finder::start(ctx, page.picture.clone(), wanted));
-        }
+        let Some((wanted, _)) = finder::wanted(self.kind) else { return };
+        self.problem = None;
+        let pictures = self.pages.iter().filter(|p| p.0.mask.is_none()).map(|p| p.0.picture.clone()).collect();
+        self.finder = Some(Finder::start(ctx, pictures, wanted));
     }
 
     fn tend_finder(&mut self, ctx: &Context) {
-        let Some((picture, found)) = self.finder.as_mut().and_then(|f| f.tend(ctx)) else { return };
-        self.finder = None;
-        // It may have moved, or be gone.
-        let Some((page, _, texture)) = self.pages.iter_mut().find(|p| p.0.picture == picture) else { return };
-        match found.map(|mask| mask.and_then(refmods::worth_it)) {
-            Ok(Some(mask)) => {
+        let Some(finder) = &mut self.finder else { return };
+        let (found, done) = match finder.tend(ctx) {
+            Ok(f) => f,
+            Err(e) => {
+                self.finder = None;
+                self.problem = Some(e);
+                return;
+            }
+        };
+        if done {
+            self.finder = None;
+        }
+        for (picture, mask) in found {
+            // It may have moved, be painted by now, or be gone.
+            let Some(at) = self.pages.iter().position(|p| p.0.mask.is_none() && p.0.picture == picture) else { continue };
+            if let Some(mask) = mask.ok().flatten().and_then(refmods::worth_it) {
+                let (page, _, texture) = &mut self.pages[at];
                 page.mask = Some(mask);
                 *texture = thumbnail(ctx, page);
+                continue;
             }
-            Ok(None) => {
-                let what = finder::wanted(self.kind).map_or("Nothing", |w| w.1);
-                self.problem = Some(format!("Found no {what} there. It only knows people, so paint it by hand."));
-            }
-            Err(e) => self.problem = Some(e),
+            let what = finder::wanted(self.kind).map_or("nothing", |w| w.1);
+            let words = format!("Found no {what} in picture {}.", at + 1);
+            let before = self.problem.take().map(|p| p.replace(ONLY_PEOPLE, "")).unwrap_or_default();
+            self.problem = Some(format!("{before}{}{words}{ONLY_PEOPLE}", if before.is_empty() { "" } else { " " }));
         }
     }
 
@@ -432,16 +445,18 @@ impl RefModPanel {
                 }));
                 let (mut find, mut paint, mut frame, mut clear) = (false, false, false, false);
                 ui.horizontal_wrapped(|ui| {
-                    if let (Some((_, what)), false) = (finder::wanted(form.kind), form.finder.is_some()) {
-                        let (size, more) = if finder::ready() { ("", "") } else { (" (16 MB)", " The first time, it fetches a small model by Google, free for any use.") };
-                        let hint = format!("Makes the mask by itself, for pictures of people. Change it with the brush if something is missing.{more}");
-                        find = ui.button(format!("Find the {what}{size}")).on_hover_text(hint).clicked();
-                    } else if let Some(finder) = &form.finder {
+                    let left = form.pages.iter().filter(|p| p.0.mask.is_none()).count();
+                    if let Some(finder) = &form.finder {
                         ui.label(theme::muted(finder.words()));
+                    } else if let (Some((_, what)), true) = (finder::wanted(form.kind), left > 0) {
+                        let (size, more) = if finder::ready() { ("", "") } else { (" (16 MB)", " The first time, it fetches a small model by Google, free for any use.") };
+                        let hint = format!("Makes a mask for every picture that has none, if there are people in it. Change it with the brush if something is missing.{more}");
+                        find = ui.button(format!("Find the {what}{size}")).on_hover_text(hint).clicked();
                     }
                     paint = ui.button(if masked { "Change the mask" } else { "Paint what to take" }).on_hover_text("If a mask such as photo-masklabel.png lies beside your photo, it comes along by itself").clicked();
-                    if masked {
-                        clear = ui.button("No mask").clicked();
+                    let masks = form.pages.len() - left;
+                    if masks > 0 && form.finder.is_none() {
+                        clear = ui.button(if masks == 1 { "No mask" } else { "No masks" }).on_hover_text("Takes the masks of all pictures away").clicked();
                     }
                     if form.kind == Kind::Character {
                         frame = ui.button("Frame the face").on_hover_text("Cuts the picture. Good when the face is small in it").clicked();
@@ -454,9 +469,10 @@ impl RefModPanel {
                 } else if frame {
                     form.frame = Some(Frame::new(ui.ctx(), &form.pages[0].0));
                 } else if clear {
-                    let (page, _, texture) = &mut form.pages[0];
-                    page.mask = None;
-                    *texture = thumbnail(ui.ctx(), page);
+                    for (page, _, texture) in form.pages.iter_mut().filter(|p| p.0.mask.is_some()) {
+                        page.mask = None;
+                        *texture = thumbnail(ui.ctx(), page);
+                    }
                 }
                 ui.add_space(4.0);
             }
