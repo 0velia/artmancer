@@ -247,7 +247,7 @@ RefMods work with **Qwen Image 2.1**, **FLUX.2 Klein** and **Krea 2**. With anot
 Krea 2 alone can't copy a face. It makes someone similar. To get **the same person**, it needs a small extra file, an editing LoRA. You set this up once:
 
 1. Open the page of [Identity Edit by conradlocke](https://huggingface.co/conradlocke/krea2-identity-edit) and go to **Files and versions**.
-2. Download **one** file whose name begins with `krea2_identity_edit`, such as `krea2_identity_edit_v2_r128.safetensors` (0.9 GB). Not `general_edit`: that one is for other changes. Version 2 is not for commercial use, so check the licence on its page.
+2. Download **one** file whose name begins with `krea2_identity_edit`, best version 2: `krea2_identity_edit_v2_r64.safetensors` (0.5 GB) or `krea2_identity_edit_v2_r128.safetensors` (0.9 GB). It keeps a face better than version 1.2. Not `general_edit`: that one is for other changes. Version 2 is free for personal use only. To sell your images or use them for paid work, ask its author for a licence, or take `krea2_identity_edit_v1_2`, which follows Krea's own licence.
 3. Put it into the folder where your LoRAs are. No such folder yet? Use `models` beside Artmancer.exe.
 4. In Artmancer, open Settings, **Folders** and click **Look again**, so that it finds the file.
 

@@ -192,6 +192,17 @@ pub fn edits_with(lora: &Path) -> Option<usize> {
     })
 }
 
+/// The best of these editing LoRAs: to keep a face, or for changes by words. The author of both
+/// kinds calls version 2 much better at faces, and our own tries agree.
+pub fn best_editor(loras: &[PathBuf], face: bool) -> Option<&PathBuf> {
+    let worth = |l: &Path| {
+        let name = name(l).to_lowercase();
+        (name.contains(if face { "identity" } else { "general" }), name.contains("v2"))
+    };
+    // The first one of several that are as good.
+    loras.iter().rev().filter(|l| edits_with(l).is_some()).max_by_key(|l| worth(l))
+}
+
 /// Whether this is Z-Image itself, by its name, and not its Turbo or a model made from that.
 fn is_first_zimage(file: &Path) -> bool {
     let name: String = name(file).to_lowercase().chars().filter(|c| c.is_ascii_alphanumeric()).collect();
@@ -601,6 +612,11 @@ mod tests {
     fn knows_loras_that_edit() {
         let pull = |name: &str| edits_with(Path::new(name));
         assert_eq!(pull("krea2_identity_edit_v1_2.safetensors"), Some(1));
+        let files = ["ink", "krea2_general_edit_v2_r64", "krea2_identity_edit_v1_2", "krea2_identity_edit_v2_r128", "krea2_identity_edit_v2_r64"].map(PathBuf::from);
+        assert_eq!(best_editor(&files, true), Some(&files[3]));
+        assert_eq!(best_editor(&files, false), Some(&files[1]));
+        assert_eq!(best_editor(&files[2..3], false), Some(&files[2]));
+        assert_eq!(best_editor(&files[..1], true), None);
         assert_eq!(pull("krea2_identity_edit_v2_r128.safetensors"), Some(2));
         assert_eq!(pull("krea2-general-edit-v2.safetensors"), Some(4));
         assert_eq!(pull("krea2_style_reference.safetensors"), None);

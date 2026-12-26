@@ -3323,7 +3323,7 @@ impl App {
     /// For a picture that this model cannot change: what can, best one first.
     fn way_to_edit(&mut self, ui: &mut egui::Ui) {
         let better = self.better_family();
-        let lora = self.found.all(Part::Lora).iter().find(|l| models::edits_with(l).is_some());
+        let lora = models::best_editor(self.found.all(Part::Lora), false);
         let lora = lora.filter(|_| self.family() == Family::Krea2 && family_supports_lora(self.active_backend_kind(), Family::Krea2)).cloned();
         let mut edit = false;
         if let Some((family, name)) = better {
@@ -3619,7 +3619,7 @@ impl App {
                         ui.label(theme::muted("No room beside your images").color(theme::WARN));
                     } else if krea && !self.can_edit() {
                         ui.label(theme::muted("Krea 2 alone makes it only similar"));
-                        let lora = self.found.all(Part::Lora).iter().find(|l| models::edits_with(l).is_some()).cloned();
+                        let lora = models::best_editor(self.found.all(Part::Lora), true).cloned();
                         if let Some(lora) = lora {
                             let hint = format!("Adds the LoRA {}, which lets Krea 2 look closely.", models::name(&lora));
                             let name = match r.kind {
@@ -3636,6 +3636,15 @@ impl App {
                             if action(ui, &icons::DOWN, "Get what keeps the same face", true).on_hover_text(hint).clicked() {
                                 ui.ctx().open_url(egui::OpenUrl::new_tab(models::IDENTITY_EDIT_PAGE));
                             }
+                        }
+                    } else if let Some((old, new)) = self.newer_identity().filter(|_| krea) {
+                        ui.label(theme::muted("Your LoRA is an older version"));
+                        let hint = format!("Takes {} in place of {}. Version 2 keeps the face better. It's not for commercial use.", models::name(&new), models::name(&old));
+                        if action(ui, &icons::WRITE, "Use version 2", true).on_hover_text(hint).clicked() {
+                            if let Some(l) = self.loras().iter_mut().find(|l| l.0 == old) {
+                                *l = (new, 1.0);
+                            }
+                            self.save_settings();
                         }
                     } else if krea && r.pictures > 1 {
                         ui.label(theme::muted("Krea 2 looks at its first picture"));
@@ -3672,6 +3681,16 @@ impl App {
                 self.save_settings();
             }
         });
+    }
+
+    /// The first version of Identity Edit that is in use, and the second one, if it is there too.
+    fn newer_identity(&self) -> Option<(PathBuf, PathBuf)> {
+        let identity = |l: &Path| models::edits_with(l).is_some() && models::name(l).to_lowercase().contains("identity");
+        let second = |l: &Path| models::name(l).to_lowercase().contains("v2");
+        let used = &self.settings.loras;
+        let old = used.iter().find(|l| l.1 > 0.0 && identity(&l.0) && !second(&l.0))?;
+        let new = models::best_editor(self.found.all(Part::Lora), true).filter(|l| identity(l) && second(l))?;
+        used.iter().all(|l| l.0 != *new).then(|| (old.0.clone(), new.clone()))
     }
 
     fn refmod_likeness(&mut self, ui: &mut egui::Ui, masked: bool) {
