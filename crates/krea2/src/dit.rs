@@ -390,6 +390,54 @@ pub(crate) fn in_rows(x: Tensor, rows: Option<&Tensor>) -> Result<Tensor> {
     }
 }
 
+/// Words to stay away from, at the end of all tokens, for the models that keep the words
+/// of a prompt beside the picture in every block.
+pub(crate) struct Flip<'a> {
+    /// Their first token.
+    pub from: usize,
+    /// The tokens of the new picture, and those of all pictures.
+    pub new: Range<usize>,
+    pub pictures: Range<usize>,
+    /// Which of the words, and how hard.
+    pub parts: &'a [Stress],
+}
+
+/// Attention with the keys and values in `taken` rows, if not each of them once. With
+/// `flip`, the words at the end see themselves and the pictures, as a prompt of their own
+/// would. Of the rest, only the new picture sees them, and takes the opposite of what they
+/// say: Value Sign Flip (arXiv 2508.10931).
+pub(crate) fn looked(q: &Tensor, k: Tensor, v: Tensor, taken: Option<&Tensor>, flip: Option<&Flip>, max_scores: usize) -> Result<Tensor> {
+    let Some(f) = flip else { return attention(q, &in_rows(k, taken)?, &in_rows(v, taken)?, max_scores) };
+    let end = q.dim(2)?;
+    let part = |t: &Tensor, r: Range<usize>| t.narrow(2, r.start, r.len());
+    let usual = |t: &Tensor| match taken {
+        Some(_) => in_rows(t.clone(), taken),
+        None => part(t, 0..f.from)?.contiguous(),
+    };
+    let (usual_k, usual_v) = (usual(&k)?, usual(&v)?);
+    let more = |t: &Tensor, usual: &Tensor, flip: bool| {
+        let mut all = vec![usual.clone()];
+        for (words, weight) in f.parts {
+            let words = part(t, f.from + words.start..f.from + words.end)?;
+            all.push(if flip { (words * -weight)? } else { words });
+        }
+        Tensor::cat(&all, 2)
+    };
+    let own = |t: &Tensor| Tensor::cat(&[part(t, f.pictures.clone())?, part(t, f.from..end)?], 2);
+    let mut out = Vec::with_capacity(4);
+    for (rows, k, v) in [
+        (0..f.new.start, usual_k.clone(), usual_v.clone()),
+        (f.new.clone(), more(&k, &usual_k, false)?, more(&v, &usual_v, true)?),
+        (f.new.end..f.from, usual_k, usual_v),
+        (f.from..end, own(&k)?, own(&v)?),
+    ] {
+        if !rows.is_empty() {
+            out.push(attention(&part(q, rows)?.contiguous()?, &k, &v, max_scores)?);
+        }
+    }
+    Tensor::cat(&out, 1)
+}
+
 impl Dit {
     /// `weights` has the official names and is on the CPU. All of it
     /// stays in main memory; `wake` puts the first `resident` blocks on `device`. `tell`
@@ -613,5 +661,39 @@ impl Dit {
         let m = t.broadcast_add(&ends.last_mod)?;
         let (scale, shift) = (m.narrow(1, 0, 1)?, m.narrow(1, 1, 1)?);
         ends.last.forward(&ends.last_norm.adjusted(&x, Some((&scale, &shift)))?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use candle_core::Device;
+
+    /// The same as one attention with a mask, and with the opposite values for the picture.
+    #[test]
+    fn looks_away() -> Result<()> {
+        let cpu = &Device::Cpu;
+        let make = |n| Tensor::randn(0f32, 1., (1, 2, n, 4), cpu);
+        // Words 0..2, the new picture 2..5, another picture 5..7, words to avoid 7..10.
+        let (q, k, v) = (make(10)?, make(10)?, make(10)?);
+        let parts = [(1..3, 2.5)];
+        let flip = Flip { from: 7, new: 2..5, pictures: 2..7, parts: &parts };
+        let ours = looked(&q, k.clone(), v.clone(), None, Some(&flip), usize::MAX)?;
+        for row in 0..10 {
+            let cols: Vec<u32> = match row {
+                2..=4 => (0..7).chain(8..10).collect(),
+                7..=9 => (2..10).collect(),
+                _ => (0..7).collect(),
+            };
+            let cols = Tensor::new(cols, cpu)?;
+            let (k, mut v) = (k.index_select(&cols, 2)?, v.index_select(&cols, 2)?);
+            if (2..5).contains(&row) {
+                v = Tensor::cat(&[v.narrow(2, 0, 7)?, (v.narrow(2, 7, 2)? * -2.5)?], 2)?;
+            }
+            let one = attention(&q.narrow(2, row, 1)?.contiguous()?, &k, &v, usize::MAX)?;
+            let d = (ours.narrow(1, row, 1)? - one)?.abs()?.max_all()?.to_scalar::<f32>()?;
+            assert!(d < 1e-5, "row {row}: {d}");
+        }
+        Ok(())
     }
 }

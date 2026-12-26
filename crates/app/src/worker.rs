@@ -1176,6 +1176,10 @@ fn done_from(before: Vec<u8>, size: Size, mut news: News) -> News {
 /// Krea 2 feels VSF much more than Qwen Image 2.1. With this, a place on the slider means
 /// about the same for both: 3 is 0.5, where an apple was gone and the rest stayed.
 const KREA_VSF: f64 = 1.0 / 6.0;
+/// Not tried yet, so as strong as asked for.
+const ZIMAGE_VSF: f64 = 1.0;
+const KLEIN_VSF: f64 = 1.0;
+const MOSS_VSF: f64 = 1.0;
 
 struct PictureRequest<'a> {
     #[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
@@ -1293,11 +1297,14 @@ impl Model {
         show: impl FnMut(Preview),
     ) -> Result<Option<Picture>, BackendError> {
         let PictureRequest { prompt, redo, width: w, height: h, steps, guidance, seed, without, .. } = req;
+        // The same words either way, never both.
+        let negative = if req.vsf > 0.0 { String::new() } else { req.negative.to_string() };
+        let against = |scale| if req.vsf > 0.0 { words::against(req.negative, req.vsf * scale) } else { Vec::new() };
         Ok(match self {
             Model::Krea2(k) => {
                 k.set_loras(req.loras)?;
                 k.set_boost(req.boost);
-                k.set_against(if req.vsf > 0.0 { words::against(req.negative, req.vsf * KREA_VSF) } else { Vec::new() });
+                k.set_against(against(KREA_VSF));
                 k.set_stress(req.look);
                 k.set_variety(req.variety);
                 if let Some(r) = req.read {
@@ -1309,20 +1316,23 @@ impl Model {
             }
             Model::Moss(m) => {
                 m.set_loras(req.loras)?;
-                m.set_unwanted(req.negative.into());
+                m.set_unwanted(negative);
+                m.set_against(against(MOSS_VSF));
                 m.set_stress(req.look);
                 m.picture(prompt, redo, w, h, steps, guidance, seed, report, show)?
             }
             Model::ZImage(z) => {
                 z.set_loras(req.loras)?;
-                z.set_unwanted(req.negative.into());
+                z.set_unwanted(negative);
+                z.set_against(against(ZIMAGE_VSF));
                 z.set_stress(req.look);
                 z.set_variety(req.variety);
                 z.picture(prompt, redo, w, h, steps, guidance, seed, report, show)?
             }
             Model::Klein(k) => {
                 k.set_loras(req.loras)?;
-                k.set_unwanted(req.negative.into());
+                k.set_unwanted(negative);
+                k.set_against(against(KLEIN_VSF));
                 k.set_stress(req.look);
                 // It knows no signs for them, only words.
                 let named = |prompt: &str| if req.edited.is_empty() { prompt.to_string() } else { rename(prompt, |n| format!("image {n}")) };
@@ -1331,9 +1341,8 @@ impl Model {
             }
             Model::Qwen21(q) => {
                 q.set_loras(req.loras)?;
-                let flips = req.vsf > 0.0;
-                q.set_unwanted(if flips { String::new() } else { req.negative.into() });
-                q.set_against(if flips { words::against(req.negative, req.vsf) } else { Vec::new() });
+                q.set_unwanted(negative);
+                q.set_against(against(1.0));
                 q.set_stress(req.look);
                 let pace = models::pace([req.files.image_model.as_path()].into_iter().chain(req.loras.iter().map(|l| l.0.as_path())));
                 let named = |prompt: &str| if req.edited.is_empty() { prompt.to_string() } else { rename(prompt, |n| format!("<image{n}>")) };

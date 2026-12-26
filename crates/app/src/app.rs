@@ -577,7 +577,13 @@ impl App {
     /// Whether a negative prompt does anything. It is what guidance steers away from, so models
     /// made to be quick, which go without guidance, have none.
     fn avoids(&self) -> bool {
-        !self.zen() && if self.can_flip() { self.settings.vsf } else { self.family() != Family::Krea2 && self.guidance > 1.0 }
+        // Qwen Image 2.1 hardly listens to one, but well to VSF.
+        let steers = match self.family() {
+            Family::Krea2 => false,
+            Family::Qwen21 => !self.can_flip(),
+            _ => true,
+        };
+        !self.zen() && (self.flips() || steers && self.guidance > 1.0)
     }
 
     /// What the image should not have, without weights.
@@ -609,7 +615,12 @@ impl App {
 
     /// Whether this model can stay away from words without guidance, which takes no more time.
     fn can_flip(&self) -> bool {
-        matches!(self.family(), Family::Qwen21 | Family::Krea2) && self.has_own_engine()
+        self.has_own_engine()
+    }
+
+    /// Whether it does so now. Then it needs no negative prompt.
+    fn flips(&self) -> bool {
+        self.can_flip() && self.settings.vsf && !self.zen()
     }
 
     /// Another model or LoRA may need other steps.
@@ -756,7 +767,7 @@ impl App {
             steps: self.pace().0,
             guidance: self.pace().1,
             negative: if self.avoids() { self.settings.negative.split_whitespace().collect::<Vec<_>>().join(" ") } else { String::new() },
-            vsf: if self.can_flip() && self.avoids() && !self.settings.negative.trim().is_empty() { self.settings.vsf_strength.unwrap_or(USUAL_VSF) } else { 0.0 },
+            vsf: if self.flips() && !self.settings.negative.trim().is_empty() { self.settings.vsf_strength.unwrap_or(USUAL_VSF) } else { 0.0 },
             boost: if self.boosts() { self.boost() } else { 0.0 },
             variety: self.variety(),
             seed: self.seed.into(),
@@ -1340,8 +1351,8 @@ impl App {
                     let row = ui.selectable_label(*f == now, f.name());
                     // Only what is not made to be quick steers away from something.
                     let steers = f.usual(self.chosen(f.parts()[0]).iter().map(|p| p.as_path())).1 > 1.0;
-                    let flips = *f == Family::Qwen21 && self.has_own_engine();
-                    let takes = format!("{}{}", f.takes(), if flips { ", VSF" } else if steers { ", Negative prompt" } else { "" });
+                    let flips = self.can_flip();
+                    let takes = format!("{}{}", f.takes(), if steers && *f != Family::Qwen21 { ", Negative prompt" } else if flips { ", VSF" } else { "" });
                     let ink = if *f == now { theme::INK } else { theme::YELLOW };
                     ui.painter().text(row.rect.right_center() - Vec2::new(10.0, 0.0), Align2::RIGHT_CENTER, takes, FontId::proportional(13.0), ink);
                     if row.clicked() {
@@ -2493,7 +2504,7 @@ impl App {
         if avoids {
             ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 30.0), Layout::left_to_right(Align::Center), |ui| {
                 ui.set_min_height(30.0);
-                let flips = self.can_flip();
+                let flips = self.flips();
                 let mut room = f32::INFINITY;
                 if flips {
                     ui.label(theme::muted("Without")).on_hover_text("What the image should not have. To avoid one thing more than the others, give it a weight: apple:1.4, text");

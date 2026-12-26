@@ -3,8 +3,7 @@
 
 use candle_core::{DType, Device, Module, Result, Tensor, D};
 
-use crate::attention::attention;
-use crate::dit::{in_rows, stressed, Stress};
+use crate::dit::{looked, stressed, Flip, Stress};
 use crate::fused::{self, Rope};
 use crate::laps::{lap, note};
 use crate::linear::{Change, Linear};
@@ -44,15 +43,15 @@ impl Module for Norm {
     }
 }
 
-/// The picture first, then the text. Four coordinates take turns of `head / 8` speeds
+/// The picture first, then the text, then `more` text of its own. Four coordinates take turns of `head / 8` speeds
 /// each: one that is never used, the place in the text (the picture stands at its
 /// end), and row and column from the picture's middle.
-fn places(head: usize, (rows, cols): (usize, usize), text: usize, device: &Device) -> Result<Rope> {
+fn places(head: usize, (rows, cols): (usize, usize), text: usize, more: usize, device: &Device) -> Result<Rope> {
     let speeds: Vec<f32> = (0..head / 8).map(|i| 1.0 / THETA.powf(i as f32 / (head / 8) as f32)).collect();
     let middle = |n: usize| (n as f32 - 1.0) / 2.0;
     let picture = (0..rows * cols).map(|i| [0.0, text as f32, (i / cols) as f32 - middle(rows), (i % cols) as f32 - middle(cols)]);
-    let angles: Vec<f32> = picture.chain((0..text).map(|i| [0.0, i as f32, 0.0, 0.0])).flat_map(|p| p.map(|v| speeds.iter().map(move |s| v * s))).flatten().collect();
-    let angles = Tensor::from_vec(angles, (rows * cols + text, head / 2), device)?;
+    let angles: Vec<f32> = picture.chain((0..text).chain(0..more).map(|i| [0.0, i as f32, 0.0, 0.0])).flat_map(|p| p.map(|v| speeds.iter().map(move |s| v * s))).flatten().collect();
+    let angles = Tensor::from_vec(angles, (rows * cols + text + more, head / 2), device)?;
     Rope::new(&angles.cos()?, &angles.sin()?, false)
 }
 
@@ -126,7 +125,7 @@ impl Block {
     }
 
     /// `taken` are the rows of the keys and values, if not each of them once.
-    fn attend(&self, x: &Tensor, rope: &Rope, taken: Option<&Tensor>) -> Result<Tensor> {
+    fn attend(&self, x: &Tensor, rope: &Rope, taken: Option<&Tensor>, flip: Option<&Flip>) -> Result<Tensor> {
         let (b, n, _) = x.dims3()?;
         let head = self.q_norm.0.dim(0)?;
         let [q, k, v] = match &self.ask {
@@ -142,8 +141,7 @@ impl Block {
         let k = fused::place(&k.contiguous()?, &self.k_norm.0, EPS, Some(rope))?;
         lap("positions")?;
         let v = v.reshape((b, n, (), head))?.transpose(1, 2)?;
-        let (k, v) = (in_rows(k, taken)?, in_rows(v, taken)?);
-        let y = attention(&q, &k, &v, MAX_SCORES)?;
+        let y = looked(&q, k, v, taken, flip, MAX_SCORES)?;
         lap("attention")?;
         let y = self.out.forward(&y)?;
         lap("attention's layers")?;
@@ -163,13 +161,13 @@ impl Block {
 
     /// For the text on its own.
     fn plain(&self, x: &Tensor, rope: &Rope) -> Result<Tensor> {
-        let x = (x + self.attend(&self.norm1.forward(x)?, rope, None)?)?;
+        let x = (x + self.attend(&self.norm1.forward(x)?, rope, None, None)?)?;
         &x + self.feed(&self.norm2.forward(&x)?)?
     }
 
     /// `m` is shift, scale and size of the attention, then of the feed-forward part.
-    fn forward(&self, x: &Tensor, m: &[Tensor], rope: &Rope, taken: Option<&Tensor>) -> Result<Tensor> {
-        let y = self.attend(&self.norm1.adjusted(x, &m[0], &m[1])?, rope, taken)?;
+    fn forward(&self, x: &Tensor, m: &[Tensor], rope: &Rope, taken: Option<&Tensor>, flip: Option<&Flip>) -> Result<Tensor> {
+        let y = self.attend(&self.norm1.adjusted(x, &m[0], &m[1])?, rope, taken, flip)?;
         let x = fused::add(x, &y, &m[2])?;
         let y = self.norm2.adjusted(&x, &m[3], &m[4])?;
         lap("norms")?;
@@ -364,14 +362,16 @@ impl Moss {
 
     /// One look at the noisy picture `x` (1, channels, rows, columns) at time `t`, from 1
     /// (all noise) to 0. `text` is (1, tokens, width) from the text encoder, and the
-    /// result points from the picture to the noise. `skip` leaves a block out, which
+    /// result points from the picture to the noise. `against` is another text, and which of its
+    /// tokens the picture is turned away from, and how hard. `skip` leaves a block out, which
     /// makes a worse picture to steer away from.
-    pub fn velocity(&self, x: &Tensor, text: &Tensor, stress: Option<&Stress>, t: f64, skip: Option<usize>) -> Result<Tensor> {
+    pub fn velocity(&self, x: &Tensor, text: &Tensor, stress: Option<&Stress>, against: Option<(&Tensor, &[Stress])>, t: f64, skip: Option<usize>) -> Result<Tensor> {
         let ends = self.ends()?;
         let (_, channels, rows, cols) = x.dims4()?;
         let (pixels, words) = (rows * cols, text.dim(1)?);
         let head = ends.text_blocks[0].q_norm.0.dim(0)?;
-        let rope = places(head, (rows, cols), words, &self.device)?;
+        let apart = against.map_or(Ok(0), |a| a.0.dim(1))?;
+        let rope = places(head, (rows, cols), words, apart, &self.device)?;
 
         let half = WAVES / 2;
         let args = (0..half).map(|i| t * 1e3 * (-(1e4f64.ln()) * i as f64 / half as f64).exp());
@@ -381,14 +381,23 @@ impl Moss {
         let time = z.forward(&a.forward(&wave)?.silu()?)?;
         let m = ends.adjust.forward(&time)?.chunk(6, D::Minus1)?;
 
-        let mut words_in = ends.text.forward(&text.to_dtype(self.dtype)?)?;
-        let place = rope.part(pixels, words)?;
-        for b in &ends.text_blocks {
-            words_in = b.plain(&words_in, &place)?;
-        }
+        let read = |text: &Tensor, from: usize| {
+            let mut x = ends.text.forward(&text.to_dtype(self.dtype)?)?;
+            let place = rope.part(from, text.dim(1)?)?;
+            for b in &ends.text_blocks {
+                x = b.plain(&x, &place)?;
+            }
+            Ok::<_, candle_core::Error>(x)
+        };
+        let words_in = read(text, pixels)?;
         let picture = ends.first.forward(&x.to_dtype(self.dtype)?.flatten_from(2)?.transpose(1, 2)?.contiguous()?)?;
         let taken = stressed(pixels + words, pixels, stress, &self.device)?;
-        let y = self.blocks.run(Tensor::cat(&[picture, words_in], 1)?, skip, |b, x| b.forward(x, &m, &rope, taken.as_ref()))?;
+        let mut all = vec![picture, words_in];
+        if let Some((other, _)) = against {
+            all.push(read(other, pixels + words)?);
+        }
+        let flip = against.map(|(_, parts)| Flip { from: pixels + words, new: 0..pixels, pictures: 0..pixels, parts });
+        let y = self.blocks.run(Tensor::cat(&all, 1)?, skip, |b, x| b.forward(x, &m, &rope, taken.as_ref(), flip.as_ref()))?;
         let m = ends.last_adjust.forward(&time)?.chunk(2, D::Minus1)?;
         let y = ends.last.forward(&ends.last_norm.adjusted(&y.narrow(1, 0, pixels)?, &m[0], &m[1])?)?;
         y.transpose(1, 2)?.reshape((1, channels, rows, cols))

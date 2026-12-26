@@ -345,6 +345,7 @@ pub fn sample_moss(
     noise: &Tensor,
     text: &Tensor,
     stress: Option<Stress>,
+    against: Option<(&Tensor, &[Stress])>,
     unwanted: Option<(&Tensor, f64)>,
     kept: Option<&Kept>,
     steps: usize,
@@ -352,9 +353,9 @@ pub fn sample_moss(
     on_step: impl FnMut(usize, Option<&Tensor>) -> bool,
 ) -> Result<Option<Tensor>> {
     let look = |m: &Moss, _: usize, x: &Tensor, t| {
-        let v = m.velocity(x, text, stress.as_ref(), t, None)?.to_dtype(DType::F32)?;
+        let v = m.velocity(x, text, stress.as_ref(), against, t, None)?.to_dtype(DType::F32)?;
         let Some((text, guidance)) = unwanted else { return Ok(v) };
-        let not = m.velocity(x, text, None, t, Some(MOSS_SKIP))?.to_dtype(DType::F32)?;
+        let not = m.velocity(x, text, None, None, t, Some(MOSS_SKIP))?.to_dtype(DType::F32)?;
         &not + ((v - &not)? * guidance)?
     };
     walk(moss, noise.clone(), &times_from(kept, steps, moss_timesteps), kept, adapt, look, on_step)
@@ -410,7 +411,7 @@ pub struct Asked<'a, E> {
     /// The text to steer away from, and how hard.
     pub unwanted: Option<(&'a Tensor, f64)>,
     /// A text with words whose effect is turned around, and which of its tokens they are,
-    /// each with its weight. Only for Qwen Image 2.1.
+    /// each with its weight.
     pub against: Option<(&'a Tensor, &'a [Stress])>,
     pub edited: &'a [E],
 }
@@ -557,6 +558,9 @@ pub fn sample_klein(
         let mut read = |text: &Tensor| with_room(model, noise.device(), |m| m.read(text, asked.edited));
         let mut text = read(asked.text)?;
         text.stress(asked.stress);
+        if let Some((other, parts)) = asked.against {
+            text.avoid(&read(other)?, parts);
+        }
         Ok::<_, candle_core::Error>((text, asked.unwanted.map(|(t, guidance)| Ok::<_, candle_core::Error>((read(t)?, guidance))).transpose()?))
     };
     let first = read(asked)?;
@@ -586,6 +590,7 @@ pub fn sample_zimage(
     noise: &Tensor,
     text: &Tensor,
     stress: Option<Stress>,
+    against: Option<(&Tensor, &[Stress])>,
     early: Option<(&Tensor, usize)>,
     unwanted: Option<(&Tensor, f64)>,
     kept: Option<&Kept>,
@@ -600,6 +605,13 @@ pub fn sample_zimage(
     let mut early = early.map(|(t, n)| Ok::<_, candle_core::Error>((read(model, t)?, n))).transpose()?;
     if let Some((text, _)) = &mut early {
         text.stress(stress);
+    }
+    if let Some((other, parts)) = against {
+        let other = read(model, other)?;
+        text.avoid(&other, parts);
+        if let Some((text, _)) = &mut early {
+            text.avoid(&other, parts);
+        }
     }
     let look = |m: &ZImage, i: usize, x: &Tensor, t| {
         let text = early.as_ref().filter(|(_, n)| i < *n).map_or(&text, |(t, _)| t);

@@ -30,7 +30,7 @@ fn together(mut w: HashMap<String, Tensor>) -> Result<HashMap<String, Tensor>> {
 #[test]
 fn loras_change_the_weights() -> Result<()> {
     let (e, model) = (data("tiny-moss-expected"), data("tiny-moss"));
-    let step = |m: &Moss| m.velocity(&e["noise"], &e["text"], None, 0.7, None);
+    let step = |m: &Moss| m.velocity(&e["noise"], &e["text"], None, None, 0.7, None);
     let random = |rows: usize, cols: usize| Tensor::randn(0f32, 1f32, (rows, cols), &Device::Cpu);
     let (mut apart, mut joined, mut merged) = (HashMap::new(), HashMap::new(), model.clone());
     let mut change = |names: &[&str]| -> Result<()> {
@@ -85,11 +85,11 @@ fn steers_away_from_the_unwanted() -> Result<()> {
     let times = krea2::sampling::moss_timesteps(3);
     let mut x = e["noise"].clone();
     for t in times.windows(2) {
-        let (yes, no) = (m.velocity(&x, &e["text"], None, t[0], None)?, m.velocity(&x, &other, None, t[0], Some(22))?);
+        let (yes, no) = (m.velocity(&x, &e["text"], None, None, t[0], None)?, m.velocity(&x, &other, None, None, t[0], Some(22))?);
         x = (&x + ((&no + ((yes - &no)? * 3.0)?)? * (t[1] - t[0]))?)?;
     }
     let mut seen = Vec::new();
-    let ours = krea2::sampling::sample_moss(&mut m, &e["noise"], &e["text"], None, Some((&other, 3.0)), None, 3, true, |n, _| {
+    let ours = krea2::sampling::sample_moss(&mut m, &e["noise"], &e["text"], None, None, Some((&other, 3.0)), None, 3, true, |n, _| {
         seen.push(n);
         true
     })?;
@@ -105,7 +105,7 @@ fn one_step_matches() -> Result<()> {
         let mut m = Moss::load(weights.into(), resident, &Device::Cpu, |_| ())?;
         m.wake()?;
         for (skip, name) in [(None, "step"), (Some(1), "skipped")] {
-            let d = largest_difference(&m.velocity(&e["noise"], &e["text"], None, 0.7, skip)?, &e[name])?;
+            let d = largest_difference(&m.velocity(&e["noise"], &e["text"], None, None, 0.7, skip)?, &e[name])?;
             println!("{name}: {d:e}");
             assert!(d < 1e-5, "{name}: {d:e} off");
         }
@@ -118,8 +118,22 @@ fn words_that_count_more() -> Result<()> {
     let e = data("tiny-moss-expected");
     let mut m = Moss::load(data("tiny-moss").into(), 1, &Device::Cpu, |_| ())?;
     m.wake()?;
-    let look = |stress| m.velocity(&e["noise"], &e["text"], stress, 0.7, None);
+    let look = |stress| m.velocity(&e["noise"], &e["text"], stress, None, 0.7, None);
     assert!(largest_difference(&look(Some(&(1..3, 1.0)))?, &look(None)?)? < 1e-6);
     assert!(largest_difference(&look(Some(&(1..3, 3.0)))?, &look(None)?)? > 1e-4);
+    Ok(())
+}
+
+#[test]
+fn words_to_stay_away_from() -> Result<()> {
+    let e = data("tiny-moss-expected");
+    let mut m = Moss::load(data("tiny-moss").into(), 1, &Device::Cpu, |_| ())?;
+    m.wake()?;
+    let look = |other: &Tensor, weight| m.velocity(&e["noise"], &e["text"], None, Some((other, &[(1..3, weight)])), 0.7, None);
+    let other = (&e["text"] * 0.5)?;
+    let some = look(&other, 1.0)?;
+    assert_eq!(some.dims(), e["noise"].dims());
+    assert!(largest_difference(&look(&other, 3.0)?, &some)? > 1e-4);
+    assert!(largest_difference(&look(&e["text"], 1.0)?, &some)? > 1e-5);
     Ok(())
 }

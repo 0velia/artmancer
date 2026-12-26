@@ -54,6 +54,8 @@ pub struct MossImage {
     /// Words of the prompt that count more than once, and how many times.
     stress: Option<(String, f64)>,
     unwanted: String,
+    /// Words to stay away from, and how hard.
+    against: Vec<(String, f64)>,
     /// The last prompt and what was unwanted, already read.
     read: Vec<(Vec<u32>, Tensor)>,
     /// The latent of the last picture to start from.
@@ -63,7 +65,7 @@ pub struct MossImage {
 impl MossImage {
     pub fn load(files: Files, device: &Device, tell: impl FnMut(f32)) -> Result<Self> {
         let moss = Moss::load(Weights::open(&[&files.image_model])?, 0, device, tell)?;
-        Ok(Self { files, prompts: Prompts::qwen35()?, moss, device: device.clone(), loras: Vec::new(), stress: None, unwanted: String::new(), read: Vec::new(), began: None })
+        Ok(Self { files, prompts: Prompts::qwen35()?, moss, device: device.clone(), loras: Vec::new(), stress: None, unwanted: String::new(), against: Vec::new(), read: Vec::new(), began: None })
     }
 
     pub fn files(&self) -> &Files {
@@ -95,6 +97,11 @@ impl MossImage {
     /// the model steers away from these words then, instead of from nothing.
     pub fn set_unwanted(&mut self, words: String) {
         self.unwanted = words;
+    }
+
+    /// Keeps these words out of the picture from now on, the harder the larger their weight.
+    pub fn set_against(&mut self, words: Vec<(String, f64)>) {
+        self.against = words;
     }
 
     /// These words of the prompt count `weight` times, for a style.
@@ -162,7 +169,17 @@ impl MossImage {
             None => None,
         };
         let kept = redo.kept(self.began.as_ref().map(|b| &b.1), 1)?;
-        let texts = self.read(wanted)?;
+        let against = self.against.iter().map(|(w, _)| w.as_str()).collect::<Vec<_>>().join(", ");
+        let mut places = Vec::new();
+        for (words, weight) in &self.against {
+            places.extend(place(&self.prompts, &against, words)?.map(|part| (part, *weight)));
+        }
+        if !places.is_empty() {
+            wanted.push(ids(&self.prompts, &against)?.0);
+        }
+        let mut texts = self.read(wanted)?;
+        let against = if places.is_empty() { None } else { texts.pop() };
+        let against = against.as_ref().map(|t| (t, &places[..]));
 
         let (h, w) = (height / MOSS_COMPRESSION, width / MOSS_COMPRESSION);
         let start = Tensor::from_vec(noise::torch_randn(seed, CHANNELS * h * w), (1, CHANNELS, h, w), &self.device)?;
@@ -176,7 +193,7 @@ impl MossImage {
         // Fifty of them would cost more time than they are worth.
         let every = steps.div_ceil(12);
         let unwanted = texts.get(1).map(|t| (t, guidance));
-        let latent = sampling::sample_moss(&mut self.moss, &start, &texts[0], stress, unwanted, kept.as_ref(), steps, true, |n, guess| {
+        let latent = sampling::sample_moss(&mut self.moss, &start, &texts[0], stress, against, unwanted, kept.as_ref(), steps, true, |n, guess| {
             let go_on = tell(Progress::Step(n));
             if let (true, true, Some(d), Some(guess)) = (go_on, n < steps && n % every == 0, &decoder, guess) {
                 let time = Instant::now();

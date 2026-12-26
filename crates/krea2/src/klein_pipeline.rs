@@ -96,6 +96,8 @@ pub struct KleinPipeline {
     /// Words of the prompt that count more than once, and how many times.
     stress: Option<(String, f64)>,
     unwanted: String,
+    /// Words to stay away from, and how hard.
+    against: Vec<(String, f64)>,
     without: Option<Without>,
     /// The last prompt and what was unwanted, already read.
     read: Vec<(Vec<u32>, Tensor)>,
@@ -106,7 +108,7 @@ pub struct KleinPipeline {
 impl KleinPipeline {
     pub fn load(files: Files, device: &Device, tell: impl FnMut(f32)) -> Result<Self> {
         let model = Klein::load(Weights::open(&[&files.image_model])?, 0, device, tell)?;
-        Ok(Self { files, prompts: Prompts::new()?, model, device: device.clone(), loras: Vec::new(), stress: None, unwanted: String::new(), without: None, read: Vec::new(), edited: Vec::new() })
+        Ok(Self { files, prompts: Prompts::new()?, model, device: device.clone(), loras: Vec::new(), stress: None, unwanted: String::new(), against: Vec::new(), without: None, read: Vec::new(), edited: Vec::new() })
     }
 
     pub fn files(&self) -> &Files {
@@ -138,6 +140,11 @@ impl KleinPipeline {
     /// the model steers away from these words then, instead of from nothing.
     pub fn set_unwanted(&mut self, words: String) {
         self.unwanted = words;
+    }
+
+    /// Keeps these words out of the picture from now on, the harder the larger their weight.
+    pub fn set_against(&mut self, words: Vec<(String, f64)>) {
+        self.against = words;
     }
 
     /// These words of the prompt count `weight` times, for a style.
@@ -232,7 +239,20 @@ impl KleinPipeline {
         };
         let stresses = (stress(prompt)?, without.as_ref().map(|l| stress(&l.prompt)).transpose()?.flatten());
         let kept = redo.kept(over.as_ref().or(edited.first()), 1)?;
-        let texts = self.read(wanted)?;
+        let against = self.against.iter().map(|(w, _)| w.as_str()).collect::<Vec<_>>().join(", ");
+        let mut places = Vec::new();
+        for (words, weight) in &self.against {
+            places.extend(place(&self.prompts, &against, words)?.map(|part| (part, *weight)));
+        }
+        if !places.is_empty() {
+            wanted.push(ids(&self.prompts, &against)?.0);
+        }
+        let long = wanted.last().map_or(0, Vec::len);
+        let mut texts = self.read(wanted)?;
+        let against = if places.is_empty() { None } else { texts.pop() };
+        // They don't need what fills up a prompt.
+        let against = against.map(|t| t.narrow(1, 0, long.min(t.dim(1)?))).transpose()?;
+        let against = against.as_ref().map(|t| (t, &places[..]));
 
         let start = Tensor::from_vec(noise::torch_randn(seed, CHANNELS * h * w), (1, CHANNELS, h, w), &self.device)?;
         // Stays for the previews, so it comes before the blocks are counted, as do the ends.
@@ -247,8 +267,8 @@ impl KleinPipeline {
         // Many of them would cost more time than they are worth.
         let every = steps.div_ceil(12);
         let unwanted = (guidance != 1.0).then(|| (&texts[1], guidance));
-        let asked = Asked { text: &texts[0], stress: stresses.0, unwanted, against: None, edited: &edited };
-        let without = without.as_ref().map(|l| (Asked { text: &texts[texts.len() - 1], stress: stresses.1, unwanted, against: None, edited: &edited[..l.pictures] }, l));
+        let asked = Asked { text: &texts[0], stress: stresses.0, unwanted, against, edited: &edited };
+        let without = without.as_ref().map(|l| (Asked { text: &texts[texts.len() - 1], stress: stresses.1, unwanted, against, edited: &edited[..l.pictures] }, l));
         let latent = sampling::sample_klein(&mut self.model, &start, asked, without, kept.as_ref(), steps, true, |n, guess| {
             let go_on = tell(Progress::Step(n));
             if let (true, true, Some(d), Some(guess)) = (go_on, n < steps && n % every == 0, &decoder, guess) {
