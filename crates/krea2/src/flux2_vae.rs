@@ -9,8 +9,8 @@ use crate::weights::Weights;
 
 const GROUPS: usize = 32;
 /// What the latent of FLUX.1 is measured in.
-const FLUX1_SCALE: f64 = 0.3611;
-const FLUX1_SHIFT: f64 = 0.1159;
+pub const FLUX1_SCALE: f64 = 0.3611;
+pub const FLUX1_SHIFT: f64 = 0.1159;
 
 /// The name in ComfyUI's file (the original one) for a name in the official file.
 pub fn comfy_name(official: &str, blocks: usize) -> String {

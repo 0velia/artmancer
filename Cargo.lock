@@ -2373,6 +2373,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "kandinsky"
+version = "0.27.1"
+dependencies = [
+ "candle-core",
+ "candle-nn",
+ "krea2",
+]
+
+[[package]]
 name = "khronos-egl"
 version = "6.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

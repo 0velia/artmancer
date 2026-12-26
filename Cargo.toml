@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/flash", "crates/krea2", "crates/seedvr2", "crates/download", "crates/character", "crates/app"]
+members = ["crates/flash", "crates/krea2", "crates/seedvr2", "crates/kandinsky", "crates/download", "crates/character", "crates/app"]
 
 [workspace.package]
 version = "0.27.1"
