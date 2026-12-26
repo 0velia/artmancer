@@ -3747,7 +3747,12 @@ impl App {
         self.character.known = self.refmod_name().is_some();
         self.character.whom = self.whom();
         if self.character.known {
-            ui.label(theme::muted("Your RefMod brings the face and the age. The rest is up to you."));
+            let masked = self.family() == Family::Krea2 && self.refmod().is_some_and(|r| r.masked);
+            ui.label(theme::muted(if masked {
+                "Your RefMod brings the face and the age. For other hair, change it with the pencil on its card and click Face only."
+            } else {
+                "Your RefMod brings the face and the age. The rest is up to you."
+            }));
             ui.add_space(6.0);
         }
         ui.add_enabled_ui(open, |ui| self.character.show(ui, &mut who, &text));
