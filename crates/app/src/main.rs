@@ -7,6 +7,7 @@ mod costume;
 mod credits;
 mod downloads;
 mod frame;
+mod finder;
 mod gallery;
 mod gambit;
 mod glass;

@@ -18,6 +18,7 @@ vulkan = []
 [dependencies]
 candle-core = "0.11"
 character = { path = "../character" }
+cutout = { path = "../cutout" }
 download = { path = "../download" }
 eframe = "0.38"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }

@@ -5172,7 +5172,7 @@ impl App {
     }
 }
 
-/// `APP_PICTURE=file.png`: saves a picture of the window and closes.
+/// `APP_PICTURE=file.png`: saves a picture of the window and closes, after `APP_WAIT` seconds.
 #[cfg(debug_assertions)]
 fn picture_of_itself(ctx: &egui::Context) {
     use std::sync::{Once, OnceLock};
@@ -5181,7 +5181,7 @@ fn picture_of_itself(ctx: &egui::Context) {
     static ASKED: Once = Once::new();
     let Ok(file) = std::env::var("APP_PICTURE") else { return };
     ctx.request_repaint_after(Duration::from_millis(100));
-    if START.get_or_init(Instant::now).elapsed().as_secs_f32() > 1.5 {
+    if START.get_or_init(Instant::now).elapsed().as_secs_f32() > std::env::var("APP_WAIT").ok().and_then(|s| s.parse().ok()).unwrap_or(1.5) {
         ASKED.call_once(|| {
             let ctx2 = ctx.clone();
             ctx.request_screenshot(move |s| {

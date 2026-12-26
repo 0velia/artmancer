@@ -20,6 +20,7 @@ const CREDITS: [(&str, &[Credit]); 5] = [
             ("FLUX.2 Klein", "Black Forest Labs", "Images. The 9B is not for commercial use", "4B: Apache 2.0", "https://github.com/black-forest-labs/flux2"),
             ("SeedVR2", "ByteDance Seed", "Upscale", "Apache 2.0", "https://github.com/ByteDance-Seed/SeedVR"),
             ("Kandinsky ImageSR 2.0", "Kandinsky Lab", "Upscale", "MIT", "https://github.com/kandinskylab/kandinsky-image-sr"),
+            ("MediaPipe Selfie Multiclass", "Google", "Finds the face, hair and clothes for a RefMod", "Apache 2.0", "https://ai.google.dev/edge/mediapipe/solutions/vision/image_segmenter"),
             ("Qwen3, Qwen3-VL and Qwen3.5", "Qwen", "Reading and writing prompts", "Apache 2.0", "https://github.com/QwenLM"),
         ],
     ),
