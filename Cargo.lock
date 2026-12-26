@@ -197,7 +197,7 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
 name = "app"
-version = "0.28.0"
+version = "0.29.0"
 dependencies = [
  "candle-core",
  "character",
@@ -761,7 +761,7 @@ dependencies = [
 
 [[package]]
 name = "character"
-version = "0.28.0"
+version = "0.29.0"
 dependencies = [
  "blake2",
  "serde",
@@ -1112,7 +1112,7 @@ checksum = "75b325c5dbd37f80359721ad39aca5a29fb04c89279657cffdda8736d0c0b9d2"
 
 [[package]]
 name = "download"
-version = "0.28.0"
+version = "0.29.0"
 dependencies = [
  "fs4",
  "rustls",
@@ -1496,7 +1496,7 @@ checksum = "5905ec755cc8386d7928353e4d356d2be3e89e81e5ca01fe630a1ca4d08dc175"
 
 [[package]]
 name = "flash"
-version = "0.28.0"
+version = "0.29.0"
 dependencies = [
  "candle-core",
  "cudaforge",
@@ -2376,7 +2376,7 @@ dependencies = [
 
 [[package]]
 name = "kandinsky"
-version = "0.28.0"
+version = "0.29.0"
 dependencies = [
  "candle-core",
  "candle-nn",
@@ -2402,7 +2402,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
 name = "krea2"
-version = "0.28.0"
+version = "0.29.0"
 dependencies = [
  "candle-core",
  "candle-nn",
@@ -3911,7 +3911,7 @@ dependencies = [
 
 [[package]]
 name = "seedvr2"
-version = "0.28.0"
+version = "0.29.0"
 dependencies = [
  "candle-core",
  "candle-nn",

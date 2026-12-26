@@ -6,7 +6,7 @@ use std::time::Instant;
 use eframe::egui::{self, Align, Color32, FontId, Layout, Pos2, Rect, Sense, TextureHandle, Vec2};
 
 use crate::app::{choice_row, dropdown, new_seed};
-use crate::costume::{Kind, Outfit, Wish};
+use crate::costume::{Kind, Outfit, Recipe, Wish};
 use crate::lists::Lists;
 use crate::styles::Style;
 use crate::{icons, theme};
@@ -15,6 +15,7 @@ const IN_ROW: usize = 4;
 const CARDS: usize = 8;
 
 /// Who or what a card is about.
+#[derive(PartialEq)]
 enum Who {
     Outfit(Outfit),
     Idea(String),
@@ -29,6 +30,20 @@ pub struct Card {
 }
 
 impl Card {
+    /// The card that made an image, or would have made it from the same choices.
+    pub fn of(recipe: &Recipe, style: impl FnOnce(&str) -> Option<&'static Style>) -> Option<Self> {
+        let who = match (&recipe.idea, &recipe.outfit) {
+            (Some(idea), _) => Who::Idea(idea.clone()),
+            (None, outfit) => Who::Outfit(outfit.as_ref()?.kept()),
+        };
+        Some(Card { who, style: style(recipe.style.as_ref()?)?, picked: true, picture: None })
+    }
+
+    /// Shows this image, from now on.
+    pub fn with(self, picture: Option<TextureHandle>) -> Self {
+        Card { picture, ..self }
+    }
+
     pub fn outfit(&self) -> Option<&Outfit> {
         match &self.who {
             Who::Outfit(o) => Some(o),
@@ -81,6 +96,8 @@ pub struct Gambit {
     used: Vec<String>,
     used_styles: Vec<&'static str>,
     dealt: Option<Instant>,
+    /// A card came back, so the table should be in sight.
+    look: bool,
 }
 
 impl Gambit {
@@ -114,6 +131,22 @@ impl Gambit {
         });
         let small = egui::ColorImage::new([SIDE, SIDE], pixels.collect());
         card.picture = Some(ctx.load_texture("card", small, egui::TextureOptions::LINEAR));
+    }
+
+    /// Puts a card back on the table, as the only one that is picked. The last one makes
+    /// room for it. Not while cards are being used.
+    pub fn bring_back(&mut self, card: Card, styles: &[&'static Style], lists: &Lists) {
+        if self.played.is_some() {
+            return;
+        }
+        if self.cards.is_empty() {
+            self.deal(styles, lists);
+        }
+        (self.dealt, self.look) = (None, true);
+        self.cards.retain(|c| c.who != card.who || c.style.id != card.style.id);
+        self.cards.iter_mut().for_each(|c| c.picked = false);
+        self.cards.insert(0, card);
+        self.cards.truncate(CARDS);
     }
 
     fn deal(&mut self, styles: &[&'static Style], lists: &Lists) {
@@ -205,6 +238,9 @@ impl Gambit {
         let tall = (side * 0.86).min(room - 2.0).max(74.0);
         let rows = if room < tall * 2.0 + GAP { 1 } else { CARDS / IN_ROW };
         let (area, _) = ui.allocate_exact_size(Vec2::new(wide, rows as f32 * (tall + GAP) - GAP), Sense::hover());
+        if std::mem::take(&mut self.look) {
+            ui.scroll_to_rect(area, None);
+        }
         for (i, card) in self.cards.iter_mut().enumerate() {
             // Those that are picked stay in sight, or nobody would know why there are more images.
             if i >= rows * IN_ROW {
@@ -319,6 +355,24 @@ mod tests {
         assert_eq!(g.played, Some(5));
         g.play(2);
         assert!(g.played().is_none());
+        g.end();
+        // The card of an image comes back once, in the same clothes, and alone.
+        let outfit = Outfit::new(Kind::Archetype, Wish::Any(None), 7, &mut Vec::new());
+        let mut recipe = Recipe { outfit: Some(outfit.clone()), style: Some(styles[3].id.clone()), ..Recipe::default() };
+        let card = |r: &Recipe| Card::of(r, |id| styles.iter().copied().find(|s| s.id == id));
+        for _ in 0..2 {
+            g.bring_back(card(&recipe).unwrap(), &styles, &lists);
+            assert_eq!((g.cards.len(), g.picked()), (CARDS, 1));
+        }
+        g.play(0);
+        let back = g.played().unwrap();
+        assert_eq!((back.outfit().unwrap().worn(), &back.style.id), (outfit.worn(), &styles[3].id));
+        assert!(!back.outfit().unwrap().is_any() && g.cards[1..].iter().all(|c| c.outfit() != back.outfit()));
+        g.end();
+        recipe.idea = Some("a tiny dragon".into());
+        assert_eq!(card(&recipe).unwrap().words(), Some("a tiny dragon"));
+        recipe.style = Some("not there".into());
+        assert!(card(&recipe).is_none() && card(&Recipe::default()).is_none());
         g.deck = Deck::Own("my dragons".into());
         g.deal(&styles, &lists);
         assert!(g.cards.iter().all(|c| c.words().is_some_and(|w| w.contains("dragon") && !w.contains('{'))));

@@ -9,6 +9,7 @@ use std::time::SystemTime;
 
 use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions};
 
+use crate::costume::Recipe;
 use crate::sizes::Size;
 
 /// The side of the small square ones, in pixels.
@@ -28,6 +29,8 @@ pub struct Picture {
     pub seed: Option<u64>,
     /// Seconds from the order to the file.
     pub took: Option<u32>,
+    /// What it was put together from.
+    pub recipe: Option<Recipe>,
     /// The middle of it, for the grid.
     pub small: Option<TextureHandle>,
     pub full: Option<TextureHandle>,
@@ -60,6 +63,7 @@ struct Content {
     size: Size,
     seed: Option<u64>,
     took: Option<u32>,
+    recipe: Option<Recipe>,
     texture: TextureHandle,
     back: Option<TextureHandle>,
 }
@@ -112,7 +116,8 @@ impl Gallery {
 
     pub fn add(&mut self, file: Option<PathBuf>, prompt: String, size: Size, seed: Option<u64>, full: TextureHandle, before: Option<Arc<ColorImage>>) {
         let took = file.as_deref().and_then(|f| took_in(&text_in(f, "settings")?));
-        self.pictures.insert(0, Picture { file, prompt, size: Some(size), seed, took, full: Some(full), before, ..Default::default() });
+        let recipe = file.as_deref().and_then(recipe_in);
+        self.pictures.insert(0, Picture { file, prompt, size: Some(size), seed, took, recipe, full: Some(full), before, ..Default::default() });
         self.pictures.iter_mut().filter(|p| p.before.is_some()).skip(KEPT).for_each(|p| p.before = None);
         self.show(0);
     }
@@ -157,8 +162,8 @@ impl Gallery {
             let p = &mut self.pictures[i];
             match r.content {
                 None => p.broken = true,
-                Some(Content { prompt, size, seed, took, texture, back }) => {
-                    (p.prompt, p.size, p.seed, p.took) = (prompt, Some(size), seed, took);
+                Some(Content { prompt, size, seed, took, recipe, texture, back }) => {
+                    (p.prompt, p.size, p.seed, p.took, p.recipe) = (prompt, Some(size), seed, took, recipe);
                     if !r.full {
                         p.small = Some(texture);
                     } else if self.shown == Some(i) {
@@ -201,6 +206,7 @@ fn reader(ctx: egui::Context, out: Sender<Read>, full: bool) -> Sender<PathBuf> 
                 size,
                 seed: settings.as_deref().and_then(seed_in),
                 took: settings.as_deref().and_then(took_in),
+                recipe: recipe_in(&file),
                 back: full.then(|| backdrop(&ctx, &image)),
                 texture: ctx.load_texture(file.to_string_lossy(), image, TextureOptions::LINEAR),
             });
@@ -211,6 +217,11 @@ fn reader(ctx: egui::Context, out: Sender<Read>, full: bool) -> Sender<PathBuf> 
         }
     });
     ask
+}
+
+/// The middle of a picture, as in the grid.
+pub fn small(ctx: &egui::Context, file: &Path) -> Option<TextureHandle> {
+    Some(ctx.load_texture("small", read(file, false)?.1, TextureOptions::LINEAR))
 }
 
 fn read(file: &Path, full: bool) -> Option<(Size, ColorImage)> {
@@ -302,6 +313,11 @@ fn seed_in(settings: &str) -> Option<u64> {
 /// The prompt that `store::save_picture` wrote into the file.
 pub fn prompt_in(file: &Path) -> Option<String> {
     text_in(file, "prompt")
+}
+
+/// Images from other apps, and from before 0.29.0, have none.
+fn recipe_in(file: &Path) -> Option<Recipe> {
+    serde_json::from_str(&text_in(file, "recipe")?).ok()
 }
 
 /// Also takes "settings", how the picture was made.

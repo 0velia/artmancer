@@ -15,7 +15,7 @@ use crate::gallery::{self, Gallery};
 use crate::icons::{self, Icon};
 use crate::models::{self, Family, Found, Part};
 use crate::costume::{Outfit, Recipe};
-use crate::gambit::Gambit;
+use crate::gambit::{Card, Gambit};
 use crate::person::Panel;
 use crate::quips;
 use crate::batch::{self, Batch};
@@ -3675,7 +3675,7 @@ impl App {
         let columns = ((width + GAP) / (190.0 + GAP)).floor().max(1.0);
         let side = ((width + GAP) / columns - GAP).floor();
         let columns = columns as usize;
-        let (mut away, mut reuse, mut about) = (None, None, None);
+        let (mut away, mut reuse, mut play, mut about) = (None, None, None, None);
         egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, side, count.div_ceil(columns), |ui, rows| {
             for row in rows {
                 ui.horizontal(|ui| {
@@ -3717,9 +3717,12 @@ impl App {
                         let broken = p.broken;
                         let r = if p.prompt.is_empty() { r } else { r.on_hover_text(&p.prompt) };
                         r.context_menu(|ui| {
-                            ui.set_width(140.0);
+                            ui.set_width(170.0);
                             if use_prompt(ui, &p.prompt) {
                                 reuse = Some(i);
+                            }
+                            if self.card_of(i).is_some() && play_again(ui) {
+                                play = Some(i);
                             }
                             if ui.button("Delete").on_hover_text(DELETE).clicked() {
                                 away = Some(i);
@@ -3737,6 +3740,8 @@ impl App {
             self.notice = self.gallery.throw_away(i).err();
         } else if let Some(i) = reuse {
             self.reuse_prompt(i);
+        } else if let Some(i) = play {
+            self.bring_back(&ui.ctx().clone(), i);
         } else if let Some(i) = about {
             self.tell_about(i);
         }
@@ -3800,7 +3805,7 @@ impl App {
             }
             (Stage::Idle | Stage::Writing, Some(i)) => {
                 self.gallery.want_full(i);
-                let (mut save, mut copy, mut again, mut reuse, mut refer, mut part, mut join, mut about, mut away, mut larger) = (false, false, false, false, false, false, false, false, false, None);
+                let (mut save, mut copy, mut again, mut play, mut reuse, mut refer, mut part, mut join, mut about, mut away, mut larger) = (false, false, false, false, false, false, false, false, false, false, None);
                 let how = self.upscale_by(self.times()).filter(|_| matches!(self.stage, Stage::Idle));
                 let picture = &self.gallery.pictures[i];
                 let Some(texture) = &picture.full else {
@@ -3816,6 +3821,7 @@ impl App {
                     save |= ui.button("Save as…").clicked();
                     copy |= ui.button("Copy").clicked();
                     again |= ui.button("Try again").on_hover_text("The same prompt, a new image").clicked();
+                    play |= self.card_of(i).is_some() && play_again(ui);
                     reuse |= use_prompt(ui, &picture.prompt);
                     refer |= picture.file.is_some() && ui.button("Use as reference").on_hover_text(match self.with_picture() {
                         With::Edit => "Changes this image as your next prompt says",
@@ -3929,6 +3935,10 @@ impl App {
                 if reuse {
                     self.reuse_prompt(i);
                 }
+                if play {
+                    self.bring_back(&ui.ctx().clone(), i);
+                    return;
+                }
                 if again {
                     self.reuse_prompt(i);
                     let picture = &self.gallery.pictures[i];
@@ -3979,6 +3989,32 @@ impl App {
         self.enhanced = Some(self.prompt.clone());
         self.settings.hide_prompt = false;
         self.gallery.open = false;
+    }
+
+    /// The costume and the style of an image, unless its cards are still being used.
+    fn card_of(&self, i: usize) -> Option<Card> {
+        let recipe = self.gallery.pictures[i].recipe.as_ref().filter(|_| self.gambit.played().is_none())?;
+        Card::of(recipe, |id| self.library.called(id))
+    }
+
+    /// The look of an image for the next ones. What happens in them is up to the user.
+    fn bring_back(&mut self, ctx: &egui::Context, i: usize) {
+        let Some(card) = self.card_of(i) else { return };
+        // A whole prompt from an image already has a costume and a style in it.
+        let whole = self.enhanced.as_ref() == Some(&self.prompt) && self.idea.is_none();
+        self.forget_enhanced();
+        let picture = &self.gallery.pictures[i];
+        if whole || self.prompt.trim().is_empty() {
+            self.prompt = picture.recipe.as_ref().map(|r| r.words.clone()).unwrap_or_default();
+        }
+        // One that was just made isn't in the grid yet.
+        let small = picture.small.clone().or_else(|| gallery::small(ctx, picture.file.as_ref()?));
+        let card = card.with(small);
+        self.gambit.bring_back(card, &self.library.styles, &self.lists);
+        self.gallery.open = false;
+        self.settings.hide_prompt = false;
+        self.settings.zen = true;
+        self.save_settings();
     }
 
     /// Copies a picture to the clipboard, or to a file of the user's choice.
@@ -4180,6 +4216,10 @@ fn fit(shape: Vec2, area: Rect) -> Rect {
 /// In the menu of a picture: puts its prompt in the box.
 fn use_prompt(ui: &mut egui::Ui, prompt: &str) -> bool {
     !prompt.is_empty() && ui.button("Use prompt").on_hover_text("Puts it in the prompt box, so you can change it or try another model").clicked()
+}
+
+fn play_again(ui: &mut egui::Ui) -> bool {
+    ui.button("Play this card again").on_hover_text("Puts its costume and style on Gambit's table, so your next images keep this look. You only type what happens in them.").clicked()
 }
 
 /// Words that open a list, with an arrow at the end. A name that is too long loses its
