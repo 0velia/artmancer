@@ -1,0 +1,230 @@
+[animals]
+fox
+owl
+frog
+duck
+raccoon
+hedgehog
+octopus
+tiger
+elephant
+penguin
+otter
+red panda
+crow
+lynx
+whale
+snail
+goat
+flamingo
+chameleon
+polar bear
+moth
+crocodile
+highland cow
+hummingbird
+sea turtle
+wolf
+
+[places]
+an old library
+a bakery at dawn
+a ruined temple in the jungle
+a rooftop above a big city
+a lighthouse on a cliff
+a subway station
+a greenhouse full of plants
+a desert with tall dunes
+a snowy mountain village
+a harbour with fishing boats
+a night market
+an abandoned factory
+a flower meadow
+a castle hall
+a space station
+a small jazz club
+a pine forest
+a coral reef
+a train compartment
+a laundromat at night
+a rice terrace
+a carnival
+a frozen lake
+an attic full of old things
+a gas station in the middle of nowhere
+
+[weather]
+light rain
+a heavy thunderstorm
+thick fog
+falling snow
+a blizzard
+a clear sky
+low clouds
+strong wind with flying leaves
+a sandstorm
+sunshine after rain, with a rainbow
+hail
+morning mist
+
+[light]
+warm light at golden hour
+soft window light
+hard midday sun
+blue light before sunrise
+candlelight
+neon signs in pink and blue
+moonlight
+a single spotlight
+light through a stained glass window
+firelight
+light through leaves
+strong light from behind
+the glow of a screen
+lanterns
+soft studio light
+
+[moods]
+calm
+joyful
+mysterious
+lonely
+dramatic
+playful
+tense
+dreamy
+nostalgic
+heroic
+melancholic
+romantic
+eerie
+hopeful
+absurd
+majestic
+
+[jobs]
+baker
+detective
+lighthouse keeper
+astronaut
+blacksmith
+florist
+jazz musician
+librarian
+firefighter
+clockmaker
+beekeeper
+deep sea diver
+street magician
+train driver
+surgeon
+farmer
+tattoo artist
+archaeologist
+mail carrier
+chef
+puppeteer
+pilot
+
+[seasons]
+early spring with blossoms
+high summer
+golden autumn
+deep winter
+the first warm day of the year
+the last days of autumn
+
+[times]
+sunrise
+morning
+noon
+late afternoon
+sunset
+dusk
+night
+midnight
+
+[colours]
+deep red
+burnt orange
+golden yellow
+olive green
+emerald green
+turquoise
+sky blue
+navy blue
+violet
+pink
+cream
+charcoal grey
+black and white
+teal and copper
+pastel colours
+rust and mint
+
+[materials]
+polished wood
+brushed copper
+cracked porcelain
+stained glass
+knitted wool
+folded paper
+marble
+rusty iron
+ice
+felt
+clear resin
+bamboo
+velvet
+clay
+woven straw
+obsidian
+
+[views]
+seen from above
+seen from below
+a close-up
+a wide shot
+from behind
+in profile
+through a window
+reflected in a puddle
+from far away
+from the ground
+over the shoulder
+through a wide lens
+
+[actions]
+dancing
+reading a letter
+running
+drinking tea
+repairing a machine
+looking at the stars
+playing chess
+fishing
+carrying a huge box
+sleeping
+painting a wall
+riding a bicycle
+arguing with a crow
+waiting for a train
+cooking
+juggling
+
+[objects]
+an umbrella
+an old suitcase
+a lantern
+a red balloon
+a pocket watch
+a teapot
+a telescope
+a violin
+a map
+a giant key
+a typewriter
+a paper boat
+a gramophone
+a snow globe
+a bunch of sunflowers

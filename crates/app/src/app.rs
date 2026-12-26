@@ -28,6 +28,8 @@ use crate::mask::Painted;
 use crate::update::Update;
 use crate::viewer::Viewer;
 use crate::words;
+use crate::list_panel;
+use crate::lists::{self, Drawn, Lists};
 use crate::info::Info;
 use crate::theme;
 use crate::worker::{
@@ -101,6 +103,7 @@ enum Page {
     Downloads,
     Task,
     Styles,
+    Lists,
     About,
 }
 
@@ -205,6 +208,12 @@ pub struct App {
     /// Another style for every image, and the ones there were since all had their turn.
     dice: bool,
     rolled: Vec<String>,
+    /// Words to pick from, and what they made of the prompt for this image.
+    lists: Lists,
+    drawn: Option<Drawn>,
+    list_editor: list_panel::Editor,
+    /// The menu of lists is open, for the words before this place in the prompt.
+    listing: Option<usize>,
     /// What came of them, for the strip below the picture.
     batch: Batch,
     /// Which of how many the next one is.
@@ -295,6 +304,10 @@ impl App {
             search: None,
             show_settings: false,
             page: Page::Folders,
+            lists: Lists::load(store::home().join("user/lists")),
+            drawn: None,
+            list_editor: list_panel::Editor::default(),
+            listing: None,
             downloads: Downloads::default(),
             update: Update::default(),
             waiting: false,
@@ -359,7 +372,7 @@ impl App {
             self.batch.begin(8);
             let files: Vec<_> = self.gallery.pictures.iter().filter_map(|p| p.file.clone()).take(3).collect();
             for (n, f) in files.into_iter().enumerate() {
-                self.batch.add(Some(f), Some(3757406527 + n as u32), None);
+                self.batch.add(Some(f), Some(3757406527 + n as u32), None, String::new());
             }
             if mode == "images-done" {
                 self.batch.end();
@@ -460,10 +473,19 @@ impl App {
             self.character = Panel::demo(std::env::var("APP_STEP").ok().and_then(|s| s.parse().ok()).unwrap_or(2));
         }
         self.show_sizes = mode == "sizes" || mode == "edit-sizes";
-        self.show_settings = ["models", "task", "downloads", "more-styles", "about", "update", "updating", "updated"].contains(&mode.as_str());
+        self.show_settings = ["models", "task", "downloads", "more-styles", "lists", "about", "update", "updating", "updated"].contains(&mode.as_str());
         match mode.as_str() {
             "task" => self.page = Page::Task,
+            "typing" => {
+                self.prompt = "a {red|blue|golden} dragon with __objects__ in __pl".into();
+                let id = egui::Id::unique(PROMPT);
+                let mut state = egui::widgets::text_edit::TextEditState::default();
+                state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(self.prompt.chars().count()))));
+                state.store(ctx, id);
+                ctx.memory_mut(|m| m.request_focus(id));
+            }
             "more-styles" => self.page = Page::Styles,
+            "lists" => self.page = Page::Lists,
             "downloads" => self.page = Page::Downloads,
             "about" => self.page = Page::About,
             "update" | "updating" | "updated" => self.update.demo(&mode),
@@ -657,7 +679,39 @@ impl App {
         if self.dice {
             self.roll_style();
         }
-        self.generate();
+        if as_it_is || self.draw_words() {
+            self.generate();
+        } else {
+            (self.order, self.turn) = (None, (1, 1));
+            self.batch.end();
+        }
+    }
+
+    /// Picks the words for this image, if the prompt asks for some. False when one of its
+    /// lists is not there.
+    fn draw_words(&mut self) -> bool {
+        self.drawn = None;
+        let own = if self.enhanced.as_ref() == Some(&self.prompt) { self.idea.as_ref().unwrap_or(&self.prompt) } else { &self.prompt };
+        if !lists::has(own) {
+            return true;
+        }
+        // Other words need another prompt.
+        self.forget_enhanced();
+        match self.lists.draw(&self.prompt, new_seed()) {
+            Ok(drawn) => {
+                self.drawn = Some(drawn);
+                true
+            }
+            Err(name) => {
+                self.notice = Some(format!("There is no list called \"{name}\". Settings, Lists shows those that there are."));
+                false
+            }
+        }
+    }
+
+    /// The user's words, with those from the lists in their places.
+    fn own_words(&self) -> &str {
+        self.drawn.as_ref().filter(|d| d.from == self.prompt).map_or(&self.prompt, |d| &d.text)
     }
 
     /// Another style by chance, from those that the Styles panel shows. None comes twice
@@ -788,7 +842,7 @@ impl App {
             return;
         };
         self.turn.0 += 1;
-        if self.dice || self.settings.character.on && self.settings.character.every {
+        if self.dice || self.drawn.is_some() || self.settings.character.on && self.settings.character.every {
             // Someone new needs new words, and so does another style.
             return self.go();
         }
@@ -977,12 +1031,15 @@ impl App {
 
     /// Puts the name of a picture where the cursor is, or was last.
     fn name_in_prompt(&mut self, ctx: &egui::Context, number: usize) {
+        self.write_in_prompt(ctx, name_of(number));
+    }
+
+    fn write_in_prompt(&mut self, ctx: &egui::Context, mut name: String) {
         let id = egui::Id::unique(PROMPT);
         let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
         let count = self.prompt.chars().count();
         let at = state.cursor.char_range().map_or(count, |r| r.primary.index.0.min(count));
         let (before, after): (String, String) = (self.prompt.chars().take(at).collect(), self.prompt.chars().skip(at).collect());
-        let mut name = name_of(number);
         if before.ends_with(|c: char| !c.is_whitespace()) {
             name.insert(0, ' ');
         }
@@ -1135,7 +1192,7 @@ impl App {
     /// for them, or taken from an older picture, already has both.
     fn styled(&self) -> String {
         if self.enhanced.as_ref() != Some(&self.prompt) {
-            return self.dressed(&self.prompt);
+            return self.dressed(self.own_words());
         }
         // Whoever wrote it may have watered the style down: its own words go around that.
         let written = self.prompt.trim();
@@ -1272,7 +1329,7 @@ impl App {
                         self.notice = remark;
                     }
                     let held = self.batch.held(&self.gallery).and_then(|i| self.gallery.pictures[i].file.clone());
-                    self.batch.add(file.clone(), self.last_seed, self.style().map(|s| s.name.as_str()));
+                    self.batch.add(file.clone(), self.last_seed, self.style().map(|s| s.name.as_str()), self.drawn.as_ref().map(|d| d.picked.join(", ")).unwrap_or_default());
                     self.gallery.add(file, prompt, size, self.last_seed.map(u64::from), texture, before);
                     // Whoever looks at an earlier one of the batch goes on doing so.
                     if let Some(i) = held.and_then(|f| self.gallery.place_of(&f)) {
@@ -1656,7 +1713,7 @@ impl App {
                 None => {}
             }
             ui.horizontal(|ui| {
-                for (page, name) in [(Page::Folders, "Folders"), (Page::Downloads, "Downloads"), (Page::Task, "Enhance prompt"), (Page::Styles, "Styles"), (Page::About, "About")] {
+                for (page, name) in [(Page::Folders, "Folders"), (Page::Downloads, "Downloads"), (Page::Task, "Enhance prompt"), (Page::Styles, "Styles"), (Page::Lists, "Lists"), (Page::About, "About")] {
                     if ui.add(egui::Button::new(name).selected(self.page == page)).clicked() {
                         self.page = page;
                     }
@@ -1668,6 +1725,7 @@ impl App {
                 Page::Downloads => return self.download_settings(ui),
                 Page::Task => return self.task_settings(ui),
                 Page::Styles => return self.style_settings(ui),
+                Page::Lists => return self.list_editor.show(ui, &mut self.lists),
                 Page::About => {
                     let mut quips = !self.settings.serious;
                     if credits::show(ui, &mut quips) {
@@ -2470,8 +2528,27 @@ impl App {
             (true, _) => "The woman from <image_1> in the dress from <image_2>",
             _ => "Describe the image you want",
         };
+        let id = egui::Id::unique(PROMPT);
+        // Tab takes the first of the open menu.
+        let tab = self.listing.is_some() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab));
+        let mut colour = |ui: &egui::Ui, text: &dyn egui::TextBuffer, width: f32| {
+            let text = text.as_str();
+            let ink = ui.visuals().widgets.inactive.text_color();
+            let look = |ink| egui::TextFormat::simple(FontId::proportional(16.0), ink);
+            let mut job = egui::text::LayoutJob::default();
+            job.wrap.max_width = width;
+            let mut at = 0;
+            for place in lists::places(text) {
+                job.append(&text[at..place.start], 0.0, look(ink));
+                job.append(&text[place.clone()], 0.0, look(theme::YELLOW));
+                at = place.end;
+            }
+            job.append(&text[at..], 0.0, look(ink));
+            ui.fonts_mut(|f| f.layout_job(job))
+        };
         let edit = egui::TextEdit::multiline(&mut self.prompt)
-            .id(egui::Id::unique(PROMPT))
+            .layouter(&mut colour)
+            .id(id)
             .hint_text(RichText::new(hint).color(theme::MUTED))
             .font(FontId::proportional(16.0))
             .desired_width(f32::INFINITY)
@@ -2484,12 +2561,21 @@ impl App {
         let text = ((ui.available_height() - buttons - if second { 6.0 } else { 8.0 }) / row).floor() * row + 2.0;
         let whole = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), text));
         let area = whole.with_max_x(whole.right() - 34.0);
-        ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
-            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| ui.add_enabled(!writing, edit.min_size(area.size() - Vec2::new(12.0, 2.0))));
+        let typing = ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
+            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                ui.add_enabled_ui(!writing, |ui| {
+                    let out = edit.min_size(area.size() - Vec2::new(12.0, 2.0)).show(ui);
+                    let at = out.cursor_range.filter(|r| r.is_empty()).map(|r| r.primary);
+                    at.map(|at| (at.index.0, out.galley.pos_from_cursor(at).translate(out.galley_pos.to_vec2())))
+                })
+                .inner
+            })
+            .inner
         });
+        self.list_menu(ui.ctx(), typing.inner, tab && !writing);
         // The icons are smaller than their buttons: they end where the block ends, on the first
         // line. A child of its own, so that the block does not grow with them.
-        let corner = Rect::from_min_size(whole.right_top() + Vec2::new(-27.0, row / 2.0 - 14.0), Vec2::new(30.0, 60.0));
+        let corner = Rect::from_min_size(whole.right_top() + Vec2::new(-27.0, row / 2.0 - 14.0), Vec2::new(30.0, 90.0));
         let mut side = ui.new_child(UiBuilder::new().max_rect(corner));
         side.spacing_mut().item_spacing.y = 0.0;
         side.add_enabled_ui(!self.prompt.is_empty(), |ui| copy_button(ui, "Copy the prompt", &self.prompt));
@@ -2497,6 +2583,20 @@ impl App {
         if side.add_enabled_ui(!writing, |ui| icon_button(ui, hint, &icons::PASTE)).inner.clicked() {
             select_all(ui.ctx(), &self.prompt);
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+        }
+        if !self.zen() && !writing {
+            let button = icon_button(&mut side, "A word from a list, another one for each image. Typing __ does the same, and {red|blue} picks one of these", &icons::DICE);
+            let mut picked = None;
+            egui::Popup::menu(&button).align(egui::RectAlign::TOP_END).gap(6.0).show(|ui| {
+                picked = list_panel::menu(ui, &self.lists, "", None, 420.0);
+                ui.separator();
+                if choice_row(ui, "Your own lists…", "", false).clicked() {
+                    (self.show_settings, self.page) = (true, Page::Lists);
+                }
+            });
+            if let Some(name) = picked {
+                self.write_in_prompt(ui.ctx(), format!("__{name}__"));
+            }
         }
         ui.spacing_mut().item_spacing.y = 0.0;
         // The buttons stand at the end, whatever is left between.
@@ -2530,6 +2630,37 @@ impl App {
             });
         }
         self.enhance_row(ui);
+    }
+
+    /// The lists to choose from, as soon as `__` is typed. `typing` is the place of the
+    /// cursor in the prompt and on the screen.
+    fn list_menu(&mut self, ctx: &egui::Context, typing: Option<(usize, Rect)>, take: bool) {
+        let id = egui::Id::unique("lists while typing");
+        // A click into the menu takes the cursor out of the prompt.
+        let inside = ctx.memory(|m| m.area_rect(id)).zip(ctx.pointer_latest_pos()).is_some_and(|(area, p)| area.contains(p));
+        let at = typing.map(|t| t.0).or(self.listing.filter(|_| inside));
+        let before = at.map(|at| self.prompt.chars().take(at).collect::<String>());
+        let Some((before, part)) = before.as_ref().and_then(|b| Some((b, lists::typed(b)?.to_string()))) else {
+            self.listing = None;
+            return;
+        };
+        self.listing = at;
+        let place = typing.map(|t| t.1.left_top()).or(ctx.memory(|m| m.area_rect(id)).map(|r| r.left_bottom())).unwrap_or_default();
+        let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(Margin::same(6));
+        let area = egui::Area::new(id).order(egui::Order::Foreground).pivot(Align2::LEFT_BOTTOM).fixed_pos(place - Vec2::new(0.0, if typing.is_some() { 6.0 } else { 0.0 }));
+        let picked = area.show(ctx, |ui| frame.show(ui, |ui| list_panel::menu(ui, &self.lists, &part, None, 380.0)).inner).inner;
+        let first = || self.lists.all().into_iter().map(|l| l.0).find(|n| n.to_lowercase().starts_with(&part.to_lowercase())).map(String::from);
+        let Some(name) = picked.or_else(|| take.then(first).flatten()) else { return };
+        let start = before.len() - part.len();
+        let end = before.len();
+        self.prompt.replace_range(start..end, &format!("{name}__"));
+        let prompt = egui::Id::unique(PROMPT);
+        let mut state = egui::TextEdit::load_state(ctx, prompt).unwrap_or_default();
+        let at = self.prompt[..start].chars().count() + name.chars().count() + 2;
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(at))));
+        state.store(ctx, prompt);
+        ctx.memory_mut(|m| m.request_focus(prompt));
+        self.listing = None;
     }
 
     /// The pictures to edit, or the one that the prompt is written from and which of the two wins.
@@ -3214,7 +3345,7 @@ impl App {
                     }
                     ui.add_enabled_ui(ready, |ui| icon_button(ui, "Write now: only the prompt, so you can change it first", &icons::WRITE)).inner
                 };
-                if on && write(ui).clicked() {
+                if on && write(ui).clicked() && self.draw_words() {
                     self.enhance(false);
                 }
                 if self.idea.is_some() && ui.add_enabled_ui(!writing, |ui| icon_button(ui, "Back to your own words", &icons::UNDO)).inner.clicked() {
@@ -3682,7 +3813,7 @@ impl App {
                         self.size = size;
                         self.custom = None;
                     }
-                    self.keep_seed = false;
+                    (self.keep_seed, self.drawn) = (false, None);
                     self.batch.begin(1);
                     self.generate();
                 }
@@ -4086,7 +4217,9 @@ impl eframe::App for App {
         self.follow_picture();
         self.fit_model();
         let dropped: Vec<PathBuf> = ui.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
-        if !dropped.is_empty() && !self.writing() {
+        if !dropped.is_empty() && self.show_settings && self.page == Page::Lists {
+            self.list_editor.take(&mut self.lists, &dropped);
+        } else if !dropped.is_empty() && !self.writing() {
             let (refmods, pictures) = dropped.into_iter().partition(|f| self.drawer == Some(Drawer::RefMods) || refmods::is_refmod_file(f));
             self.drop_on_refmods(ui.ctx(), refmods);
             self.add_references(&ui.ctx().clone(), pictures);

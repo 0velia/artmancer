@@ -19,6 +19,8 @@ struct Made {
     seed: Option<u32>,
     /// The name of its style, which differs with the dice.
     style: Option<&'static str>,
+    /// The words from the lists.
+    picked: String,
 }
 
 #[derive(Default)]
@@ -47,9 +49,9 @@ impl Batch {
         *self = Self { of: of as usize, running: of > 1, ..Self::default() };
     }
 
-    pub fn add(&mut self, file: Option<PathBuf>, seed: Option<u32>, style: Option<&'static str>) {
+    pub fn add(&mut self, file: Option<PathBuf>, seed: Option<u32>, style: Option<&'static str>, picked: String) {
         if let (true, Some(file)) = (self.running, file) {
-            self.made.push(Made { file, seed, style });
+            self.made.push(Made { file, seed, style, picked });
         }
     }
 
@@ -83,6 +85,9 @@ impl Batch {
         }
         if let Some(style) = m.style {
             text += &format!(", {style}");
+        }
+        if !m.picked.is_empty() {
+            text += &format!(": {}", m.picked);
         }
         text
     }

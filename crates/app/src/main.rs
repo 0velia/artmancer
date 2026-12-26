@@ -9,6 +9,8 @@ mod frame;
 mod gallery;
 mod icons;
 mod info;
+mod list_panel;
+mod lists;
 mod mask;
 mod models;
 mod painter;
