@@ -175,15 +175,15 @@ The dice picks another one for every image, and the lock keeps the one you have.
 
 *Typed: `crash test dummy running in the middle of the highway`. The card added a 1950s Greaser and the style Cinematic Liminal Melancholy. Made with the Krea 2 model `kroma-v0.3.1-turbo`, in 8 steps. For another pose on every card, write `crash test dummy __actions__ in the middle of the highway`*
 
-**Your own character on the cards.** Choose an archetype, a cosplay or a character in the Character panel, and a switch **Use my character** or **Use my outfit** appears above the cards. On, every card uses your choice and brings what you left open: the style, and a costume if you chose no clothes. Off, the cards decide everything. A RefMod always wears what the card brings.
-
-**A look you want to keep?** Right-click an image and choose **Play this card again**. Its costume and style are back on the table, picked and ready, and so is your own character if there was one. Then type what happens next: the look stays, and the scene is new. This works for every image from 0.29.0 on that was made with a style and a costume or character.
-
 The same dummy with two other cards, and nearly the same few words, `white faceless crash test dummy, sitting, inside a car dealer interior`:
 
 <img src="pictures/manual/gambit-tuxedo.jpg" width="400" alt="A white faceless dummy in a dark tuxedo with a bow tie sits among large smooth shapes in pink, coral and teal"> <img src="pictures/manual/gambit-golden.jpg" width="400" alt="A white faceless dummy in a cream suit with velvet lapels, a cravat and a rose sits under a golden sky with floating blocks">
 
 *Left: Classic Hollywood Leading Man in Dusty Pastel 3D. Right: Victorian Dandy in Oneiric Geometric Surrealism. A card's style can be stronger than the place you typed: the car dealer is gone.*
+
+**Your own character on the cards.** Choose an archetype, a cosplay or a character in the Character panel, and a switch **Use my character** or **Use my outfit** appears above the cards. On, every card uses your choice and brings what you left open: the style, and a costume if you chose no clothes. Off, the cards decide everything. A RefMod always wears what the card brings.
+
+**A look you want to keep?** Right-click an image and choose **Play this card again**. Its costume and style are back on the table, picked and ready, and so is your own character if there was one. Then type what happens next: the look stays, and the scene is new. This works for every image from 0.29.0 on that was made with a style and a costume or character.
 
 **Deal** throws eight new cards. The menu beside "Pick one or more from" changes the deck: only archetypes, only cosplay, or one of your own lists. The styles come from what the Styles panel shows, so choose your favourites there to play with only those.
 
