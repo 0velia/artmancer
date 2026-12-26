@@ -544,7 +544,7 @@ impl App {
 
     /// Whether this model can take a RefMod.
     fn takes_refmods(&self) -> bool {
-        self.family().edits() && self.has_own_engine()
+        self.family().takes_refmods() && self.has_own_engine()
     }
 
     fn capabilities(&self) -> BackendCapabilities {
@@ -1179,7 +1179,7 @@ impl App {
     fn refmod_pictures(&self) -> usize {
         let family = self.family();
         let loaded = if self.edits() { self.references.len() } else { 0 };
-        self.refmod().filter(|_| self.takes_refmods()).map_or(0, |r| r.pictures.min(family.most_pictures().saturating_sub(loaded)))
+        self.refmod().filter(|_| self.takes_refmods()).map_or(0, |r| r.pictures.min(family.most_of_refmod()).min(family.most_pictures().saturating_sub(loaded)))
     }
 
     fn set_refmod(&mut self, file: Option<String>) {
@@ -2969,9 +2969,7 @@ impl App {
         if let Some(lora) = &lora {
             let hint = format!("Keeps Krea 2, and adds the LoRA {}.", models::name(lora));
             if action(ui, &icons::WRITE, "Edit it with Krea 2 and a LoRA", true).on_hover_text(hint).clicked() {
-                let loras = self.loras();
-                loras.retain(|(l, _)| l != lora); // it may be there with a strength of 0
-                loras.push((lora.clone(), 1.0));
+                self.add_edit_lora(lora.clone());
                 edit = true;
             }
         }
@@ -2983,6 +2981,12 @@ impl App {
             self.enhanced = None;
             self.save_settings();
         }
+    }
+
+    fn add_edit_lora(&mut self, lora: PathBuf) {
+        let loras = self.loras();
+        loras.retain(|(l, _)| *l != lora); // it may be there with a strength of 0
+        loras.push((lora, 1.0));
     }
 
     /// Whether all of the first picture may change, or only what is painted over.
@@ -3207,7 +3211,8 @@ impl App {
                         let numbers = if used == 1 { name_of(loaded + 1) } else { format!("{} to {}", name_of(loaded + 1), name_of(loaded + used)) };
                         about.on_hover_text(format!("In your prompt they are {numbers}, but you don't need to name them."));
                     }
-                    if used > 0 {
+                    let krea = self.family() == Family::Krea2;
+                    if used > 0 && !krea {
                         self.refmod_strength(ui, r.kind);
                     }
                     if used == 0 && !self.takes_refmods() {
@@ -3229,6 +3234,21 @@ impl App {
                                 }
                             }
                         }
+                    } else if used == 0 {
+                        ui.label(theme::muted("No room beside your images").color(theme::WARN));
+                    } else if krea && !self.can_edit() {
+                        ui.label(theme::muted("Only roughly alike, without an editing LoRA"));
+                        let lora = self.found.all(Part::Lora).iter().find(|l| models::edits_with(l).is_some()).cloned();
+                        if let Some(lora) = lora {
+                            let hint = format!("Adds the LoRA {}, which lets Krea 2 look closely.", models::name(&lora));
+                            if action(ui, &icons::WRITE, "Keep it closer with a LoRA", true).on_hover_text(hint).clicked() {
+                                self.add_edit_lora(lora);
+                                self.enhanced = None;
+                                self.save_settings();
+                            }
+                        }
+                    } else if krea && r.pictures > 1 {
+                        ui.label(theme::muted("Krea 2 looks at its first picture"));
                     } else if used < r.pictures {
                         ui.label(theme::muted(format!("Only {used} of them fit beside your images")).color(theme::WARN));
                     } else if self.settings.refmod_strength.unwrap_or(1.0) < 0.695 {

@@ -203,7 +203,9 @@ The same dummy with two other cards, and nearly the same few words, `white facel
 
 A RefMod keeps the same person, animal, thing, hairstyle, outfit, light or look across your images. It is a small collection of reference pictures in one file, with nothing to train, and it is ready at once. The idea and the file format come from [Nougan_Nodes](https://github.com/Winnougan/Nougan_Nodes) by Winnougan.
 
-RefMods work with **Qwen Image 2.1** and **FLUX.2 Klein**. With another model, the app offers to change.
+RefMods work with **Qwen Image 2.1**, **FLUX.2 Klein** and **Krea 2**. With another model, the app offers to change.
+
+**With Krea 2** only the first picture counts, so put the best one first: for a character, a sharp one from the front. An editing LoRA such as [Identity Edit by conradlocke](https://huggingface.co/conradlocke/krea2-identity-edit) keeps the face, and the app offers to add it if you have one. Without a LoRA it's only roughly alike: the same kind of person in the same clothes, but younger, smoother, or without a scar. There is no slider for it.
 
 **Make one**
 

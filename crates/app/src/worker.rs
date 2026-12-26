@@ -1508,15 +1508,26 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
         edited = first.map(|f| f.map(as_it_is)).into_iter().chain(others).collect::<Result<_, _>>().map_err(BackendError::msg)?;
     }
     let mut album = None;
-    let loaded = edited.len();
-    if let Some(r) = refmod.as_ref().filter(|_| !family.edits()) {
+    let loaded = edited.len() + besides.len();
+    if let Some(r) = refmod.as_ref().filter(|_| !family.takes_refmods()) {
         log(&format!("without the RefMod {}, which this model can't use", r.name));
     }
-    if let Some(r) = refmod.as_ref().filter(|_| family.edits()) {
+    if let Some(r) = refmod.as_ref().filter(|_| family.takes_refmods()) {
         let all = Album::open(&r.file).map_err(candle_core::Error::msg)?;
-        let room = family.most_pictures().saturating_sub(loaded);
-        edited.extend(all.pages.iter().take(room).map(|p| as_it_is(image::DynamicImage::ImageRgb8(p.picture.clone()).into_rgba8())));
-        log(&format!("RefMod {}, {} of {} pictures, strength {:.2}", r.name, edited.len() - loaded, all.pages.len(), r.strength));
+        let room = family.most_pictures().saturating_sub(loaded).min(family.most_of_refmod());
+        let pages = all.pages.iter().take(room).map(|p| image::DynamicImage::ImageRgb8(p.picture.clone()).into_rgba8());
+        if family == Family::Krea2 {
+            // Without a LoRA for it, only the text encoder looks at them.
+            let pull = loras.iter().filter(|l| l.1 > 0.0).filter_map(|l| models::edits_with(&l.0)).max().unwrap_or(0);
+            for page in pages {
+                besides.iter_mut().for_each(|b| b.pull = b.pull.min(1));
+                besides.push(beside(&page, made, pull));
+            }
+        } else {
+            edited.extend(pages.map(as_it_is));
+        }
+        let strength = if family == Family::Krea2 { String::new() } else { format!(", strength {:.2}", r.strength) };
+        log(&format!("RefMod {}, {} of {} pictures{strength}", r.name, edited.len() + besides.len() - loaded, all.pages.len()));
         album = Some(all);
     }
     for (i, b) in besides.iter().enumerate() {
@@ -1551,7 +1562,7 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
         // The first steps decide on light, so less of it takes less of every step.
         let share = if r.kind == refmods::Kind::Light { Share::Mixed(r.strength) } else { Share::Until(r.strength) };
         without = Some(Without { prompt: prompt.clone(), pictures: loaded, share });
-        prompt = refmods::told(&prompt, &r.name, r.kind, loaded + 1, edited.len() - loaded);
+        prompt = refmods::told(&prompt, &r.name, r.kind, loaded + 1, edited.len() + besides.len() - loaded);
     }
     let picture = active_model.generate(
         PictureRequest {
@@ -1611,9 +1622,10 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
     if let Some((file, strength)) = &over {
         settings += &format!(", remixed from {} at {strength:.2}", file.file_name().unwrap_or_default().to_string_lossy());
     }
-    if let Some(r) = refmod.filter(|_| family.edits()) {
+    if let Some(r) = refmod.filter(|_| family.takes_refmods()) {
         settings += &format!(", RefMod {}", r.name);
-        if r.strength < 1.0 {
+        // Krea 2 has no slider for it.
+        if r.strength < 1.0 && family != Family::Krea2 {
             settings += &format!(" at {:.2}", r.strength);
         }
     }
