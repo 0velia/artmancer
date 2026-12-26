@@ -16,10 +16,11 @@ use eframe::egui::{
 };
 use image::{GrayImage, RgbImage, RgbaImage};
 
-use crate::app::{action, choices, fit, icon_button, rail, shape_chip, size_row};
+use crate::app::{action, choice_row, choices, dropdown, fit, icon_button, rail, shape_chip, size_row, switch as slide};
 use crate::finder::Finder;
 use crate::gallery;
 use crate::icons::{self, Icon};
+use crate::models::Family;
 use crate::painter::Painter;
 use crate::sizes::{self, Size};
 use crate::store;
@@ -46,10 +47,25 @@ const ENDING: &str = "scene";
 /// What the model is asked to do with the scene, before the words of the user.
 const BLEND: &str = "Turn this collage into one seamless image. Keep every person and every object at the same place, with the same size, pose, face and clothes, and keep the background. Match the light, the shadows, the reflections, the colours and the sharpness of everything, so that nothing looks cut out and pasted.";
 
+/// Without it, people keep the light of the picture that they were cut out of. Tried with
+/// FLUX.2 Klein, which follows it. Qwen Image 2.1 only made everything darker.
+const LIGHT: &str = "The people and objects in front come from other photographs, so take their old light away. Now they are only lit by what the background shows, as bright or as dark as it is there, with its coloured light on the edges of hair, face and clothes.";
+
+/// What makes the image of a scene, and how. The user can change the last two.
+pub struct Blend {
+    /// The models that are there and can do it, best one first.
+    pub ready: Vec<Family>,
+    /// What to say if there is none.
+    pub missing: &'static str,
+    pub family: Option<Family>,
+    pub light: bool,
+}
+
 /// What is asked of the model that blends.
-pub fn wish(words: &str) -> String {
+pub fn wish(words: &str, family: Family, light: bool) -> String {
     let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
-    if words.is_empty() { BLEND.into() } else { format!("{BLEND} {words}") }
+    let light = if light && family.is_klein() { LIGHT } else { "" };
+    [BLEND, light, &words].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
 const CUTS: [(Wanted, &str); 5] = [(Wanted::People, "The person"), (Wanted::Head, "Face and hair"), (Wanted::Face, "Only the face"), (Wanted::Hair, "Only the hair"), (Wanted::Clothes, "Only the clothes")];
@@ -493,7 +509,7 @@ impl Studio {
 
     /// Everything below the bar at the top. `go` is where the button stands. `making` paints how
     /// far a new image is, once it is on its way.
-    pub fn show(&mut self, ui: &mut egui::Ui, area: Rect, go: Rect, by: Result<&str, &str>, notice: &mut Option<String>, making: Making) {
+    pub fn show(&mut self, ui: &mut egui::Ui, area: Rect, go: Rect, by: &mut Blend, notice: &mut Option<String>, making: Making) {
         self.keys(ui.ctx());
         let part = |name: &'static str, rect: Rect| UiBuilder::new().id_salt(name).max_rect(rect);
         let tools = Rect::from_min_size(area.min, Vec2::new(TOOLS, area.height() - WORDS));
@@ -522,12 +538,29 @@ impl Studio {
         let words = Rect::from_min_max(Pos2::new(stage.left(), area.bottom() - WORDS), Pos2::new(go.left() - 24.0, area.bottom()));
         ui.scope_builder(part("studio words", words), |ui| {
             ui.horizontal(|ui| {
-                match by {
-                    Ok(model) => ui.label(theme::muted(format!("{model} makes one image of your scene. Words are optional."))),
-                    Err(missing) => ui.label(RichText::new(missing).color(theme::WARN)),
+                let Some(now) = by.family else {
+                    ui.label(RichText::new(by.missing).color(theme::WARN));
+                    return;
                 };
+                ui.label(theme::muted("Blend with").size(14.5));
+                let button = ui.scope(|ui| {
+                    ui.set_max_width(240.0);
+                    dropdown(ui, now.name(), theme::TEXT)
+                });
+                Popup::menu(&button.inner).align(egui::RectAlign::TOP_START).gap(6.0).show(|ui| {
+                    ui.set_width(260.0);
+                    for f in &by.ready {
+                        if choice_row(ui, f.name(), "", *f == now).clicked() {
+                            by.family = Some(*f);
+                        }
+                    }
+                });
+                if now.is_klein() {
+                    ui.add_space(12.0);
+                    slide(ui, &mut by.light, true, "Light from the background", "Light from the background").on_hover_text("People and things take on the light and colours around them. The background may change a little, too.");
+                }
             });
-            let edit = egui::TextEdit::multiline(&mut self.words).hint_text("Two friends on a rainy neon street at night, a photograph").font(FontId::proportional(16.0)).desired_width(f32::INFINITY).desired_rows(3).margin(egui::Margin::symmetric(12, 8));
+            let edit = egui::TextEdit::multiline(&mut self.words).hint_text("If you like, say what it is: two friends on a rainy neon street at night, a photograph").font(FontId::proportional(16.0)).desired_width(f32::INFINITY).desired_rows(3).margin(egui::Margin::symmetric(12, 8));
             ui.add(edit);
         });
     }
@@ -641,7 +674,7 @@ impl Studio {
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let Size { w, h } = self.scene.size;
-                let button = crate::app::dropdown(ui, &format!("{w} × {h}"), theme::TEXT).on_hover_text("The size of the scene, and of your image");
+                let button = dropdown(ui, &format!("{w} × {h}"), theme::TEXT).on_hover_text("The size of the scene, and of your image");
                 self.size_menu(&button);
             });
         });
@@ -1070,8 +1103,9 @@ mod tests {
 
     #[test]
     fn the_wish_ends_with_the_words() {
-        assert_eq!(wish(" \n"), BLEND);
-        assert!(wish("a rainy\n night").ends_with("pasted. a rainy night"));
+        assert_eq!(wish(" \n", Family::Klein9, false), BLEND);
+        assert!(wish("a rainy\n night", Family::Qwen21, true).ends_with("pasted. a rainy night"));
+        assert!(wish("a rainy\n night", Family::Klein9, true).ends_with("clothes. a rainy night"));
     }
 
     #[test]
@@ -1113,7 +1147,7 @@ mod tests {
             let input = egui::RawInput { screen_rect: Some(window), time: Some(time), focused: true, events, ..Default::default() };
             let mut out = ctx.run_ui(input, |ui| {
                 let go = Rect::from_min_size(Pos2::new(1484.0, 740.0), Vec2::new(92.0, 236.0));
-                s.show(ui, window.shrink(24.0).with_min_y(76.0), go, Ok("Qwen"), &mut None, None);
+                s.show(ui, window.shrink(24.0).with_min_y(76.0), go, &mut Blend { ready: vec![], missing: "", family: None, light: true }, &mut None, None);
                 s.settle(ui.ctx());
             });
             out.textures_delta.clear();

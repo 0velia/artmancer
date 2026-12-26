@@ -1156,11 +1156,17 @@ impl App {
         self.worker.start_job(Job::Picture(order));
     }
 
-    /// The model for Studio: the chosen one, if it can change images, or the best that can.
-    fn blender(&self) -> Option<Family> {
-        let now = self.family();
-        let ready = now.edits() && self.capabilities().families.contains(&now) && now.parts().iter().all(|p| self.chosen(*p).is_some());
-        if ready { Some(now) } else { self.better_family().map(|f| f.0) }
+    /// The models for Studio that are ready. Klein is the best at giving people the light of
+    /// their new place.
+    fn blend_with(&self) -> studio::Blend {
+        let families = self.capabilities().families;
+        let ready: Vec<Family> = [Family::Klein9, Family::Qwen21, Family::Klein4, Family::QwenEdit2511].into_iter().filter(|f| families.contains(f) && f.parts().iter().all(|p| self.chosen(*p).is_some())).collect();
+        studio::Blend {
+            missing: if self.looking.is_some() { "Looking for your models…" } else { "Blending needs FLUX.2 Klein or Qwen Image 2.1. Settings, Downloads has them." },
+            family: self.settings.studio_family.filter(|f| ready.contains(f)).or(ready.first().copied()),
+            light: self.settings.studio_light.unwrap_or(true),
+            ready,
+        }
     }
 
     /// Makes one image of the scene in Studio.
@@ -1170,7 +1176,8 @@ impl App {
             self.notice = Some(e.clone());
             return;
         }
-        let Some(family) = self.blender() else {
+        let with = self.blend_with();
+        let Some(family) = with.family else {
             if self.looking.is_some() {
                 self.notice = Some("Still looking for your models. Try again in a moment.".into());
             } else {
@@ -1199,7 +1206,7 @@ impl App {
             family,
             files: Files { image_model: model, text_encoder: vec![text], decoder: vae },
             loras,
-            prompt: studio::wish(&self.studio.words),
+            prompt: studio::wish(&self.studio.words, family, with.light),
             recipe: String::new(),
             style: None,
             look: None,
@@ -5305,7 +5312,8 @@ impl App {
     fn studio_screen(&mut self, ui: &mut egui::Ui, window: Rect) {
         let area = Rect::from_min_max(window.min + Vec2::new(24.0, TOP + 12.0), window.max - Vec2::splat(BELOW_GO));
         let go = Rect::from_min_size(area.max - GO, GO);
-        let by = self.blender().map(Family::name).ok_or(if self.looking.is_some() { "Looking for your models…" } else { "Blending needs Qwen Image 2.1 or FLUX.2 Klein. Settings, Downloads has them." });
+        let mut by = self.blend_with();
+        let before = (by.family, by.light);
         let mut notice = self.notice.take();
         let mut studio = std::mem::take(&mut self.studio);
         let making = |p: &egui::Painter, place: Rect| {
@@ -5316,8 +5324,14 @@ impl App {
             self.paint_count(p, place);
         };
         let working = self.blending && !matches!(self.stage, Stage::Idle);
-        studio.show(ui, area, go, by, &mut notice, if working { Some(&making) } else { None });
+        studio.show(ui, area, go, &mut by, &mut notice, if working { Some(&making) } else { None });
         (self.studio, self.notice) = (studio, notice);
+        if (by.family, by.light) != before {
+            // A model that was not picked may make room for a better one later.
+            self.settings.studio_family = by.family.filter(|f| Some(*f) != before.0).or(self.settings.studio_family);
+            self.settings.studio_light = Some(by.light);
+            self.save_settings();
+        }
         self.go_button(ui, go);
     }
 
