@@ -16,6 +16,7 @@ use crate::icons::{self, Icon};
 use crate::models::{self, Family, Found, Part};
 use crate::person::Panel;
 use crate::quips;
+use crate::batch::{self, Batch};
 use crate::refmod_panel::{Act, RefModPanel};
 use crate::refmods::{self, RefMod};
 use crate::sizes::{self, Size};
@@ -204,6 +205,8 @@ pub struct App {
     /// Another style for every image, and the ones there were since all had their turn.
     dice: bool,
     rolled: Vec<String>,
+    /// What came of them, for the strip below the picture.
+    batch: Batch,
     /// Which of how many the next one is.
     turn: (u32, u32),
     /// What is being made, for the ones after it.
@@ -278,6 +281,7 @@ impl App {
             images: if cfg!(debug_assertions) { std::env::var("APP_DEMO_IMAGES").ok().and_then(|n| n.parse().ok()).unwrap_or(1) } else { 1 },
             dice: cfg!(debug_assertions) && std::env::var_os("APP_DEMO_DICE").is_some(),
             rolled: Vec::new(),
+            batch: Batch::default(),
             turn: (1, 1),
             order: None,
             worker: Worker::start(cc.egui_ctx.clone()),
@@ -348,7 +352,19 @@ impl App {
             self.prompt = "blonde hair".into();
         }
         if mode == "images" {
-            (self.images, self.turn, self.stage) = (4, (2, 4), Stage::Working(Progress::Step(3)));
+            (self.images, self.turn, self.stage) = (8, (4, 8), Stage::Working(Progress::Step(3)));
+        }
+        if mode.starts_with("images") {
+            self.images = 8;
+            self.batch.begin(8);
+            let files: Vec<_> = self.gallery.pictures.iter().filter_map(|p| p.file.clone()).take(3).collect();
+            for (n, f) in files.into_iter().enumerate() {
+                self.batch.add(Some(f), Some(3757406527 + n as u32), None);
+            }
+            if mode == "images-done" {
+                self.batch.end();
+                self.gallery.show(1.min(self.gallery.pictures.len() - 1));
+            }
         }
         if mode == "remix" {
             self.settings.remix = true;
@@ -1235,10 +1251,19 @@ impl App {
                     if remark.is_some() {
                         self.notice = remark;
                     }
+                    let held = self.batch.held(&self.gallery).and_then(|i| self.gallery.pictures[i].file.clone());
+                    self.batch.add(file.clone(), self.last_seed, self.style().map(|s| s.name.as_str()));
                     self.gallery.add(file, prompt, size, self.last_seed.map(u64::from), texture, before);
+                    // Whoever looks at an earlier one of the batch goes on doing so.
+                    if let Some(i) = held.and_then(|f| self.gallery.place_of(&f)) {
+                        self.gallery.show(i);
+                    }
                     self.preview = None;
                     self.stage = Stage::Idle;
                     self.next_image();
+                    if matches!(self.stage, Stage::Idle) {
+                        self.batch.end();
+                    }
                 }
                 News::Prompt(text, false) => self.prompt = text,
                 News::Prompt(text, true) => {
@@ -1260,6 +1285,7 @@ impl App {
                     self.stage = Stage::Idle;
                     // Stop is for all of them.
                     (self.order, self.turn) = (None, (1, 1));
+                    self.batch.end();
                     if let News::Failed(e) = news {
                         self.notice = Some(e);
                     }
@@ -1887,6 +1913,7 @@ impl App {
                 }
             } else {
                 self.turn = (1, self.images);
+                self.batch.begin(self.images);
                 self.go();
             }
         }
@@ -3444,9 +3471,28 @@ impl App {
         // The line below it.
         const LINE: f32 = 52.0;
         let mut area = ui.max_rect();
+        if !self.gallery.open && self.batch.is_there() {
+            self.batch_strip(ui, area);
+            area.max.y -= batch::HEIGHT;
+        }
         area.max.y -= LINE;
+        let held = self.batch.held(&self.gallery).filter(|_| !matches!(self.stage, Stage::Idle));
         match (&self.stage, self.gallery.shown) {
             _ if self.gallery.open => self.gallery(ui),
+            _ if held.is_some() => {
+                let i = held.expect("asked above");
+                self.gallery.want_full(i);
+                let picture = &self.gallery.pictures[i];
+                let Some(texture) = picture.full.as_ref().or(picture.small.as_ref()) else {
+                    ui.centered_and_justified(|ui| ui.spinner());
+                    return;
+                };
+                let shape = picture.size.map_or(texture.resolution_vec2(), |s| Vec2::new(s.w as f32, s.h as f32));
+                let rect = fit(shape, area);
+                egui::Image::from_texture(texture).paint_at(ui, rect);
+                let row = Rect::from_min_size(rect.left_bottom() + Vec2::new(0.0, 10.0), Vec2::new(area.right() - rect.left(), 36.0));
+                ui.painter().with_clip_rect(row).text(row.left_center(), Align2::LEFT_CENTER, self.batch.about_held(), FontId::proportional(14.5), theme::TEXT);
+            }
             (Stage::Idle | Stage::Writing, None) => self.first_time(ui),
             (Stage::Working(_) | Stage::Loading(..) | Stage::Upscaling(_), _) => {
                 let larger = matches!(self.stage, Stage::Upscaling(_) | Stage::Loading("the upscaler", _));
@@ -3617,9 +3663,32 @@ impl App {
                         self.custom = None;
                     }
                     self.keep_seed = false;
+                    self.batch.begin(1);
                     self.generate();
                 }
             }
+        }
+    }
+
+    fn batch_strip(&mut self, ui: &mut egui::Ui, area: Rect) {
+        let part = self.done();
+        match self.batch.show(ui, area, &mut self.gallery, part) {
+            Some(batch::Act::Watch) => self.gallery.show(0),
+            Some(batch::Act::Show(i)) => self.gallery.show(i),
+            Some(batch::Act::Keep(i)) => {
+                let Some(kept) = self.gallery.pictures[i].file.clone() else { return };
+                for file in self.batch.others(&kept) {
+                    let Some(i) = self.gallery.place_of(&file) else { continue };
+                    if let Err(e) = self.gallery.throw_away(i) {
+                        self.notice = Some(e);
+                        break;
+                    }
+                }
+                if let Some(i) = self.gallery.place_of(&kept) {
+                    self.gallery.show(i);
+                }
+            }
+            None => {}
         }
     }
 

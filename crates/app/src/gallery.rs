@@ -170,6 +170,10 @@ impl Gallery {
         }
     }
 
+    pub fn place_of(&self, file: &Path) -> Option<usize> {
+        self.pictures.iter().position(|p| p.file.as_deref() == Some(file))
+    }
+
     pub fn want_small(&mut self, i: usize) {
         let p = &mut self.pictures[i];
         if let (None, false, Some(f)) = (&p.small, p.asked_small, &p.file) {

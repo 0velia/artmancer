@@ -305,6 +305,8 @@ To save time, look for a good image with Upscale off, then upscale only that one
 
 **Batch** sets how many images one press of Generate makes: click 1, 2, 4, 8 or 20, or type any number up to 100 below. The **dice** beside it gives every image another random style, from those the Styles panel shows: all, your favourites, or what you searched for. With a **Fixed** seed all of them keep that seed then, so you can compare styles. They are made one after another, so they need no more graphics memory than one. All of them use the prompt and settings from when you pressed the button, and each gets its own seed. With a **Fixed** seed, the number goes up by one each time. If the Character panel makes someone new for every image, that happens here too. **Stop** ends them all, and finished images are kept.
 
+A strip below the picture fills up with the finished ones. Stop when you see that the prompt goes the wrong way. Click one to look at it while the others are made, and click the one with the stripes to go back to watching. When all are done, choose the best one: **Keep only this one** moves the others of the batch to the Recycle Bin, after asking once more.
+
 ## Gallery and saved images
 
 ![The gallery with six images](pictures/manual/gallery.jpg)
