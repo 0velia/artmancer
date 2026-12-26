@@ -43,7 +43,7 @@ const HANDS: usize = 4;
 const LARGE: usize = 8 << 20;
 const FAST: f64 = 0.5e9;
 
-/// Where the time went in `take_q8`.
+/// Where the time went.
 #[derive(Clone, Copy, Default)]
 pub struct LoadTime {
     pub reading: Duration,
@@ -145,7 +145,7 @@ impl Weights {
         self.tick(name)?;
         match &mut self.source {
             Source::Memory(m) => m.remove(name).expect("listed").to_dtype(dtype),
-            Source::File(f) => f.load(name)?.to_dtype(dtype),
+            Source::File(f) => f.load(name, &mut self.time)?.to_dtype(dtype),
         }
     }
 
@@ -232,13 +232,22 @@ fn listed_layers(header: &Value) -> Result<HashMap<String, Value>> {
 }
 
 impl File {
-    fn load(&self, name: &str) -> Result<Tensor> {
+    fn load(&self, name: &str, time: &mut LoadTime) -> Result<Tensor> {
         let name = format!("{}{name}", self.prefix);
         let view = self.tensors.get(&name)?;
-        match self.packed(&name, &view)? {
-            Some(how) => expand(view.data(), &self.unpacked_shape(&name, &view), &how),
-            None => self.tensors.load(&name, &Device::Cpu),
-        }
+        let how = self.packed(&name, &view)?;
+        let start = Instant::now();
+        // Reading a file page by page through memory is slow on Windows.
+        let bytes = self.bytes(&name)?;
+        time.reading += start.elapsed();
+        let start = Instant::now();
+        let tensor = match (how, view.dtype()) {
+            (Some(how), _) => expand(&bytes, &self.unpacked_shape(&name, &view), &how),
+            (None, Dtype::F32 | Dtype::F16 | Dtype::BF16) => Tensor::from_raw_buffer(&bytes, view.dtype().try_into()?, view.shape(), &Device::Cpu),
+            (None, _) => self.tensors.load(&name, &Device::Cpu),
+        };
+        time.converting += start.elapsed();
+        tensor
     }
 
     /// Straight to Q8, without the whole weight as numbers in between.

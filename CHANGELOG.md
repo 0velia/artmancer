@@ -6,6 +6,7 @@ Every version that is sent out for testing gets its own number. It is in the win
 
 - A second upscaler, Kandinsky ImageSR 2.0, for 2 or 4 times the size. Its slider Creativity sets how much detail it may invent. Choose it below Upscale, next to SeedVR2. For NVIDIA cards
 - A Strength slider for every upscaler: less of it keeps more of your own image, when the result looks too sharp or shows things that were not there
+- Models with large uncompressed parts are read faster from a hard disk, and the log counts all of the reading
 
 ## 0.29.0
 
