@@ -1096,8 +1096,6 @@ impl App {
         self.gallery.listen();
         while let Ok(news) = self.worker.news.try_recv() {
             match news {
-                // Pictures for the help page are taken where there is none.
-                #[cfg(debug_assertions)]
                 News::RefMod => self.refmods.shelf.look(),
                 News::Found { found, files, done } => {
                     if let Some(f) = found {
