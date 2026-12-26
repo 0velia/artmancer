@@ -1173,6 +1173,10 @@ fn done_from(before: Vec<u8>, size: Size, mut news: News) -> News {
     news
 }
 
+/// Krea 2 feels VSF much more than Qwen Image 2.1. With this, a place on the slider means
+/// about the same for both: 3 is 0.5, where an apple was gone and the rest stayed.
+const KREA_VSF: f64 = 1.0 / 6.0;
+
 struct PictureRequest<'a> {
     #[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
     family: Family,
@@ -1293,7 +1297,7 @@ impl Model {
             Model::Krea2(k) => {
                 k.set_loras(req.loras)?;
                 k.set_boost(req.boost);
-                k.set_against(if req.vsf > 0.0 { words::against(req.negative, req.vsf) } else { Vec::new() });
+                k.set_against(if req.vsf > 0.0 { words::against(req.negative, req.vsf * KREA_VSF) } else { Vec::new() });
                 k.set_stress(req.look);
                 k.set_variety(req.variety);
                 if let Some(r) = req.read {
