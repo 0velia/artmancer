@@ -247,8 +247,8 @@ impl KleinPipeline {
         // Many of them would cost more time than they are worth.
         let every = steps.div_ceil(12);
         let unwanted = (guidance != 1.0).then(|| (&texts[1], guidance));
-        let asked = Asked { text: &texts[0], stress: stresses.0, unwanted, edited: &edited };
-        let without = without.as_ref().map(|l| (Asked { text: &texts[texts.len() - 1], stress: stresses.1, unwanted, edited: &edited[..l.pictures] }, l));
+        let asked = Asked { text: &texts[0], stress: stresses.0, unwanted, against: None, edited: &edited };
+        let without = without.as_ref().map(|l| (Asked { text: &texts[texts.len() - 1], stress: stresses.1, unwanted, against: None, edited: &edited[..l.pictures] }, l));
         let latent = sampling::sample_klein(&mut self.model, &start, asked, without, kept.as_ref(), steps, true, |n, guess| {
             let go_on = tell(Progress::Step(n));
             if let (true, true, Some(d), Some(guess)) = (go_on, n < steps && n % every == 0, &decoder, guess) {

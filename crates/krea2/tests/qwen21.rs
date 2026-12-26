@@ -203,6 +203,30 @@ fn words_that_count_more() -> Result<()> {
 }
 
 #[test]
+fn words_to_stay_away_from() -> Result<()> {
+    let e = data("tiny-qwen21-expected");
+    let mut m = Qwen21::load(data("tiny-qwen21").into(), 1, &Device::Cpu, |_| ())?;
+    m.wake()?;
+    let look = |parts: &[(std::ops::Range<usize>, f64)]| -> Result<Tensor> {
+        let mut text = m.read(&e["text"], &[])?;
+        let other = m.read(&e["text"], &[])?;
+        text.avoid(&other, parts)?;
+        m.velocity(&e["noise"], &text, 0.7)
+    };
+    let plain = m.velocity(&e["noise"], &m.read(&e["text"], &[])?, 0.7)?;
+    assert_eq!(largest_difference(&look(&[])?, &plain)?, 0.0);
+    let (little, much) = (look(&[(1..3, 0.5)])?, look(&[(1..3, 2.0)])?);
+    assert!(largest_difference(&little, &plain)? > 1e-4);
+    assert!(largest_difference(&much, &little)? > 1e-4);
+    // With the opposite of the opposite, the same words simply count twice.
+    let mut twice = m.read(&e["text"], &[])?;
+    twice.stress(1..3, 2.0)?;
+    let d = largest_difference(&look(&[(1..3, -1.0)])?, &m.velocity(&e["noise"], &twice, 0.7)?)?;
+    assert!(d < 1e-5, "{d:e} off");
+    Ok(())
+}
+
+#[test]
 fn makes_only_a_part_new() -> Result<()> {
     let e = data("tiny-qwen21-expected");
     let mut m = Qwen21::load(data("tiny-qwen21").into(), 1, &Device::Cpu, |_| ())?;

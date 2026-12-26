@@ -409,12 +409,15 @@ pub struct Asked<'a, E> {
     pub stress: Option<Stress>,
     /// The text to steer away from, and how hard.
     pub unwanted: Option<(&'a Tensor, f64)>,
+    /// A text with words whose effect is turned around, and which of its tokens they are,
+    /// each with its weight. Only for Qwen Image 2.1.
+    pub against: Option<(&'a Tensor, &'a [Stress])>,
     pub edited: &'a [E],
 }
 
 impl<'a, E> Asked<'a, E> {
     pub fn new(text: &'a Tensor) -> Self {
-        Self { text, stress: None, unwanted: None, edited: &[] }
+        Self { text, stress: None, unwanted: None, against: None, edited: &[] }
     }
 }
 
@@ -484,12 +487,16 @@ pub fn sample_qwen21(
             let size = model.blocks().block_size();
             model.blocks().set_resident(fitting(noise.device(), size, seen).min(usual));
         }
-        let mut read = |text: &Tensor| with_room(model, noise.device(), |m| m.read(text, asked.edited));
-        let mut text = read(asked.text)?;
+        let mut read = |text: &Tensor, edited: &[Edited]| with_room(model, noise.device(), |m| m.read(text, edited));
+        let mut text = read(asked.text, asked.edited)?;
         if let Some((part, weight)) = asked.stress {
             text.stress(qwen21::shifted(asked.edited, part), weight)?;
         }
-        Ok::<_, candle_core::Error>((text, asked.unwanted.map(|(t, guidance)| Ok::<_, candle_core::Error>((read(t)?, guidance))).transpose()?))
+        if let Some((other, parts)) = asked.against {
+            let other = read(other, &[])?;
+            text.avoid(&other, parts)?;
+        }
+        Ok::<_, candle_core::Error>((text, asked.unwanted.map(|(t, guidance)| Ok::<_, candle_core::Error>((read(t, asked.edited)?, guidance))).transpose()?))
     };
     let first = read(asked)?;
     let without = without.map(|(asked, w)| Ok::<_, candle_core::Error>((read(asked)?, w.share))).transpose()?;

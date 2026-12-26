@@ -296,6 +296,21 @@ impl Read {
         }
         Ok(())
     }
+
+    /// Turns the picture away from some of the tokens of `other`, the more the larger
+    /// their weight: it looks at them like at all others, but takes the opposite of what
+    /// they say. This is Value Sign Flip (arXiv 2508.10931), and costs no second look.
+    pub fn avoid(&mut self, other: &Read, parts: &[(Range<usize>, f64)]) -> Result<()> {
+        for ((k, v), (other_k, other_v)) in self.words.iter_mut().zip(&other.words) {
+            let (mut ks, mut vs) = (vec![k.clone()], vec![v.clone()]);
+            for (part, weight) in parts {
+                ks.push(other_k.narrow(2, part.start, part.len())?.to_device(k.device())?);
+                vs.push((other_v.narrow(2, part.start, part.len())?.to_device(v.device())? * -weight)?);
+            }
+            (*k, *v) = (Tensor::cat(&ks, 2)?, Tensor::cat(&vs, 2)?);
+        }
+        Ok(())
+    }
 }
 
 pub struct Qwen21 {

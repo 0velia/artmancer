@@ -109,6 +109,8 @@ pub struct QwenImage21 {
     /// Words that count more than once, and how many times.
     stress: Option<(String, f64)>,
     unwanted: String,
+    /// Words whose effect is turned around, each with its weight.
+    against: Vec<(String, f64)>,
     without: Option<Without>,
     /// The last prompt and what was unwanted, already read, each with the keys of the
     /// pictures to edit.
@@ -120,7 +122,7 @@ pub struct QwenImage21 {
 impl QwenImage21 {
     pub fn load(files: Files, device: &Device, tell: impl FnMut(f32)) -> Result<Self> {
         let model = Qwen21::load(Weights::open(&[&files.image_model])?, 0, device, tell)?;
-        Ok(Self { files, prompts: Prompts::new()?, model, device: device.clone(), loras: Vec::new(), stress: None, unwanted: String::new(), without: None, read: Vec::new(), edited: Vec::new() })
+        Ok(Self { files, prompts: Prompts::new()?, model, device: device.clone(), loras: Vec::new(), stress: None, unwanted: String::new(), against: Vec::new(), without: None, read: Vec::new(), edited: Vec::new() })
     }
 
     pub fn files(&self) -> &Files {
@@ -152,6 +154,12 @@ impl QwenImage21 {
     /// the model steers away from these words then, instead of from nothing.
     pub fn set_unwanted(&mut self, words: String) {
         self.unwanted = words;
+    }
+
+    /// What the pictures should not have, each with how much it is to be avoided. Unlike
+    /// `set_unwanted`, this needs no guidance and takes no time.
+    pub fn set_against(&mut self, words: Vec<(String, f64)>) {
+        self.against = words;
     }
 
     /// From now on, these words count this many times, wherever they are in a prompt.
@@ -297,6 +305,14 @@ impl QwenImage21 {
                 wanted.push((self.prompts.for_qwen21(&self.unwanted, seen)?.0, seen.len()));
             }
         }
+        let against = self.against.iter().map(|(w, _)| w.as_str()).collect::<Vec<_>>().join(", ");
+        let mut places = Vec::new();
+        for (words, weight) in &self.against {
+            places.extend(self.prompts.place_qwen21(&against, &[], words)?.map(|part| (part, *weight)));
+        }
+        if !places.is_empty() {
+            wanted.push((self.prompts.for_qwen21(&against, &[])?.0, 0));
+        }
         let pictures = edit.iter().zip(starts).map(|(e, at)| Ok((e.tensor()?, e.key(), at))).collect::<Result<Vec<_>>>()?;
         let over = redo.over.map(|(p, _)| Ok::<_, Error>((p.in_steps(16)?, p.key()))).transpose()?;
         self.edited.retain(|(key, _)| pictures.iter().any(|p| p.1 == *key) || over.as_ref().is_some_and(|o| o.1 == *key));
@@ -306,7 +322,9 @@ impl QwenImage21 {
         }
         let over = over.map(|(picture, key)| self.encode(&picture, key)).transpose()?;
         let kept = redo.kept(over.as_ref().or(edited.first().map(|e| &e.latent)), 1)?;
-        let texts = self.read(wanted, skip, &pictures)?;
+        let mut texts = self.read(wanted, skip, &pictures)?;
+        let against = if places.is_empty() { None } else { texts.pop() };
+        let against = against.as_ref().map(|t| (t, &places[..]));
 
         let start = Tensor::from_vec(noise::torch_randn(seed, CHANNELS * h * w), (1, CHANNELS, h, w), &self.device)?;
         // Stays for the previews, so it comes before the blocks are counted, as do the ends.
@@ -324,7 +342,7 @@ impl QwenImage21 {
         let mut texts = texts.chunks(if guidance == 1.0 { 1 } else { 2 });
         let mut ask = |stress, edited| {
             let texts = texts.next().expect("read above");
-            Asked { text: &texts[0], stress, unwanted: texts.get(1).map(|t| (t, guidance)), edited }
+            Asked { text: &texts[0], stress, unwanted: texts.get(1).map(|t| (t, guidance)), against, edited }
         };
         let asked = ask(stresses.0, &edited[..]);
         let without = without.as_ref().map(|l| (ask(stresses.1, &edited[..l.pictures]), l));
