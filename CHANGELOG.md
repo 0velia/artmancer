@@ -2,6 +2,10 @@
 
 Every version that is sent out for testing gets its own number. It is in the window title, next to the app's name, in the log and in the zip's name.
 
+## 0.29.0
+
+- AMD cards, experimental: a separate version for them, made by alesys76 with stable-diffusion.cpp on Vulkan, and tested on a Radeon RX 6800. It makes images with Krea 2, Qwen Image 2.1, FLUX.2 Klein, Z-Image, MOSS-Image and Qwen Image Edit 2511, edits, and upscales. Remix, RefMods, painting what changes and Enhance prompt still need an NVIDIA card. [README_AMD.md](README_AMD.md) has the details
+
 ## 0.28.0
 
 - The model has a line of its own at the top. Choose Krea 2, Qwen Image 2.1, FLUX.2 Klein, Z-Image or MOSS-Image there, and you only see the LoRAs, model files, text encoders and VAEs made for it. The menu says for each one whether it can edit, take RefMods, remix, or use a negative prompt

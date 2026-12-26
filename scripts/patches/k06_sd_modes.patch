@@ -1,0 +1,399 @@
+diff --git a/ggml b/ggml
+--- a/ggml
++++ b/ggml
+@@ -1 +1 @@
+-Subproject commit 26f3353cd91d165d3668419079b8e79e33454747
++Subproject commit 26f3353cd91d165d3668419079b8e79e33454747-dirty
+diff --git a/include/stable-diffusion.h b/include/stable-diffusion.h
+index 0c8d722..dd68f1d 100644
+--- a/include/stable-diffusion.h
++++ b/include/stable-diffusion.h
+@@ -610,6 +610,15 @@ SD_API bool sd_device_memory(const char* device, size_t* free_bytes, size_t* tot
+ // Returns false if RPC is unavailable or an endpoint has no usable devices.
+ SD_API bool sd_add_rpc_servers(const char* servers);
+ 
++// Check whether the requested attention mode ("auto", "off", "fp16", "flash")
++// is supported on the named backend device (or default compute device when
++// backend_name is nullptr, empty, or "auto"). Writes an explanation into
++// reason_buf when provided. Does not mutate global state.
++SD_API bool sd_attn_type_supported(const char* backend_name,
++                                   const char* attn_type,
++                                   char* reason_buf,
++                                   size_t reason_buf_size);
++
+ SD_API int32_t sd_get_num_physical_cores();
+ SD_API const char* sd_get_system_info();
+ 
+diff --git a/src/api/options.cpp b/src/api/options.cpp
+index 74185d2..017eb06 100644
+--- a/src/api/options.cpp
++++ b/src/api/options.cpp
+@@ -346,7 +346,7 @@ static void add_context_specs(std::vector<ParamSpec>& specs) {
+         SDBackendAssignment assignment;
+         return sd_parse_attn_type_assignment(std::get<std::string>(value), &assignment, nullptr);
+     };
+-    attn_type.invalid_reason = "expected auto, flash, sage, sage1, sage2, sage2++, sage3, int8 (i8), sol, spark, off, or module assignments such as auto,diffusion=sol; all sage modes, int8, sol, and spark are diffusion-only";
++    attn_type.invalid_reason = "expected auto, flash, fp16, sage, sage1, sage2, sage2++, sage3, int8 (i8), sol, spark, or off, or module assignments such as auto,diffusion=sol; all sage modes, int8, sol, and spark are diffusion-only";
+     specs.push_back(std::move(attn_type));
+     specs.push_back(parameter<std::string>("backend", ParamType::String, Context | Upscaler, [](const std::string& value, sd::OptConfig& config) { config.context.backend = value.c_str(); }));
+     specs.push_back(parameter<std::string>("conv_direct_mode", ParamType::String, Context, [](const std::string& value, sd::OptConfig& config) { config.context.conv_direct_mode = value.c_str(); }));
+diff --git a/src/core/ggml_extend.cpp b/src/core/ggml_extend.cpp
+index 12f2bc8..0c1173d 100644
+--- a/src/core/ggml_extend.cpp
++++ b/src/core/ggml_extend.cpp
+@@ -812,7 +812,7 @@ ggml_tensor* ggml_ext_attention_ext(GGMLRunnerContext* runner_ctx,
+     float scale = (1.0f / sqrt((float)d_head));
+ 
+ #ifndef SD_USE_UPSTREAM_GGML
+-    if (attn_type != SDAttentionType::DEFAULT && attn_type != SDAttentionType::FLASH) {
++    if (attn_type != SDAttentionType::DEFAULT && attn_type != SDAttentionType::FLASH && attn_type != SDAttentionType::FP16) {
+         auto out = ggml_ext_cuda_attention(runner_ctx, q, k, v, mask, skip_reshape, attn_type,
+                                            n_head, n_kv_head, d_head, L_q, L_k, N, scale, kv_scale, sparse_exact_prefix);
+         if (out != nullptr) {
+@@ -898,7 +898,7 @@ ggml_tensor* ggml_ext_attention_ext(GGMLRunnerContext* runner_ctx,
+         return out;
+     };
+ 
+-    if (kqv == nullptr && attn_type != SDAttentionType::DEFAULT) {
++    if (kqv == nullptr && attn_type != SDAttentionType::DEFAULT && attn_type != SDAttentionType::FP16) {
+         // LOG_VERBOSE("attention_ext L_q:%d L_k:%d n_head:%d C:%d d_head:%d N:%d", L_q, L_k, n_head, C, d_head, N);
+         bool can_use_flash_attn = true;
+         if (mask != nullptr) {
+@@ -941,13 +941,39 @@ ggml_tensor* ggml_ext_attention_ext(GGMLRunnerContext* runner_ctx,
+         std::vector<ggml_tensor*> outs;
+         for (int64_t i = 0; i < L_q; i += chunk) {
+             auto q_i = chunk < L_q ? ggml_ext_slice(runner_ctx, q, 1, i, std::min(i + chunk, L_q)) : q;
+-            auto kq  = ggml_mul_mat(ctx, k, q_i);  // [N * n_head, chunk, L_k]
++            if (attn_type == SDAttentionType::FP16 &&
++                mask == nullptr && backend != nullptr &&
++                n_head > 1 && d_head <= 256 && L_k >= 256 &&
++                k->type == GGML_TYPE_F32 && q_i->type == GGML_TYPE_F32 && v->type == GGML_TYPE_F32) {
++                auto kq_f16 = ggml_mul_mat_ext(ctx, k, q_i, GGML_TYPE_F16);  // [N * n_head, chunk, L_k]
++                ggml_prec_set_acc(kq_f16, GGML_PREC_F32);
++                auto sm_f16  = ggml_soft_max_ext_inplace(ctx, kq_f16, mask, scale, 0.0f);
++                auto out_f16 = ggml_mul_mat(ctx, v, sm_f16);  // [N * n_head, chunk, d_head]
++                ggml_prec_set_acc(out_f16, GGML_PREC_F32);
++                if (ggml_backend_supports_op(backend, kq_f16) &&
++                    ggml_backend_supports_op(backend, sm_f16) &&
++                    ggml_backend_supports_op(backend, out_f16)) {
++                    outs.push_back(out_f16);
++                    continue;
++                }
++            }
++            auto kq = ggml_mul_mat(ctx, k, q_i);  // [N * n_head, chunk, L_k]
+             ggml_prec_set_acc(kq, GGML_PREC_F32);
+-            kq = ggml_scale_inplace(ctx, kq, scale);
+-            if (mask) {
++            const bool can_fuse_mask =
++                mask == nullptr ||
++                ((mask->type == GGML_TYPE_F16 || mask->type == GGML_TYPE_F32) &&
++                 ggml_is_contiguous(mask) &&
++                 mask->ne[0] == kq->ne[0] &&
++                 mask->ne[1] >= kq->ne[1] &&
++                 kq->ne[2] % mask->ne[2] == 0 &&
++                 kq->ne[3] % mask->ne[3] == 0);
++            if (can_fuse_mask) {
++                kq = ggml_soft_max_ext_inplace(ctx, kq, mask, scale, 0.0f);
++            } else {
++                kq = ggml_scale_inplace(ctx, kq, scale);
+                 kq = ggml_add_inplace(ctx, kq, mask);
++                kq = ggml_soft_max_inplace(ctx, kq);
+             }
+-            kq = ggml_soft_max_inplace(ctx, kq);
+ 
+             outs.push_back(ggml_mul_mat(ctx, v, kq));  // [N * n_head, chunk, d_head]
+         }
+diff --git a/src/core/ggml_extend.h b/src/core/ggml_extend.h
+index c2d8003..3186c46 100644
+--- a/src/core/ggml_extend.h
++++ b/src/core/ggml_extend.h
+@@ -17,6 +17,7 @@ struct GGMLRunnerContext;
+ enum class SDAttentionType {
+     DEFAULT,
+     FLASH,
++    FP16,
+     SAGE,
+     INT8,
+     SOL,
+diff --git a/src/core/ggml_extend_backend.cpp b/src/core/ggml_extend_backend.cpp
+index fbd737b..576f1f3 100644
+--- a/src/core/ggml_extend_backend.cpp
++++ b/src/core/ggml_extend_backend.cpp
+@@ -1063,9 +1063,9 @@ bool sd_parse_attn_type_assignment(const std::string& spec, SDBackendAssignment*
+         if (type == "i8") {
+             type = "int8";
+         }
+-        if (type != "auto" && type != "flash" && !sd_is_sage_attention(type) && type != "int8" && type != "sol" && type != "spark" && type != "off") {
++        if (type != "auto" && type != "flash" && type != "fp16" && !sd_is_sage_attention(type) && type != "int8" && type != "sol" && type != "spark" && type != "off") {
+             if (error != nullptr) {
+-                *error = "invalid attention type '" + type + "': expected auto, flash, sage, sage1, sage2, sage2++, sage3, int8 (i8), sol, spark, or off";
++                *error = "invalid attention type '" + type + "': expected auto, flash, fp16, sage, sage1, sage2, sage2++, sage3, int8 (i8), sol, spark, or off";
+             }
+             return false;
+         }
+diff --git a/src/core/probe/flash_attn.cpp b/src/core/probe/flash_attn.cpp
+index 75343f1..30404f5 100644
+--- a/src/core/probe/flash_attn.cpp
++++ b/src/core/probe/flash_attn.cpp
+@@ -54,6 +54,157 @@ static void build_flash_attention_probe(BackendProbeGraph& graph, ggml_backend_t
+     graph.output        = flash && !used_flash ? nullptr : output;
+ }
+ 
++static void build_fp16_scores_probe(BackendProbeGraph& graph, ggml_backend_t backend) {
++    constexpr int heads     = 4;
++    constexpr int length    = 256;
++    constexpr int head_size = 64;
++    auto q                  = ggml_new_tensor_3d(graph.ctx, GGML_TYPE_F32, head_size * heads, length, 1);
++    auto k                  = ggml_dup_tensor(graph.ctx, q);
++    auto v                  = ggml_dup_tensor(graph.ctx, q);
++    graph.inputs            = {q, k, v};
++    GGMLRunnerContext runner_ctx;
++    runner_ctx.ggml_ctx = graph.ctx;
++    runner_ctx.backend  = backend;
++    auto k_perm         = ggml_permute(graph.ctx, ggml_reshape_4d(graph.ctx, k, head_size, heads, length, 1), 0, 2, 1, 3);
++    auto q_perm         = ggml_permute(graph.ctx, ggml_reshape_4d(graph.ctx, q, head_size, heads, length, 1), 0, 2, 1, 3);
++    auto v_perm         = ggml_permute(graph.ctx, ggml_reshape_4d(graph.ctx, v, head_size, heads, length, 1), 1, 2, 0, 3);
++    auto k_3d           = ggml_reshape_3d(graph.ctx, ggml_cont(graph.ctx, k_perm), head_size, length, heads);
++    auto q_3d           = ggml_reshape_3d(graph.ctx, ggml_cont(graph.ctx, q_perm), head_size, length, heads);
++    auto v_3d           = ggml_reshape_3d(graph.ctx, ggml_cont(graph.ctx, v_perm), length, head_size, heads);
++    auto kq_f16         = ggml_mul_mat_ext(graph.ctx, k_3d, q_3d, GGML_TYPE_F16);
++    auto sm_f16         = ggml_soft_max_ext_inplace(graph.ctx, kq_f16, nullptr, 1.f, 0.0f);
++    auto out_f16        = ggml_mul_mat(graph.ctx, v_3d, sm_f16);
++    if (!ggml_backend_supports_op(backend, kq_f16) ||
++        !ggml_backend_supports_op(backend, sm_f16) ||
++        !ggml_backend_supports_op(backend, out_f16)) {
++        graph.output = nullptr;
++        return;
++    }
++    graph.output = out_f16;
++}
++
++bool sd_backend_supports_flash_attention_op(ggml_backend_t backend, std::string* reason) {
++    if (backend == nullptr) {
++        if (reason != nullptr)
++            *reason = "backend is null";
++        return false;
++    }
++    BackendProbeGraph capability(backend);
++    if (capability.ctx == nullptr) {
++        if (reason != nullptr)
++            *reason = "probe graph context unavailable";
++        return false;
++    }
++    build_flash_attention_probe(capability, backend, 512, 64, true);
++    if (!capability.supported()) {
++        if (reason != nullptr)
++            *reason = std::string("flash attention op is not supported on backend ") + ggml_backend_name(backend);
++        return false;
++    }
++    if (reason != nullptr)
++        *reason = "supported";
++    return true;
++}
++
++bool sd_backend_supports_fp16_attention_scores_op(ggml_backend_t backend, std::string* reason) {
++    if (backend == nullptr) {
++        if (reason != nullptr)
++            *reason = "backend is null";
++        return false;
++    }
++    BackendProbeGraph capability(backend);
++    if (capability.ctx == nullptr) {
++        if (reason != nullptr)
++            *reason = "probe graph context unavailable";
++        return false;
++    }
++    build_fp16_scores_probe(capability, backend);
++    if (!capability.supported()) {
++        if (reason != nullptr)
++            *reason = std::string("fp16 attention score ops (K03) are not supported on backend ") + ggml_backend_name(backend);
++        return false;
++    }
++    if (reason != nullptr)
++        *reason = "supported";
++    return true;
++}
++
++static std::string normalize_ascii_token(const char* s) {
++    if (s == nullptr)
++        return {};
++    std::string out(s);
++    size_t start = 0;
++    while (start < out.size() && std::isspace(static_cast<unsigned char>(out[start])))
++        ++start;
++    size_t end = out.size();
++    while (end > start && std::isspace(static_cast<unsigned char>(out[end - 1])))
++        --end;
++    out = out.substr(start, end - start);
++    for (char& ch : out)
++        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
++    return out;
++}
++
++bool sd_attn_type_supported(const char* backend_name,
++                            const char* attn_type,
++                            char* reason_buf,
++                            size_t reason_buf_size) {
++    auto write_reason = [&](const std::string& msg) {
++        if (reason_buf != nullptr && reason_buf_size > 0) {
++            size_t n = std::min(msg.size(), reason_buf_size - 1);
++            std::memcpy(reason_buf, msg.data(), n);
++            reason_buf[n] = '\0';
++        }
++    };
++    const std::string mode = attn_type != nullptr ? normalize_ascii_token(attn_type) : "auto";
++    if (mode.empty() || mode == "auto" || mode == "off") {
++        write_reason("supported");
++        return true;
++    }
++    if (mode != "fp16" && mode != "flash") {
++        write_reason("unsupported capability query mode '" + mode + "': expected auto, off, fp16, or flash");
++        return false;
++    }
++    if (ggml_backend_dev_count() == 0) {
++        ggml_backend_load_all();
++    }
++    ggml_backend_dev_t dev = nullptr;
++    if (backend_name != nullptr && *backend_name != '\0' && normalize_ascii_token(backend_name) != "auto") {
++        dev = ggml_backend_dev_by_name(backend_name);
++        if (dev == nullptr) {
++            write_reason(std::string("backend device '") + backend_name + "' not found");
++            return false;
++        }
++    } else {
++        for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
++            ggml_backend_dev_t candidate = ggml_backend_dev_get(i);
++            if (ggml_backend_dev_type(candidate) != GGML_BACKEND_DEVICE_TYPE_CPU) {
++                dev = candidate;
++                break;
++            }
++        }
++        if (dev == nullptr && ggml_backend_dev_count() > 0) {
++            dev = ggml_backend_dev_get(0);
++        }
++    }
++    if (dev == nullptr) {
++        write_reason("no backend devices available");
++        return false;
++    }
++    ggml_backend_t backend = ggml_backend_dev_init(dev, nullptr);
++    if (backend == nullptr) {
++        write_reason(std::string("failed to initialize backend device '") + ggml_backend_dev_name(dev) + "'");
++        return false;
++    }
++    std::string reason;
++    const bool ok = mode == "fp16"
++                        ? sd_backend_supports_fp16_attention_scores_op(backend, &reason)
++                        : sd_backend_supports_flash_attention_op(backend, &reason);
++    ggml_backend_free(backend);
++    write_reason(reason);
++    return ok;
++}
++
+ bool sd_probe_flash_attention(ggml_backend_t backend, int n_threads) {
+     if (backend == nullptr) {
+         return false;
+diff --git a/src/core/probe/flash_attn.h b/src/core/probe/flash_attn.h
+index c13083a..91b9c7a 100644
+--- a/src/core/probe/flash_attn.h
++++ b/src/core/probe/flash_attn.h
+@@ -1,8 +1,12 @@
+ #ifndef __SD_CORE_PROBE_FLASH_ATTN_H__
+ #define __SD_CORE_PROBE_FLASH_ATTN_H__
+ 
++#include <string>
++
+ #include "ggml-backend.h"
+ 
+ bool sd_probe_flash_attention(ggml_backend_t backend, int n_threads);
++bool sd_backend_supports_flash_attention_op(ggml_backend_t backend, std::string* reason = nullptr);
++bool sd_backend_supports_fp16_attention_scores_op(ggml_backend_t backend, std::string* reason = nullptr);
+ 
+ #endif  // __SD_CORE_PROBE_FLASH_ATTN_H__
+diff --git a/src/dgl/bindings/component_loader.cpp b/src/dgl/bindings/component_loader.cpp
+index 779701a..e4b8f67 100644
+--- a/src/dgl/bindings/component_loader.cpp
++++ b/src/dgl/bindings/component_loader.cpp
+@@ -30,7 +30,7 @@ namespace sd::dgl {
+     static void read_attn_type(const Values& args, models::ModelLoadParams& params) {
+         using models::AttnType;
+         static const std::map<std::string, AttnType> types{
+-            {"auto", AttnType::Auto}, {"flash", AttnType::Flash}, {"sage", AttnType::Sage}, {"sage1", AttnType::Sage1}, {"sage2", AttnType::Sage2}, {"sage2++", AttnType::Sage2PlusPlus}, {"sage3", AttnType::Sage3}, {"int8", AttnType::Int8}, {"i8", AttnType::Int8}, {"sol", AttnType::Sol}, {"spark", AttnType::Spark}, {"off", AttnType::Off}};
++            {"auto", AttnType::Auto}, {"flash", AttnType::Flash}, {"fp16", AttnType::Fp16}, {"sage", AttnType::Sage}, {"sage1", AttnType::Sage1}, {"sage2", AttnType::Sage2}, {"sage2++", AttnType::Sage2PlusPlus}, {"sage3", AttnType::Sage3}, {"int8", AttnType::Int8}, {"i8", AttnType::Int8}, {"sol", AttnType::Sol}, {"spark", AttnType::Spark}, {"off", AttnType::Off}};
+         const auto attn_type = types.at(trim(get_string(args, "attn_type")));
+         const auto flash_arg = trim(get_string(args, "flash_attn_mode"));
+         const bool sage      = get_bool(args, "sage_attn");
+diff --git a/src/dgl/bindings/registration.cpp b/src/dgl/bindings/registration.cpp
+index f586207..c1074ed 100644
+--- a/src/dgl/bindings/registration.cpp
++++ b/src/dgl/bindings/registration.cpp
+@@ -59,8 +59,8 @@ namespace sd::dgl {
+         auto argument     = optional("attn_type", Kind::String, "auto");
+         argument.validate = [](const Value& value) {
+             const auto type = trim(value.scalar.get_ref<const std::string&>());
+-            if (type != "auto" && type != "flash" && !sd_is_sage_attention(type) && type != "int8" && type != "i8" && type != "sol" && type != "spark" && type != "off")
+-                throw std::runtime_error("attn_type expects auto, flash, sage, sage1, sage2, sage2++, sage3, int8 (i8), sol, spark, or off");
++            if (type != "auto" && type != "flash" && type != "fp16" && !sd_is_sage_attention(type) && type != "int8" && type != "i8" && type != "sol" && type != "spark" && type != "off")
++                throw std::runtime_error("attn_type expects auto, flash, fp16, sage, sage1, sage2, sage2++, sage3, int8 (i8), sol, spark, or off");
+         };
+         return argument;
+     }
+diff --git a/src/dgl/models/model_load_params.h b/src/dgl/models/model_load_params.h
+index e19e212..0c8dd04 100644
+--- a/src/dgl/models/model_load_params.h
++++ b/src/dgl/models/model_load_params.h
+@@ -16,6 +16,7 @@ namespace sd::dgl::models {
+     // layers; other components use ModelLoadParams::fallback_attn_type.
+     enum class AttnType { Auto,
+                           Flash,
++                          Fp16,
+                           Sage,
+                           Int8,
+                           Off,
+@@ -27,7 +28,7 @@ namespace sd::dgl::models {
+                           Sage3 };
+ 
+     inline bool is_diffusion_attention(AttnType type) {
+-        return type != AttnType::Auto && type != AttnType::Flash && type != AttnType::Off;
++        return type != AttnType::Auto && type != AttnType::Flash && type != AttnType::Fp16 && type != AttnType::Off;
+     }
+ 
+     struct ModelLoadParams {
+diff --git a/src/dgl/models/model_runtime.cpp b/src/dgl/models/model_runtime.cpp
+index b694792..eb2e48d 100644
+--- a/src/dgl/models/model_runtime.cpp
++++ b/src/dgl/models/model_runtime.cpp
+@@ -9,6 +9,7 @@
+ #include "core/ggml_tensor_utils.h"
+ #include "core/layer_split_partition.h"
+ #include "core/probe/backend_probe.h"
++#include "core/probe/flash_attn.h"
+ #include "core/util.h"
+ #include "dgl/models/component_sources.h"
+ #include "dgl/models/control.h"
+@@ -437,8 +438,24 @@ namespace sd::dgl::models {
+         if (!diffusion && is_diffusion_attention(type))
+             type = params.fallback_attn_type;
+         switch (type) {
+-            case AttnType::Flash:
++            case AttnType::Flash: {
++                for (auto backend : backend_manager.runtime_backends(module)) {
++                    std::string reason;
++                    if (!sd_backend_supports_flash_attention_op(backend, &reason))
++                        throw std::runtime_error("requested attn_type 'flash' is not supported for module '" +
++                                                 std::string(sd_backend_module_name(module)) + "': " + reason);
++                }
+                 return SDAttentionType::FLASH;
++            }
++            case AttnType::Fp16: {
++                for (auto backend : backend_manager.runtime_backends(module)) {
++                    std::string reason;
++                    if (!sd_backend_supports_fp16_attention_scores_op(backend, &reason))
++                        throw std::runtime_error("requested attn_type 'fp16' is not supported for module '" +
++                                                 std::string(sd_backend_module_name(module)) + "': " + reason);
++                }
++                return SDAttentionType::FP16;
++            }
+             case AttnType::Off:
+                 return SDAttentionType::DEFAULT;
+             case AttnType::Sage:

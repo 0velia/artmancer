@@ -59,7 +59,8 @@ fn folder() -> PathBuf {
 /// under Program Files, people replace it themselves.
 fn can_install() -> bool {
     let beside = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.to_path_buf()));
-    cfg!(windows) && beside.is_some_and(|b| b == store::home())
+    // The zip is for NVIDIA cards.
+    cfg!(all(windows, feature = "cuda")) && beside.is_some_and(|b| b == store::home())
 }
 
 /// Takes the small zip where NVIDIA's libraries are already the right ones. `tools/pack.ps1`

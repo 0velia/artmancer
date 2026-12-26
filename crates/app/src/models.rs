@@ -52,10 +52,12 @@ pub enum Family {
     /// FLUX.2 Klein in its two sizes, which share only the VAE.
     Klein4,
     Klein9,
+    /// Qwen Image Edit 2511 (1.0), Vulkan backend.
+    QwenEdit2511,
 }
 
 impl Family {
-    pub const ALL: [Self; 6] = [Family::Krea2, Family::ZImage, Family::Qwen21, Family::Moss, Family::Klein4, Family::Klein9];
+    pub const ALL: [Self; 7] = [Family::Krea2, Family::ZImage, Family::Qwen21, Family::Moss, Family::Klein4, Family::Klein9, Family::QwenEdit2511];
 
     /// For those who do not know which one to take.
     pub fn good_at(self) -> &'static str {
@@ -66,6 +68,7 @@ impl Family {
             Family::ZImage => "Small and quick, good at photos",
             Family::Klein4 => "For weaker graphics cards. Fine for simple edits, not for text",
             Family::Klein9 => "Better than the 4B, and quick. Fine for simple edits, not for text",
+            Family::QwenEdit2511 => "Image editing and text-to-image (Qwen Image Edit 2511)",
         }
     }
 
@@ -77,6 +80,7 @@ impl Family {
             Family::ZImage => [Part::ZImage, Part::ZImageText, Part::ZImageDecoder],
             Family::Klein4 => [Part::Klein4, Part::ZImageText, Part::MossDecoder],
             Family::Klein9 => [Part::Klein9, Part::Klein9Text, Part::MossDecoder],
+            Family::QwenEdit2511 => [Part::QwenEdit2511, Part::QwenEdit2511Text, Part::Decoder],
         }
     }
 
@@ -88,6 +92,7 @@ impl Family {
             Family::ZImage => Part::ZImageLora,
             Family::Klein4 => Part::Klein4Lora,
             Family::Klein9 => Part::Klein9Lora,
+            Family::QwenEdit2511 => Part::QwenEdit2511Lora,
         }
     }
 
@@ -107,12 +112,13 @@ impl Family {
             Family::Krea2 => "Edit with a LoRA, Remix",
             Family::Moss | Family::ZImage => "Remix",
             Family::Qwen21 | Family::Klein4 | Family::Klein9 => "Edit, RefMods, Remix",
+            Family::QwenEdit2511 => "Edit",
         }
     }
 
     /// Whether it can change pictures by itself. Krea 2 needs a LoRA, see `edits_with`.
     pub fn edits(self) -> bool {
-        self == Family::Qwen21 || self.is_klein()
+        matches!(self, Family::Qwen21 | Family::QwenEdit2511) || self.is_klein()
     }
 
     /// How many pictures it can use at once.
@@ -135,6 +141,7 @@ impl Family {
                     None => (KLEIN_TURBO_STEPS, 1.0),
                 }
             }
+            Family::QwenEdit2511 => (files.filter_map(quick).min().unwrap_or(4), 1.0),
             Family::ZImage => {
                 let files: Vec<&Path> = files.collect();
                 let few = files.iter().filter_map(|f| quick(f)).min();
@@ -198,7 +205,7 @@ pub fn quick(file: &Path) -> Option<usize> {
 }
 
 /// Each kind, what to call it, and which file is meant.
-pub const KINDS: [(Part, &str, &str); 24] = [
+pub const KINDS: [(Part, &str, &str); 27] = [
     (Part::ImageModel, "Krea 2 model", "Krea 2 Turbo"),
     (Part::TextEncoder, "Krea 2 text encoder", "Qwen3-VL 4B"),
     (Part::Decoder, "Krea 2 VAE", "Qwen Image VAE"),
@@ -223,6 +230,9 @@ pub const KINDS: [(Part, &str, &str); 24] = [
     (Part::Klein9, "FLUX.2 Klein 9B model", "FLUX.2 Klein 9B"),
     (Part::Klein9Text, "FLUX.2 Klein 9B text encoder", "Plain Qwen3 8B"),
     (Part::Klein9Lora, "FLUX.2 Klein 9B LoRA", "LoRAs for FLUX.2 Klein 9B"),
+    (Part::QwenEdit2511, "Qwen Image Edit 2511 model", "Qwen Image Edit 2511"),
+    (Part::QwenEdit2511Text, "Qwen Image Edit 2511 text encoder", "Qwen2.5-VL 7B"),
+    (Part::QwenEdit2511Lora, "Qwen Image Edit 2511 LoRA", "LoRAs for Qwen Image Edit 2511"),
 ];
 
 /// Whether this SeedVR2 is the sharp one, which is made for drawings with clear lines.
@@ -240,7 +250,7 @@ pub struct Known {
     files: HashMap<PathBuf, (u64, u64, Option<Part>)>,
 }
 
-const KNOWN_KINDS: u32 = 7;
+const KNOWN_KINDS: u32 = 9;
 
 impl Default for Known {
     fn default() -> Self {
@@ -263,7 +273,11 @@ impl Known {
         }
         // Broken and unrelated files are simply not offered. One that could not
         // be read may be on its way, so it is tried again next time.
-        let kind = recognise(file).ok()?;
+        let kind = if file.extension().is_some_and(|e| e.eq_ignore_ascii_case("gguf")) {
+            recognise_gguf(file)
+        } else {
+            recognise(file).ok()?
+        };
         self.files.insert(file.to_path_buf(), (about.len(), time, kind));
         kind
     }
@@ -330,14 +344,14 @@ fn skipped(name: &OsStr) -> bool {
     name.starts_with(['.', '$']) || ["venv", "python_embeded", "python_embedded", "site-packages", "node_modules", "__pycache__", "windows"].contains(&&*name)
 }
 
-/// Shows every safetensors file to `visit`, until it returns false.
+/// Shows every safetensors or supported GGUF file to `visit`, until it returns false.
 fn walk(folder: &Path, depth: usize, visit: &mut dyn FnMut(PathBuf, &Metadata) -> bool) -> bool {
     let Ok(list) = std::fs::read_dir(folder) else { return true };
     for entry in list.flatten() {
         // Only links need another look at the disk to know what they are.
         let Ok(kind) = entry.file_type() else { continue };
         let path = entry.path();
-        let model = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("safetensors"));
+        let model = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("safetensors") || e.eq_ignore_ascii_case("gguf"));
         if kind.is_dir() || (kind.is_symlink() && path.is_dir()) {
             if depth < DEEPEST && !skipped(&entry.file_name()) && !walk(&path, depth + 1, visit) {
                 return false;
@@ -350,6 +364,12 @@ fn walk(folder: &Path, depth: usize, visit: &mut dyn FnMut(PathBuf, &Metadata) -
         }
     }
     true
+}
+
+/// Recognizes Qwen3 4B GGUF text encoders used by Z-Image on Vulkan.
+fn recognise_gguf(path: &Path) -> Option<Part> {
+    let lower = name(path).to_lowercase();
+    (lower.contains("qwen") && lower.contains('3') && lower.contains("4b")).then_some(Part::ZImageText)
 }
 
 /// A file name to show, without its ending.
@@ -536,6 +556,21 @@ mod tests {
         write(&dir.join("vae/qwen_image_vae.safetensors"), krea);
         assert_eq!(look(&none, &picked, &mut known, |_| true).unwrap().all(Part::ImageModel).len(), 1, "only what changed");
         assert!(look(&none, &picked, &mut known, |_| false).is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn gguf_zimage_text_recognition() {
+        let dir = std::env::temp_dir().join(format!("artmancer-gguf-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let qwen = dir.join("Qwen3-4B-Instruct-2507-Q4_K_M.gguf");
+        let other = dir.join("unrelated-model.gguf");
+        std::fs::write(&qwen, b"GGUF").unwrap();
+        std::fs::write(&other, b"GGUF").unwrap();
+
+        let mut known = Known::default();
+        let found = look(&dir, &BTreeMap::new(), &mut known, |_| true).unwrap();
+        assert_eq!(found.all(Part::ZImageText), &[qwen]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

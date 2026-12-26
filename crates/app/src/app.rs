@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use eframe::egui::{self, Align, Align2, Color32, FontId, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, UiBuilder, Vec2};
@@ -19,7 +19,7 @@ use crate::quips;
 use crate::refmod_panel::{Act, RefModPanel};
 use crate::refmods::{self, RefMod};
 use crate::sizes::{self, Size};
-use crate::store::{self, Length, Settings};
+use crate::store::{self, AttentionMode, BackendChoice, Length, Settings};
 use crate::styles::{self, Library, Picker, Shelf, Style};
 use crate::tasks::{self, Tasks, BUILT_IN};
 use crate::painter::{self, Painter};
@@ -29,7 +29,10 @@ use crate::viewer::Viewer;
 use crate::words;
 use crate::info::Info;
 use crate::theme;
-use crate::worker::{Job, News, Order, Upscale, Worker};
+use crate::worker::{
+    self, backend_capabilities, family_supports_edit, family_supports_lora,
+    BackendCapabilities, BackendKind, BackendStatus, Job, News, Order, Upscale, Worker,
+};
 
 /// What Krea 2 Turbo was made for.
 /// The strength that Pixaroma's node starts with.
@@ -152,8 +155,6 @@ pub struct App {
     last_drawer: Drawer,
     character: Panel,
     refmods: RefModPanel,
-    /// The graphics card and its memory, or why there is none. `None` until that is known.
-    card: Option<Result<(String, usize), String>>,
     moodboards_problem: Option<String>,
     /// The example of the chosen style, small.
     style_picture: Option<(&'static str, egui::TextureHandle)>,
@@ -196,6 +197,8 @@ pub struct App {
     /// What is being made, for the ones after it.
     order: Option<Box<Order>>,
     worker: Worker,
+    backend_status: BackendStatus,
+    loaded_model: Option<String>,
     pub settings: Settings,
     pub found: Found,
     /// During the search, how many files it has been through.
@@ -238,7 +241,6 @@ impl App {
             last_drawer: Drawer::Styles,
             character: Panel::default(),
             refmods: RefModPanel::new(store::refmods()),
-            card: None,
             moodboards_problem: None,
             style_picture: None,
             stage: Stage::Idle,
@@ -265,6 +267,8 @@ impl App {
             turn: (1, 1),
             order: None,
             worker: Worker::start(cc.egui_ctx.clone()),
+            backend_status: BackendStatus { choice: settings.backend, ..Default::default() },
+            loaded_model: None,
             settings,
             found: Found::default(),
             looking: None,
@@ -278,6 +282,7 @@ impl App {
             waiting: false,
         };
         app.look();
+        app.worker.start_job(Job::ProbeBackend(app.settings.backend));
         #[cfg(debug_assertions)]
         app.demo(&cc.egui_ctx);
         app
@@ -447,20 +452,84 @@ impl App {
         self.worker.look(self.settings.folders.clone());
     }
 
+    /// Without a card that it can use, the window looks as it would with one.
+    fn active_backend_kind(&self) -> BackendKind {
+        let usual = if cfg!(feature = "vulkan") && !cfg!(feature = "cuda") { BackendKind::Vulkan } else { BackendKind::Cuda };
+        self.backend_status.active.unwrap_or(usual)
+    }
+
+    /// The name of the graphics card, or why there is none to use. `None` until it is known.
+    fn card_words(&self) -> Option<Result<String, String>> {
+        let BackendStatus { device_label, error, .. } = &self.backend_status;
+        device_label.clone().map(Ok).or(error.clone().map(Err))
+    }
+
+    /// Remix, RefMods, painting over a part and the style slider need our own code for the
+    /// models. Vulkan has another engine.
+    fn has_own_engine(&self) -> bool {
+        self.active_backend_kind() == BackendKind::Cuda
+    }
+
+    /// Whether this model can take a RefMod.
+    fn takes_refmods(&self) -> bool {
+        self.family().edits() && self.has_own_engine()
+    }
+
+    fn capabilities(&self) -> BackendCapabilities {
+        backend_capabilities(self.active_backend_kind())
+    }
+
+    fn is_supported_part_file(&self, part: Part, path: &Path) -> bool {
+        let backend = self.active_backend_kind();
+        if backend == BackendKind::Vulkan && part == Part::Klein9 {
+            // Sandman Overlock is explicitly excluded in C11.
+            let lower = models::name(path).to_lowercase();
+            if lower.contains("sandman") || lower.contains("overlock") {
+                return false;
+            }
+        }
+        if part != Part::ZImageText {
+            return true;
+        }
+        let is_gguf = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("gguf"));
+        let is_fp8_mixed = models::name(path).to_lowercase().contains("fp8_mixed");
+        match backend {
+            BackendKind::Vulkan => is_gguf || !is_fp8_mixed,
+            BackendKind::Cuda => !is_gguf,
+            BackendKind::None => true,
+        }
+    }
+
     /// The file to use for a part: the one picked last, if it is still there.
     fn chosen(&self, part: Part) -> Option<&PathBuf> {
         if let (Some(_), Some(f)) = (self.looking, self.remembered.get(&part)) {
-            return Some(f);
+            if self.is_supported_part_file(part, f) {
+                return Some(f);
+            }
         }
         let all = self.found.all(part);
-        all.iter().find(|f| Some(*f) == self.settings.files.get(&part)).or(all.first())
+        all.iter()
+            .filter(|f| self.is_supported_part_file(part, f))
+            .find(|f| Some(*f) == self.settings.files.get(&part))
+            .or_else(|| all.iter().find(|f| self.is_supported_part_file(part, f)))
     }
 
     /// The kind of image model in use. Another one steps in where it is missing.
     fn family(&self) -> Family {
-        let there = |f: Family| self.chosen(f.parts()[0]).is_some();
+        let caps = self.capabilities();
+        let allowed = |f: Family| caps.families.is_empty() || caps.families.contains(&f);
+        let there = |f: Family| allowed(f) && self.chosen(f.parts()[0]).is_some();
         let wanted = self.settings.family;
-        if there(wanted) { wanted } else { Family::ALL.into_iter().find(|f| there(*f)).unwrap_or(wanted) }
+        if there(wanted) {
+            wanted
+        } else {
+            caps.families
+                .iter()
+                .copied()
+                .find(|f| there(*f))
+                .or_else(|| caps.families.first().copied())
+                .unwrap_or_else(|| Family::ALL.into_iter().find(|f| there(*f)).unwrap_or(wanted))
+        }
     }
 
     fn loras(&mut self) -> &mut Vec<(PathBuf, f64)> {
@@ -471,6 +540,7 @@ impl App {
             Family::ZImage => &mut self.settings.zimage_loras,
             Family::Klein4 => &mut self.settings.klein4_loras,
             Family::Klein9 => &mut self.settings.klein9_loras,
+            Family::QwenEdit2511 => &mut self.settings.qwen_edit2511_loras,
         }
     }
 
@@ -492,9 +562,10 @@ impl App {
         }
     }
 
-    /// Only Krea 2 has it, for new pictures.
+    /// Only Krea 2 on CUDA has prompt boost, for new pictures.
     fn boosts(&self) -> bool {
-        self.settings.boosts() && self.family() == Family::Krea2 && !self.edits()
+        let caps = self.capabilities();
+        caps.kind == BackendKind::Cuda && caps.families.contains(&Family::Krea2) && self.settings.boosts() && self.family() == Family::Krea2 && !self.edits()
     }
 
     pub fn save_settings(&mut self) {
@@ -515,6 +586,13 @@ impl App {
 
     fn generate(&mut self) {
         self.notice = None;
+        if self.backend_status.active.is_none() {
+            if let Some(err) = &self.backend_status.error {
+                self.notice = Some(err.clone());
+                return;
+            }
+        }
+        let caps = self.capabilities();
         if let Some(n) = self.unknown_picture() {
             let loaded = if self.edits() { self.references.len() } else { 0 };
             self.notice = Some(match self.references.len() {
@@ -544,7 +622,7 @@ impl App {
             return;
         };
         let files = Files { image_model: model.clone(), text_encoder: vec![text.clone()], decoder: vae.clone() };
-        if self.upscales() && self.upscale().is_none() {
+        if caps.upscale && self.upscales() && self.upscale().is_none() {
             // Its files may still turn up, too.
             self.waiting = self.looking.is_some();
             if self.waiting {
@@ -572,8 +650,11 @@ impl App {
         self.gallery.open = false;
         // The new image gets the room.
         self.drawer = None;
-        let loras = self.loras().clone();
+        let kind = self.active_backend_kind();
+        let loras = if family_supports_lora(kind, family) { self.loras().clone() } else { Vec::new() };
         let order = Box::new(Order {
+            backend: self.settings.backend,
+            attention_mode: self.settings.attention_mode,
             family,
             files,
             loras,
@@ -589,9 +670,9 @@ impl App {
             variety: self.variety(),
             seed: self.seed.into(),
             edit: if self.edits() { self.references.iter().map(|r| r.file.clone()).collect() } else { Vec::new() },
-            refmod: self.refmod().map(|r| refmods::Use { file: r.file.clone(), name: r.name.clone(), kind: r.kind, strength: self.settings.refmod_strength.unwrap_or(1.0) }),
+            refmod: self.refmod().filter(|_| self.takes_refmods()).map(|r| refmods::Use { file: r.file.clone(), name: r.name.clone(), kind: r.kind, strength: self.settings.refmod_strength.unwrap_or(1.0) }),
             over: self.references.first().filter(|_| self.remixes()).map(|r| (r.file.clone(), self.denoise())),
-            painted: self.references.first().filter(|_| self.edits() || self.remixes()).and_then(|r| Some(r.painted.as_ref()?.0.clone())),
+            painted: self.references.first().filter(|_| self.has_own_engine() && (self.edits() || self.remixes())).and_then(|r| Some(r.painted.as_ref()?.0.clone())),
             upscale: self.upscale(),
         });
         self.order = (self.turn.0 < self.turn.1).then(|| order.clone());
@@ -620,7 +701,7 @@ impl App {
 
     /// The other models make different images by themselves.
     fn varies(&self) -> bool {
-        self.family() == Family::ZImage || self.family() == Family::Krea2 && !self.edits()
+        self.capabilities().variety && (self.family() == Family::ZImage || self.family() == Family::Krea2 && !self.edits())
     }
 
     fn variety(&self) -> f64 {
@@ -630,12 +711,16 @@ impl App {
 
     /// Each kind of model remembers its own.
     fn upscales(&self) -> bool {
+        if !self.capabilities().upscale {
+            return false;
+        }
         match self.family() {
             Family::Krea2 => self.settings.upscale,
             Family::Moss => self.settings.moss_upscale,
             Family::Qwen21 => self.settings.qwen21_upscale,
             Family::ZImage => self.settings.zimage_upscale,
             Family::Klein4 | Family::Klein9 => self.settings.klein_upscale,
+            Family::QwenEdit2511 => self.settings.qwen_edit2511_upscale,
         }
     }
 
@@ -646,6 +731,7 @@ impl App {
             Family::Qwen21 => &mut self.settings.qwen21_upscale,
             Family::ZImage => &mut self.settings.zimage_upscale,
             Family::Klein4 | Family::Klein9 => &mut self.settings.klein_upscale,
+            Family::QwenEdit2511 => &mut self.settings.qwen_edit2511_upscale,
         }
     }
 
@@ -807,7 +893,7 @@ impl App {
     }
 
     fn with_picture(&self) -> With {
-        match (self.settings.remix, self.can_edit() && !self.settings.only_describe) {
+        match (self.settings.remix && self.has_own_engine(), self.can_edit() && !self.settings.only_describe) {
             (true, _) => With::Remix,
             (_, true) => With::Edit,
             _ => With::Describe,
@@ -820,13 +906,16 @@ impl App {
 
     fn can_edit(&self) -> bool {
         let taught = |(file, strength): &(PathBuf, f64)| *strength > 0.0 && models::edits_with(file).is_some();
-        self.family().edits() || self.family() == Family::Krea2 && self.settings.loras.iter().any(taught)
+        let backend = self.active_backend_kind();
+        let family = self.family();
+        family_supports_edit(backend, family)
+            && (family.edits() || family == Family::Krea2 && self.settings.loras.iter().any(taught))
     }
 
     /// Whether Enhance prompt has a say. It would turn "make the hair red" into the
     /// description of a new picture.
     fn enhances(&self) -> bool {
-        self.settings.enhance && !self.edits() && self.refmod_pictures() == 0
+        self.capabilities().enhance && self.settings.enhance && !self.edits() && self.refmod_pictures() == 0
     }
 
     /// The chosen one, if its file is still there.
@@ -838,7 +927,7 @@ impl App {
     fn refmod_pictures(&self) -> usize {
         let family = self.family();
         let loaded = if self.edits() { self.references.len() } else { 0 };
-        self.refmod().filter(|_| family.edits()).map_or(0, |r| r.pictures.min(family.most_pictures().saturating_sub(loaded)))
+        self.refmod().filter(|_| self.takes_refmods()).map_or(0, |r| r.pictures.min(family.most_pictures().saturating_sub(loaded)))
     }
 
     fn set_refmod(&mut self, file: Option<String>) {
@@ -933,6 +1022,7 @@ impl App {
             Family::Moss => self.settings.moss_style_strength.unwrap_or(1.0),
             Family::ZImage => self.settings.zimage_style_strength.unwrap_or(1.0),
             Family::Klein4 | Family::Klein9 => self.settings.klein_style_strength.unwrap_or(1.0),
+            Family::QwenEdit2511 => 1.0,
         }
     }
 
@@ -1008,8 +1098,6 @@ impl App {
             match news {
                 // Pictures for the help page are taken where there is none.
                 #[cfg(debug_assertions)]
-                News::Card(_) if std::env::var_os("APP_DEMO").is_some() => self.card = Some(Ok(("NVIDIA GeForce RTX 4070 SUPER".into(), 12 << 30))),
-                News::Card(card) => self.card = Some(card),
                 News::RefMod => self.refmods.shelf.look(),
                 News::Found { found, files, done } => {
                     if let Some(f) = found {
@@ -1082,6 +1170,16 @@ impl App {
                         self.notice = Some(e);
                     }
                 }
+                News::Backend(status) => {
+                    self.backend_status = status;
+                    if cfg!(debug_assertions) && std::env::var_os("APP_DEMO").is_some() {
+                        self.backend_status.device_label = Some("NVIDIA GeForce RTX 4070 SUPER, 12 GB".into());
+                        self.backend_status.error = None;
+                    }
+                }
+                News::ModelLoaded(name) => {
+                    self.loaded_model = name;
+                }
             }
         }
     }
@@ -1102,7 +1200,7 @@ impl App {
                 ui.set_width(440.0);
                 ui.spacing_mut().button_padding = Vec2::new(10.0, 6.0);
                 ui.spacing_mut().item_spacing.y = 0.0;
-                let there: Vec<_> = Family::ALL.into_iter().filter(|f| self.chosen(f.parts()[0]).is_some()).collect();
+                let there: Vec<_> = self.capabilities().families.iter().copied().filter(|f| self.chosen(f.parts()[0]).is_some()).collect();
                 for f in &there {
                     let row = ui.selectable_label(*f == now, f.name());
                     // Only what is not made to be quick steers away from something.
@@ -1119,7 +1217,7 @@ impl App {
                     });
                     ui.add_space(4.0);
                 }
-                if there.len() < Family::ALL.len() {
+                if there.len() < self.capabilities().families.len() {
                     ui.separator();
                     if ui.selectable_label(false, "Get more models").clicked() {
                         self.open_downloads();
@@ -1136,7 +1234,7 @@ impl App {
     /// The files of one kind, from the folders in the settings.
     fn file_menu(&mut self, ui: &mut egui::Ui, part: Part, title: &str) {
         line(ui, title, |ui| {
-            let all = self.found.all(part).to_vec();
+            let all: Vec<PathBuf> = self.found.all(part).iter().filter(|f| self.is_supported_part_file(part, f)).cloned().collect();
             let current = self.chosen(part).cloned();
             let text = match (self.looking, &current) {
                 (Some(_), None) => ("Looking…".into(), theme::MUTED),
@@ -1393,8 +1491,8 @@ impl App {
             self.update_line(ui, working);
             let room = ui.cursor().top() - top;
             ui.data_mut(|d| d.insert_temp(egui::Id::unique(ABOVE), room));
-            match &self.card {
-                Some(Ok(card)) => drop(ui.label(theme::muted(format!("Graphics card: {}", card_name(card))))),
+            match self.card_words() {
+                Some(Ok(card)) => drop(ui.label(theme::muted(format!("Graphics card: {card}")))),
                 Some(Err(why)) => drop(ui.label(theme::muted(format!("No graphics card to use: {why}")).color(theme::WARN))),
                 None => {}
             }
@@ -1421,15 +1519,94 @@ impl App {
             }
             ui.label("Choose where your models are. One folder is enough when it is ComfyUI's models folder.");
             ui.label(theme::muted("The app only reads these folders, and never changes them."));
+            let both = cfg!(all(feature = "cuda", feature = "vulkan"));
+            let top = ui.cursor().top();
+            // With only one of them there is nothing to choose.
+            if both {
+                ui.horizontal(|ui| {
+                    ui.label("GPU Backend");
+                    for choice in BackendChoice::ALL {
+                        let available = match choice {
+                            BackendChoice::Auto => true,
+                            BackendChoice::Cuda => self.backend_status.cuda_available,
+                            BackendChoice::Vulkan => self.backend_status.vulkan_available,
+                        };
+                        let selected = self.settings.backend == choice;
+                        let resp = ui.add_enabled(!working && available, egui::Button::new(choice.label()).selected(selected));
+                        let resp = if available {
+                            resp
+                        } else {
+                            resp.on_disabled_hover_text(match choice {
+                                BackendChoice::Cuda => "CUDA is not available in this build or on this system",
+                                BackendChoice::Vulkan => "Vulkan GPU is not available in this build or on this system",
+                                BackendChoice::Auto => "",
+                            })
+                        };
+                        if resp.clicked() && !selected {
+                            self.settings.backend = choice;
+                            self.save_settings();
+                            self.worker.start_job(Job::ProbeBackend(choice));
+                        }
+                    }
+                    if let Some(dev) = &self.backend_status.device_label {
+                        ui.label(theme::muted(dev));
+                    } else if let Some(err) = &self.backend_status.error {
+                        ui.label(theme::muted(err).color(theme::WARN));
+                    }
+                });
+            }
+            if self.active_backend_kind() == BackendKind::Vulkan {
+                ui.horizontal(|ui| {
+                    ui.label("Attention Mode");
+                    let family = self.family();
+                    for mode in AttentionMode::ALL {
+                        let support = worker::attention_mode_supported(
+                            BackendKind::Vulkan,
+                            family,
+                            mode,
+                            self.backend_status.device_label.as_deref(),
+                        );
+                        let selected = self.settings.attention_mode == mode;
+                        let hint = match (family, mode) {
+                            (Family::Krea2, AttentionMode::Fast) => {
+                                "Wave32 Flash Attention. Caution on Krea 2 Turbo FP8 at 1024x1024: Fast can be slower and use more VRAM than Precise on 16 GiB GPUs due to memory precheck/eviction behavior."
+                            }
+                            (Family::ZImage | Family::Klein9, AttentionMode::Fast) => {
+                                "Wave32 Flash Attention. On this model, Fast substantially reduces runtime and VRAM on 1024x1024 images, with moderate numerical differences from Precise."
+                            }
+                            _ => mode.tooltip(),
+                        };
+                        let resp = ui.add_enabled(!working && support.is_ok(), egui::Button::new(mode.label()).selected(selected));
+                        let resp = match &support {
+                            Ok(()) => resp.on_hover_text(hint),
+                            Err(reason) => resp.on_disabled_hover_text(format!("{hint}\n\nUnavailable: {reason}")),
+                        };
+                        if resp.clicked() && !selected {
+                            self.settings.attention_mode = mode;
+                            self.save_settings();
+                        }
+                    }
+                });
+            }
+            let caps = self.capabilities();
             let mut changed = false;
-            egui::ScrollArea::vertical().id_salt("folders").max_height(list_height(ui)).show(ui, |ui| {
+            let room = list_height(ui) - (ui.cursor().top() - top);
+            egui::ScrollArea::vertical().id_salt("folders").max_height(room).show(ui, |ui| {
                 // One folder is enough for the upscaler and its VAE.
                 for (part, title, wanted) in models::KINDS.into_iter().filter(|k| k.0 != Part::UpscalerVae) {
+                    let supported = if part == Part::Upscaler {
+                        caps.upscale
+                    } else if part == Part::Writer {
+                        caps.enhance
+                    } else {
+                        caps.families.iter().any(|f| f.parts().contains(&part) || (family_supports_lora(caps.kind, *f) && f.lora() == part))
+                    };
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         ui.label(format!("{title} folder"));
                         match self.found.all(part).len() {
                             0 if self.looking.is_some() => ui.label(theme::muted("Looking…")),
+                            0 if !supported => ui.label(theme::muted(format!("Not supported on {}", caps.name))),
                             0 if !self.family().parts().contains(&part) => ui.label(theme::muted("None found, not needed")),
                             0 => ui.label(theme::muted(format!("Not found yet: {wanted}")).color(theme::WARN)),
                             n => ui.label(theme::muted(format!("{n} found"))),
@@ -1502,9 +1679,9 @@ impl App {
             ui.painter().galley(rect.left_center() - Vec2::new(0.0, name.size().y / 2.0), name, theme::TEXT);
             ui.add_space(4.0);
             let version = ui.label(theme::muted(store::VERSION).size(12.5));
-            match &self.card {
-                Some(Ok(card)) => drop(version.on_hover_text(format!("Uses {}", card_name(card)))),
-                Some(Err(why)) => drop(ui.label(theme::muted("No NVIDIA card").size(12.5).color(theme::WARN)).on_hover_text(format!("Images can't be made on this computer yet: {why}."))),
+            match self.card_words() {
+                Some(Ok(card)) => drop(version.on_hover_text(format!("Uses {card}"))),
+                Some(Err(why)) => drop(ui.label(theme::muted("No graphics card to use").size(12.5).color(theme::WARN)).on_hover_text(format!("Images can't be made on this computer yet: {why}."))),
                 None => {}
             }
             ui.add_space(20.0);
@@ -1547,7 +1724,9 @@ impl App {
     /// Generate, or Stop while a picture is being made.
     fn go_button(&mut self, ui: &mut egui::Ui, area: Rect) {
         let working = !matches!(self.stage, Stage::Idle);
-        let ready = working || self.has_words();
+        let caps = self.capabilities();
+        let can_stop = working && caps.cancel;
+        let ready = if working { can_stop } else { self.has_words() };
         let label = if working { "STOP" } else { "GENERATE" };
         let r = ui.interact(area, egui::Id::unique("generate"), if ready { Sense::click() } else { Sense::hover() });
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ready, label));
@@ -1570,11 +1749,17 @@ impl App {
         if r.has_focus() {
             p.rect_stroke(area, 0.0, Stroke::new(2.0, theme::TEXT), StrokeKind::Outside);
         }
-        let hint = if working { "Stop" } else { "Generate (Ctrl+Enter)" };
+        let hint = if working {
+            if can_stop { "Stop" } else { "Cancellation is not supported on this backend" }
+        } else {
+            "Generate (Ctrl+Enter)"
+        };
         let keys = ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
         if r.on_hover_text(hint).clicked() || (ready && !working && keys) {
             if working {
-                self.worker.stop();
+                if can_stop {
+                    self.worker.stop();
+                }
             } else {
                 self.turn = (1, self.images);
                 self.go();
@@ -1679,6 +1864,19 @@ impl App {
                         }
                     }
                     self.steps_and_seed(ui);
+                    if let Some(loaded) = self.loaded_model.clone() {
+                        let idle = matches!(self.stage, Stage::Idle);
+                        line(ui, "Memory", |ui| {
+                            ui.horizontal(|ui| {
+                                if ui.add_enabled(idle, egui::Button::new("Unload model"))
+                                    .on_hover_text(format!("Release {loaded} from GPU memory"))
+                                    .clicked()
+                                {
+                                    self.worker.start_job(Job::Unload);
+                                }
+                            });
+                        });
+                    }
                 }
             });
         });
@@ -1714,6 +1912,7 @@ impl App {
     }
 
     fn lora_line(&mut self, ui: &mut egui::Ui) {
+        let caps = self.capabilities();
         let all = self.found.all(self.family().lora()).to_vec();
         if all.is_empty() && self.loras().is_empty() {
             // Some thought that there are none in the app, because nothing said so.
@@ -1724,6 +1923,12 @@ impl App {
                 } else if action(ui, &icons::FOLDER, "None for this model yet", true).on_hover_text("Put LoRAs in one of your model folders, and they can be chosen here, as many as you like. Shows your folders.").clicked() {
                     (self.show_settings, self.page) = (true, Page::Folders);
                 }
+            });
+            return;
+        }
+        if !family_supports_lora(self.active_backend_kind(), self.family()) {
+            line(ui, "LoRA", |ui| {
+                ui.label(theme::muted(format!("Not supported for this model on {}", caps.name)));
             });
             return;
         }
@@ -1831,6 +2036,14 @@ impl App {
     }
 
     fn upscale_choices(&mut self, ui: &mut egui::Ui) {
+        let caps = self.capabilities();
+        if !caps.upscale {
+            let mut off = false;
+            switch(ui, &mut off, false, "Upscale", "Off")
+                .on_disabled_hover_text(format!("Upscaling is not supported on {}", caps.name));
+            ui.label(theme::muted(format!("Not supported on {}", caps.name)));
+            return;
+        }
         let row = ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let mut on = self.upscales();
@@ -1914,6 +2127,7 @@ impl App {
                 Family::Qwen21 => "Qwen Image 2.1 Turbo is made for 8. The normal one needs 25 to 40, or few with a LoRA made for that.",
                 Family::ZImage => "Z-Image Turbo is made for 8. The normal one needs 30 to 50.",
                 Family::Klein4 | Family::Klein9 => "FLUX.2 Klein is made for 4. Its base model needs 50.",
+                Family::QwenEdit2511 => "Qwen Image Edit 2511 Lightning is made for 4 steps.",
             };
             let steps = egui::DragValue::new(&mut self.steps).range(1..=100).speed(0.1);
             ui.add_sized([64.0, 28.0], steps).on_hover_text(hint);
@@ -1953,6 +2167,12 @@ impl App {
             });
         });
         if !self.varies() {
+            if matches!(self.family(), Family::Krea2 | Family::ZImage) {
+                let caps = self.capabilities();
+                line(ui, "Variety", |ui| {
+                    ui.label(theme::muted(format!("Not supported on {}", caps.name)));
+                });
+            }
             return;
         }
         line(ui, "Variety", |ui| {
@@ -2073,8 +2293,13 @@ impl App {
                 (With::Remix, "Remix", "Image to image: covers this image with noise and paints it again with your prompt. Describe the whole image you want. Denoise sets how much may change."),
                 (With::Describe, "Describe", "Only writes a prompt from it, and makes a new image."),
             ];
-            let ways = if self.can_edit() { &ways[..] } else { &ways[1..] };
-            if let Some(way) = choices(ui, self.with_picture(), ways) {
+            let can = |way: &With| match way {
+                With::Edit => self.can_edit(),
+                With::Remix => self.has_own_engine(),
+                With::Describe => true,
+            };
+            let ways: Vec<_> = ways.into_iter().filter(|w| can(&w.0)).collect();
+            if let Some(way) = choices(ui, self.with_picture(), &ways) {
                 self.settings.remix = way == With::Remix;
                 if way != With::Remix {
                     self.settings.only_describe = way == With::Describe && self.can_edit();
@@ -2173,15 +2398,16 @@ impl App {
 
     /// The best one of those that take pictures along, if the user has any.
     fn better_family(&self) -> Option<(Family, &'static str)> {
-        let ready = |f: &Family| f.parts().iter().all(|p| self.chosen(*p).is_some());
-        [(Family::Qwen21, "Qwen Image 2.1"), (Family::Klein9, "FLUX.2 Klein"), (Family::Klein4, "FLUX.2 Klein")].into_iter().find(|(f, _)| ready(f))
+        let families = self.capabilities().families;
+        let ready = |f: &Family| families.contains(f) && f.parts().iter().all(|p| self.chosen(*p).is_some());
+        [(Family::Qwen21, "Qwen Image 2.1"), (Family::QwenEdit2511, "Qwen Image Edit 2511"), (Family::Klein9, "FLUX.2 Klein"), (Family::Klein4, "FLUX.2 Klein")].into_iter().find(|(f, _)| ready(f))
     }
 
     /// For a picture that this model cannot change: what can, best one first.
     fn way_to_edit(&mut self, ui: &mut egui::Ui) {
         let better = self.better_family();
         let lora = self.found.all(Part::Lora).iter().find(|l| models::edits_with(l).is_some());
-        let lora = lora.filter(|_| self.family() == Family::Krea2).cloned();
+        let lora = lora.filter(|_| self.family() == Family::Krea2 && family_supports_lora(self.active_backend_kind(), Family::Krea2)).cloned();
         let mut edit = false;
         if let Some((family, name)) = better {
             let hint = "Changes to this model and keeps your image. You can go back in the Model line.";
@@ -2211,6 +2437,9 @@ impl App {
 
     /// Whether all of the first picture may change, or only what is painted over.
     fn paint_line(&mut self, ui: &mut egui::Ui) {
+        if !self.has_own_engine() {
+            return;
+        }
         let several = self.references.len() > 1;
         let Some(first) = self.references.first_mut() else { return };
         let mut paint = false;
@@ -2346,6 +2575,9 @@ impl App {
                     self.drawer = (self.drawer != Some(Drawer::Styles)).then_some(Drawer::Styles);
                 }
                 ui.add_space(6.0);
+                if !self.has_own_engine() {
+                    return;
+                }
                 let mut strength = self.style_strength();
                 ui.spacing_mut().slider_width = 128.0;
                 ui.spacing_mut().interact_size.y = 28.0;
@@ -2359,6 +2591,7 @@ impl App {
                         Family::Moss => self.settings.moss_style_strength = Some(strength),
                         Family::ZImage => self.settings.zimage_style_strength = Some(strength),
                         Family::Klein4 | Family::Klein9 => self.settings.klein_style_strength = Some(strength),
+                        Family::QwenEdit2511 => {}
                     }
                 }
                 if settled(&slider) {
@@ -2427,9 +2660,10 @@ impl App {
                     if used > 0 {
                         self.refmod_strength(ui, r.kind);
                     }
-                    if used == 0 && !self.family().edits() {
+                    if used == 0 && !self.takes_refmods() {
                         ui.label(theme::muted("This model can't use it").color(theme::WARN));
-                        match self.better_family() {
+                        match self.better_family().filter(|_| self.has_own_engine()) {
+                            None if !self.has_own_engine() => drop(ui.label(theme::muted("RefMods don't work on AMD cards yet"))),
                             Some((family, name)) => {
                                 let hint = "This model can't take pictures along. You can go back in the Model line.";
                                 if action(ui, &icons::WRITE, &format!("Use it with {name}"), true).on_hover_text(hint).clicked() {
@@ -2665,9 +2899,18 @@ impl App {
             return;
         }
         ui.horizontal(|ui| {
+            let caps = self.capabilities();
             let names = if ui.available_width() > 400.0 { ("Enhance prompt", "Prompt boost") } else { ("Enhance", "Boost") };
-            let hint = "Turns a few words into a full description before the image is made.";
-            if switch(ui, &mut on, !writing, "Enhance prompt", names.0).on_hover_text(hint).changed() {
+            let hint = if caps.enhance {
+                "Turns a few words into a full description before the image is made.".to_string()
+            } else {
+                format!("Enhance prompt is not supported on {}", caps.name)
+            };
+            if switch(ui, &mut on, !writing && caps.enhance, "Enhance prompt", names.0)
+                .on_hover_text(&hint)
+                .on_disabled_hover_text(&hint)
+                .changed()
+            {
                 self.settings.enhance = on;
                 self.save_settings();
             }
@@ -3085,7 +3328,7 @@ impl App {
                 if let (Some(how), Some(file)) = (larger, picture.file.clone()) {
                     self.notice = None;
                     self.stage = Stage::Upscaling(0.0);
-                    self.worker.start_job(Job::Upscale { picture: file, how });
+                    self.worker.start_job(Job::Upscale { picture: file, how, backend: self.settings.backend, attention_mode: self.settings.attention_mode });
                     return;
                 }
                 if away {
@@ -3228,11 +3471,6 @@ fn select_all(ctx: &egui::Context, prompt: &str) {
 }
 
 /// Why there cannot be more than `most` pictures to edit.
-/// "NVIDIA GeForce RTX 4070 SUPER, 12 GB"
-fn card_name((name, memory): &(String, usize)) -> String {
-    format!("{name}, {:.0} GB", *memory as f64 / (1u64 << 30) as f64)
-}
-
 fn too_many(most: usize) -> String {
     let other = if most < 10 { " Qwen Image 2.1 takes up to 10." } else { "" };
     format!("{most} images are the most that this model can use at once.{other}")

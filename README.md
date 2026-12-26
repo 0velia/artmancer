@@ -60,6 +60,7 @@ It uses the model files you already have, such as the ones for ComfyUI. Point it
 
 - Windows 10 or 11, 64-bit
 - An NVIDIA graphics card, RTX 30 series or newer, with a recent driver. Tested on an RTX 4070 Super with 12 GB and an RTX 5070 Ti with 16 GB. Reports from other cards are very welcome
+- Or an AMD card, still experimental: see [README_AMD.md](README_AMD.md). Tested on a Radeon RX 6800 with 16 GB
 - 6 to 19 GB of free space for each model
 
 ## Install

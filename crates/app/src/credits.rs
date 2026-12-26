@@ -24,7 +24,10 @@ const CREDITS: [(&str, &[Credit]); 5] = [
     ),
     (
         "People who helped to build Artmancer",
-        &[("RTX 50 cards", "faiezyacob", "Found out why they gave black images, and made them work", "Apache 2.0", "https://github.com/0velia/artmancer/pull/5")],
+        &[
+            ("RTX 50 cards", "faiezyacob", "Found out why they gave black images, and made them work", "Apache 2.0", "https://github.com/0velia/artmancer/pull/5"),
+            ("AMD cards", "alesys76", "Brought Artmancer to AMD, with stable-diffusion.cpp on Vulkan", "Apache 2.0", "https://github.com/0velia/artmancer/pull/6"),
+        ],
     ),
     (
         "Ideas and texts from the ComfyUI community",

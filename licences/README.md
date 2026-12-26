@@ -17,6 +17,7 @@ Artmancer's own code is under the [Apache License 2.0](../LICENSE). These parts 
 | Barlow | Text | [SIL Open Font License](../crates/app/assets/Barlow-LICENSE.txt) |
 | Inter | Letters that Barlow lacks | [SIL Open Font License](../crates/app/assets/Inter-LICENSE.txt) |
 | 296 Rust packages, among them candle and egui | Everything below the models and the window | [All of them, with their texts](../docs/rust-packages-licences.txt) |
+| stable-diffusion.cpp, by leejet, and ggml, by its authors | Running on AMD cards. Only in the version for them | [MIT](../THIRD_PARTY_NOTICES.md) |
 | CUDA libraries, by NVIDIA | Running on the graphics card. Only in the Windows download, not in the source | [NVIDIA's own licence](https://docs.nvidia.com/cuda/eula/index.html) |
 
 No models are included. Their licences are in the [table of models](../README.md), and on the page of each model.

@@ -12,6 +12,8 @@ mod mask;
 mod models;
 mod painter;
 mod person;
+#[cfg(feature = "vulkan")]
+mod sd_ffi;
 mod quips;
 mod refmod_panel;
 mod refmods;
@@ -65,9 +67,28 @@ fn check() -> eframe::Result {
     say(format!("folder: {}", store::home().display()));
     let settings = store::Settings::load();
     say(format!("models: {:?}", models::look(&store::models(), &settings.folders, &mut store::known_models(), |_| true)));
-    match krea2::gpu::open() {
-        Ok(d) => say(format!("GPU: ready, {:?} bytes free and whole", krea2::gpu::memory(&d))),
-        Err(e) => say(format!("GPU: {e}")),
+    let status = worker::probe_backend_status(settings.backend);
+    match (status.active, status.device_label, status.error) {
+        (Some(kind), Some(device), _) => {
+            let name = worker::backend_capabilities(kind).name;
+            say(format!("backend: {name} ({device})"));
+            if kind == worker::BackendKind::Cuda {
+                if let Ok(d) = krea2::gpu::open() {
+                    say(format!("GPU: ready, {:?} bytes free and whole", krea2::gpu::memory(&d)));
+                }
+            } else {
+                say(format!("GPU: {device}"));
+            }
+            if kind == worker::BackendKind::Vulkan {
+                say(format!(
+                    "attention mode: {} ({})",
+                    settings.attention_mode.label(),
+                    settings.attention_mode.native_attn_type()
+                ));
+            }
+        }
+        (_, _, Some(err)) => say(format!("GPU: {err}")),
+        _ => say("GPU: unavailable".to_string()),
     }
     #[cfg(all(windows, feature = "cuda"))]
     for library in krea2::gpu::libraries() {
