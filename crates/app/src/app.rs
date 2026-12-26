@@ -1410,20 +1410,18 @@ impl App {
             Some(idea) => format!("{}, {idea}", words.trim().trim_end_matches(['.', ','])),
             None => words.to_string(),
         };
-        let who = Character { on: self.has_person(), ..self.settings.character.clone() };
-        let who = if name.is_some() { who.without_face() } else { who };
-        let words = who.words(&words, style.is_some(), self.outfit(), self.references.is_empty() && self.refmod().is_none());
-        let words = match self.pose.as_ref().filter(|_| self.gambit.played().is_some() && self.names_only()) {
-            Some(pose) => format!("{words}, {pose}"),
-            None => words,
-        };
+        // What happens and where comes before the description, which is whole sentences.
+        let pose = self.pose.as_deref().filter(|_| self.gambit.played().is_some() && self.names_only());
         // Nothing but the name was typed, so the place comes from the card too.
         let only_name = name.is_some_and(|n| self.prompt_waits() || refmods::is_only(self.own_words(), n));
         let place = self.outfit().filter(|_| only_name && !(self.has_person() && self.settings.character.is_somewhere()) && self.gambit.played().is_some()).map(|o| o.worn().scene);
-        let words = match place.filter(|p| !p.is_empty()) {
-            Some(place) => format!("{words}, {place}"),
-            None => words,
+        let words = match (pose, place.as_deref().filter(|p| !p.is_empty())) {
+            (None, None) => words,
+            (pose, place) => [Some(words.trim().trim_end_matches(['.', ','])).filter(|w| !w.is_empty()), pose, place].into_iter().flatten().collect::<Vec<_>>().join(", "),
         };
+        let who = Character { on: self.has_person(), ..self.settings.character.clone() };
+        let who = if name.is_some() { who.without_face() } else { who };
+        let words = who.words(&words, style.is_some(), self.outfit(), self.references.is_empty() && self.refmod().is_none());
         // The described person and the one of the RefMod are the same.
         let words = match name.filter(|n| self.has_person() && !refmods::says(&words, n)) {
             Some(name) => refmods::introduced(&words, name),
