@@ -28,7 +28,9 @@ Artmancer makes and edits images on your own Windows PC. It's a native program w
 - **Edits images**: say what should change, combine several images, or paint over the part to change (Qwen Image 2.1, FLUX.2 Klein, and Krea 2 with an editing LoRA)
 - **Upscales** to 2 or more times the size, with SeedVR2 or Kandinsky ImageSR 2.0
 - **Writes better prompts** from a few words or from a picture, with a language model that also runs on your PC
-- **Several images with one press**: 2, 4, 8 or 20, each with its own seed
+- **Batches**: up to 100 images with one press, each with its own seed, and with a dice for another style each time. A strip shows them as they come in
+- **Keeps things out**: VSF, a negative prompt that also works with turbo models and costs no extra time (Qwen Image 2.1, Krea 2, Z-Image, MOSS-Image)
+- **Zen or Advanced**: only what an image needs, or every setting there is
 - **Remixes images**: image to image with a denoise slider, and painting over a part, with every model
 - **RefMods**: keep a character, clothes, a light or a look across your images, from a few pictures and without training (Qwen Image 2.1 and FLUX.2 Klein)
 - **Over 1,100 styles** to pick from by their pictures, and a Character tab that describes a person for you, or rolls the dice
@@ -60,7 +62,7 @@ It uses the model files you already have, such as the ones for ComfyUI. Point it
 
 - Windows 10 or 11, 64-bit
 - An NVIDIA graphics card, RTX 30 series or newer, with a recent driver. Tested on an RTX 4070 Super with 12 GB and an RTX 5070 Ti with 16 GB. Reports from other cards are very welcome
-- Or an AMD card, still experimental: see [README_AMD.md](README_AMD.md). Tested on a Radeon RX 6800 with 16 GB
+- AMD cards are on their way: alesys76 made a version for them, which is still being tested and has no download yet. [README_AMD.md](README_AMD.md) says how to build it
 - 6 to 19 GB of free space for each model
 
 ## Install
