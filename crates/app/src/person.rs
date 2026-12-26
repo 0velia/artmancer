@@ -177,6 +177,18 @@ impl Character {
         self
     }
 
+    /// Another gender was picked: what was made for the other one goes. A body with any of that
+    /// goes as a whole, because its waist and hips belong together.
+    fn fit_gender(&mut self) {
+        let Some(Pick::Fixed(gender)) = self.order.picks.get("gender") else { return };
+        let Some(whom) = Whom::called(gender) else { return };
+        let other = if whom == Whom::Woman { 'm' } else { 'f' };
+        let is_other = |key: &str, pick: &Pick| matches!(pick, Pick::Fixed(v) if character::made_for(key, v) == other);
+        let body = SECTIONS.iter().find(|s| s.0 == "Body").expect("it is there").1;
+        let whole = body.iter().any(|(key, _)| self.order.picks.get(*key).is_some_and(|p| is_other(key, p)));
+        self.order.picks.retain(|key, pick| !(is_other(key, pick) || whole && matches!(pick, Pick::Fixed(_)) && body.iter().any(|b| b.0 == key)));
+    }
+
     /// Whether it adds anything to the user's words.
     pub fn counts(&self) -> bool {
         self.on || self.outfit.is_some()
@@ -588,6 +600,7 @@ impl Panel {
     }
 
     fn field(&mut self, ui: &mut egui::Ui, key: &'static str, who: &mut Character, person: &Person) {
+        let old = (key == "gender").then(|| who.clone());
         let picks = &mut who.order.picks;
         let now = picks.get(key).cloned();
         let drawn = person.get(key);
@@ -628,6 +641,14 @@ impl Panel {
                 }
             });
         });
+        if let Some(old) = old.filter(|o| *o != *who) {
+            let picked = who.order.picks.len();
+            who.fit_gender();
+            // With a way back.
+            if who.order.picks.len() < picked {
+                self.before.push((old.order.seed, Some(old)));
+            }
+        }
     }
 
     /// The values of a field. Returns what was clicked: nothing, random or a value.
@@ -767,6 +788,20 @@ mod tests {
         // Any at all is what the cards are for.
         who.outfit = Some(Outfit::new(Kind::Archetype, Wish::Any(None), 1, &mut Vec::new()));
         assert!(who.on_card(Some(&card)) == Some(&card));
+    }
+
+    #[test]
+    fn a_body_goes_with_its_gender() {
+        let fixed = |k: &str, v: &str| (k.to_string(), Pick::Fixed(v.into()));
+        let mut who = Character::default();
+        let slim = fixed("body_physique", "slim physique");
+        who.order.picks = [fixed("gender", "man"), slim.clone(), fixed("bust", "medium bust"), fixed("hair_color", "black")].into();
+        who.fit_gender();
+        assert!(who.order.picks.keys().eq(["gender", "hair_color"]));
+        // Nothing here is only for women.
+        who.order.picks.extend([slim]);
+        who.fit_gender();
+        assert_eq!(who.order.picks.len(), 3);
     }
 
     #[test]

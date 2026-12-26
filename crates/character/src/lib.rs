@@ -23,6 +23,11 @@ pub fn choices(key: &str) -> Vec<&'static str> {
     }
 }
 
+/// Whom a value is made for: `f`, `m`, or `u` for everyone.
+pub fn made_for(key: &str, value: &str) -> char {
+    tables::field(key).map_or('u', |f| f.tag(value))
+}
+
 /// The keys of all fields.
 pub fn keys() -> impl Iterator<Item = &'static str> {
     tables::tables().fields.iter().map(|f| f.key.as_str()).chain([EYES, MOUTH])

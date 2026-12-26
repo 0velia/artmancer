@@ -9,6 +9,7 @@ Every version that is sent out for testing gets its own number. It is in the win
 - Words by chance: {red|blue|golden} in the prompt picks one of them, another for each image. Type __ to choose from lists such as places, weather and animals. Settings, Lists is for lists of your own, and takes wildcard files you already have. They are decks in Gambit, too. The images of a batch show what was picked. Wished for by jello-the-opera on Reddit
 - Every image also keeps its recipe: your own words, the costume, the person and the style, each on its own
 - Gambit's cards look at your prompt and your character: with a woman they bring costumes for women and for everyone, with a man those for men and for everyone. A random outfit in the Character panel does the same. Match outfits to gender, in the deck's menu and in the panel, switches that off
+- Another gender in the Character panel takes the body along that was picked for the one before
 - Your own character or outfit from the Character panel goes on Gambit's cards, with a switch to turn that off
 - VSF is in Zen mode too, a small switch below the prompt
 - Zen mode shows the LoRA line too, for those who have LoRAs for their model
