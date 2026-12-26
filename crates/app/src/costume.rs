@@ -155,10 +155,9 @@ impl Worn {
         let words = words.trim().trim_end_matches(['.', ',']);
         let words = if words.is_empty() { "someone" } else { words };
         if self.wears.is_empty() {
-            return format!("{words}, wearing the costume of {}", self.said);
+            return format!("{words}, {}wearing the costume of {}", each(words), self.said);
         }
-        let mask = if self.mask.is_empty() { String::new() } else { format!(", with {}", self.mask) };
-        format!("{words}, wearing {}{mask}", clothes(&self.wears)).replacen("someone, ", "someone ", 1)
+        self.end(format!("{words}, {}wearing {}", each(words), clothes(&self.wears))).replacen("someone, ", "someone ", 1)
     }
 
     /// The whole picture, for an empty prompt.
@@ -193,9 +192,16 @@ impl Worn {
     }
 }
 
+/// For more than one, or they all melt into a single one who wears it.
+fn each(words: &str) -> &'static str {
+    const MANY: [&str; 14] = ["and", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "some", "several", "many", "with"];
+    let is_many = |w: &str| MANY.contains(&w.to_lowercase().as_str()) || w.parse::<u32>().is_ok_and(|n| (2..100).contains(&n));
+    if words.contains(',') || words.split(|c: char| !c.is_alphanumeric()).any(is_many) { "each of them " } else { "" }
+}
+
 /// Without the parts of a description that are about the body below.
 fn clothes(wears: &str) -> String {
-    const BODY: [&str; 6] = ["hair", "skin", "beard", "mustache", "ears", "eyebrows"];
+    const BODY: [&str; 10] = ["hair", "skin", "beard", "mustache", "ears", "eyebrows", "waves", "curls", "frame", "figure"];
     // These are worn there.
     const WORN: [&str; 14] = ["ribbon", "ribbons", "band", "clip", "clips", "pin", "pins", "tied", "headphones", "earrings", "cat", "paint", "painted", "leaves"];
     let is_body = |part: &str| {
@@ -299,6 +305,7 @@ mod tests {
         assert_eq!(w.costume("a duck"), "a duck, wearing the costume of my own hero");
         let w = Worn::new(Kind::Cosplay, &Wish::This("Chun-Li".into()), 1, &mut not);
         assert!(w.costume("a duck.").starts_with("a duck, wearing ") && !w.costume("a duck").contains("Chun"));
+        assert!(w.costume("2 robots, a duck").starts_with("2 robots, a duck, each of them wearing "));
         assert!(w.costume("").starts_with("someone wearing "));
         assert_eq!(clothes("a crisp robe over smooth, flawless blue skin, a belt, with long dark hair, and a ribbon in the hair"), "a crisp robe, a belt, and a ribbon in the hair");
     }

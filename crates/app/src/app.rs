@@ -1309,7 +1309,7 @@ impl App {
             Some(idea) => format!("{}, {idea}", words.trim().trim_end_matches(['.', ','])),
             None => words.to_string(),
         };
-        let words = self.settings.character.words(&words, style.is_some(), self.outfit());
+        let words = self.settings.character.words(&words, style.is_some(), self.outfit(), self.references.is_empty() && self.refmod().is_none());
         style.map_or(words.clone(), |s| s.prompt(&words))
     }
 

@@ -147,7 +147,7 @@ pub struct Character {
     pub order: Order,
     /// Worn by this person, or by whoever is in the prompt.
     pub outfit: Option<Outfit>,
-    /// Without naming who it is from.
+    /// Without naming who it is from, as long as there is somebody to wear it.
     pub only_costume: bool,
     /// Names that the user typed, because they are in no list.
     pub own: Vec<(Kind, String)>,
@@ -156,7 +156,7 @@ pub struct Character {
 impl Default for Character {
     fn default() -> Self {
         let picks = FIRST.map(|k| (k.to_string(), Pick::Random)).into();
-        Character { on: false, every: false, order: Order { picks, seed: new_seed().into(), ..Order::default() }, outfit: None, only_costume: false, own: Vec::new() }
+        Character { on: false, every: false, order: Order { picks, seed: new_seed().into(), ..Order::default() }, outfit: None, only_costume: true, own: Vec::new() }
     }
 }
 
@@ -175,8 +175,8 @@ impl Character {
     }
 
     /// The user's words with everything about the character. `styled` when a style has its
-    /// own words for the medium.
-    pub fn words(&self, words: &str, styled: bool, outfit: Option<&Outfit>) -> String {
+    /// own words for the medium, `nobody` when no picture shows who it is.
+    pub fn words(&self, words: &str, styled: bool, outfit: Option<&Outfit>, nobody: bool) -> String {
         let words = words.trim();
         let Some(worn) = outfit.map(Outfit::worn) else {
             return match (self.on, styled) {
@@ -186,10 +186,10 @@ impl Character {
             };
         };
         if !self.on {
-            return match (self.only_costume, words.is_empty()) {
-                (true, _) => worn.costume(words),
-                (false, true) => worn.alone(),
-                (false, false) => worn.on(words),
+            return match (words.is_empty(), self.only_costume) {
+                (true, only) if nobody || !only => worn.alone(),
+                (_, true) => worn.costume(words),
+                (_, false) => worn.on(words),
             };
         }
         let mut order = self.order.clone();
@@ -288,7 +288,7 @@ impl Panel {
         const TEXT: f32 = 128.0;
         self.outfits(ui, who);
         ui.horizontal(|ui| {
-            let hint = "Takes the clothes and leaves out who they belong to, their props and the place. For your own character, a RefMod or a loaded image, so that nobody else's face gets in. Also for the cards of Gambit.";
+            let hint = "Takes the clothes and leaves out who they belong to, so that whoever is in your prompt, your RefMod or your loaded image keeps their own look. Off: they turn into that character. Also for the cards of Gambit. With nobody to dress, you always get the whole character.";
             switch(ui, &mut who.only_costume, true, "Only the costume", "Only the costume").on_hover_text(hint);
         });
         ui.add_space(10.0);
@@ -631,14 +631,16 @@ mod tests {
 
     #[test]
     fn outfits_replace_the_clothes() {
-        let mut who = Character { outfit: Some(Outfit::new(Kind::Archetype, Wish::This("Geisha".into()), 1, &mut Vec::new())), ..Character::default() };
+        let mut who = Character { outfit: Some(Outfit::new(Kind::Archetype, Wish::This("Geisha".into()), 1, &mut Vec::new())), only_costume: false, ..Character::default() };
         who.order.picks = [("gender", "woman"), ("top_type", "polo shirt")].map(|(k, v)| (k.to_string(), Pick::Fixed(v.into()))).into();
         let outfit = who.outfit.clone();
-        let words = |who: &Character, text| who.words(text, true, outfit.as_ref());
+        let words = |who: &Character, text| who.words(text, true, outfit.as_ref(), true);
         assert!(words(&who, "").starts_with("a woman dressed as a geisha, "), "{}", words(&who, ""));
         assert!(words(&who, "a duck").starts_with("a duck, dressed as a geisha: "));
         who.only_costume = true;
         assert!(words(&who, "a duck").starts_with("a duck, wearing ") && !words(&who, "a duck").contains("dressed as"));
+        assert!(words(&who, "").starts_with("a woman dressed as a geisha, "));
+        assert!(who.words("", true, outfit.as_ref(), false).starts_with("someone wearing "));
         who.on = true;
         assert!(words(&who, "").contains("wearing ") && !words(&who, "").contains("someone"), "{}", words(&who, ""));
         who.only_costume = false;
