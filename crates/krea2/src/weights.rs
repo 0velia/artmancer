@@ -73,6 +73,8 @@ const PREFIXES: [&str; 2] = ["model.diffusion_model.", "diffusion_model."];
 /// Which way of calculating attention ComfyUI should take. It holds no weights, and
 /// this app chooses its own way.
 const ATTENTION: &str = ".comfy_attention.config";
+/// Left over from Krea 2's training: some of its files have them, but no image is made with them.
+const LEFTOVERS: [&str; 2] = ["last.down.weight", "last.up.weight"];
 /// Notes about a compressed weight, beside it in the file.
 const NOTES: [&str; 6] = ["comfy_quant", "weight_scale", "weight_scale_2", "scale_weight", "input_scale", "scale_input"];
 
@@ -120,7 +122,7 @@ impl Weights {
         let unused = names
             .iter()
             .filter_map(|n| n.strip_prefix(prefix))
-            .filter(|n| *n != "scaled_fp8" && !n.ends_with(ATTENTION) && !NOTES.contains(&n.rsplit('.').next().unwrap_or(n)))
+            .filter(|n| *n != "scaled_fp8" && !LEFTOVERS.contains(n) && !n.ends_with(ATTENTION) && !NOTES.contains(&n.rsplit('.').next().unwrap_or(n)))
             .map(String::from)
             .collect();
         Ok(Self { unused, kinds: HashSet::new(), source: Source::File(File { called, tensors, prefix, layers, files: opened, speed: Cell::new(0.0), places }), time: LoadTime::default() })
@@ -590,7 +592,7 @@ mod tests {
         let note = br#"{"attention": "comfy_kitchen_int8"}"#;
         let tensor = || Tensor::from_slice(note, note.len(), &Device::Cpu).unwrap();
         for prefix in ["", "model.diffusion_model."] {
-            let names = ["layers.0.comfy_attention.config", "layers.0.config"].map(|n| (format!("{prefix}{n}"), tensor()));
+            let names = ["layers.0.comfy_attention.config", "last.down.weight", "last.up.weight", "layers.0.config"].map(|n| (format!("{prefix}{n}"), tensor()));
             candle_core::safetensors::save(&HashMap::from(names), &path).unwrap();
             let w = Weights::open(&[&path]).unwrap();
             assert_eq!(w.unused().collect::<Vec<_>>(), ["layers.0.config"]);
