@@ -24,6 +24,7 @@ use crate::styles::{self, Library, Picker, Shelf, Style};
 use crate::tasks::{self, Tasks, BUILT_IN};
 use crate::painter::{self, Painter};
 use crate::mask::Painted;
+use crate::update::Update;
 use crate::viewer::Viewer;
 use crate::words;
 use crate::info::Info;
@@ -205,6 +206,7 @@ pub struct App {
     show_settings: bool,
     page: Page,
     pub downloads: Downloads,
+    pub update: Update,
     /// Generate was pressed before the models were found.
     waiting: bool,
 }
@@ -272,6 +274,7 @@ impl App {
             show_settings: false,
             page: Page::Folders,
             downloads: Downloads::default(),
+            update: Update::default(),
             waiting: false,
         };
         app.look();
@@ -280,7 +283,7 @@ impl App {
         app
     }
 
-    /// `APP_DEMO=reference|edit|remix|edit-several|view|done|loading|working|preview|upscaling|upscale|writing|sizes|models|task|about|more-styles|downloads|download|family|gallery|styles|style|character|character-on|refmod|refmod-on|refmod-form|long|page|hidden|no-side|no-prompt|notice`: fills the screen with the
+    /// `APP_DEMO=reference|edit|remix|edit-several|view|done|loading|working|preview|upscaling|upscale|writing|sizes|models|task|about|update|updating|updated|more-styles|downloads|download|family|gallery|styles|style|character|character-on|refmod|refmod-on|refmod-form|long|page|hidden|no-side|no-prompt|notice`: fills the screen with the
     /// pictures in `APP_HOME`, for looking at the design.
     #[cfg(debug_assertions)]
     fn demo(&mut self, ctx: &egui::Context) {
@@ -422,12 +425,13 @@ impl App {
             self.character = Panel::demo(std::env::var("APP_STEP").ok().and_then(|s| s.parse().ok()).unwrap_or(2));
         }
         self.show_sizes = mode == "sizes" || mode == "edit-sizes";
-        self.show_settings = ["models", "task", "downloads", "more-styles", "about"].contains(&mode.as_str());
+        self.show_settings = ["models", "task", "downloads", "more-styles", "about", "update", "updating", "updated"].contains(&mode.as_str());
         match mode.as_str() {
             "task" => self.page = Page::Task,
             "more-styles" => self.page = Page::Styles,
             "downloads" => self.page = Page::Downloads,
             "about" => self.page = Page::About,
+            "update" | "updating" | "updated" => self.update.demo(&mode),
             _ => {}
         }
         if let Ok(lora) = std::env::var("APP_DEMO_LORA") {
@@ -468,6 +472,12 @@ impl App {
             Family::Klein4 => &mut self.settings.klein4_loras,
             Family::Klein9 => &mut self.settings.klein9_loras,
         }
+    }
+
+    /// Whether a negative prompt does anything. It is what guidance steers away from, so models
+    /// made to be quick, which go without guidance, have none.
+    fn avoids(&self) -> bool {
+        self.family() != Family::Krea2 && self.guidance > 1.0
     }
 
     /// Another model or LoRA may need other steps.
@@ -574,6 +584,7 @@ impl App {
             size: self.size,
             steps: self.steps,
             guidance: self.guidance,
+            negative: if self.avoids() { self.settings.negative.split_whitespace().collect::<Vec<_>>().join(" ") } else { String::new() },
             boost: if self.boosts() { self.settings.boost_strength.unwrap_or(USUAL_BOOST) } else { 0.0 },
             variety: self.variety(),
             seed: self.seed.into(),
@@ -1094,8 +1105,11 @@ impl App {
                 let there: Vec<_> = Family::ALL.into_iter().filter(|f| self.chosen(f.parts()[0]).is_some()).collect();
                 for f in &there {
                     let row = ui.selectable_label(*f == now, f.name());
+                    // Only what is not made to be quick steers away from something.
+                    let steers = f.usual(self.chosen(f.parts()[0]).iter().map(|p| p.as_path())).1 > 1.0;
+                    let takes = format!("{}{}", f.takes(), if steers { ", Negative prompt" } else { "" });
                     let ink = if *f == now { theme::INK } else { theme::YELLOW };
-                    ui.painter().text(row.rect.right_center() - Vec2::new(10.0, 0.0), Align2::RIGHT_CENTER, f.takes(), FontId::proportional(13.0), ink);
+                    ui.painter().text(row.rect.right_center() - Vec2::new(10.0, 0.0), Align2::RIGHT_CENTER, takes, FontId::proportional(13.0), ink);
                     if row.clicked() {
                         wanted = Some(*f);
                     }
@@ -1370,8 +1384,15 @@ impl App {
             ui.set_width(640.0);
             ui.horizontal(|ui| {
                 ui.label(RichText::new("SETTINGS").font(theme::black(20.0)));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(theme::muted(store::version())));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    self.update_button(ui);
+                    ui.label(theme::muted(store::version()));
+                });
             });
+            let top = ui.cursor().top();
+            self.update_line(ui, working);
+            let room = ui.cursor().top() - top;
+            ui.data_mut(|d| d.insert_temp(egui::Id::unique(ABOVE), room));
             match &self.card {
                 Some(Ok(card)) => drop(ui.label(theme::muted(format!("Graphics card: {}", card_name(card))))),
                 Some(Err(why)) => drop(ui.label(theme::muted(format!("No graphics card to use: {why}")).color(theme::WARN))),
@@ -1902,10 +1923,10 @@ impl App {
             line(ui, "Guidance", |ui| {
                 let guidance = egui::DragValue::new(&mut self.guidance).range(1.0..=10.0).speed(0.02).fixed_decimals(1);
                 let hint = match family {
-                    Family::Qwen21 => "Qwen Image 2.1 is made for 1, which is off. Higher values steer harder towards your prompt and take twice the time.",
-                    Family::ZImage => "Z-Image Turbo is made for 1, which is off. For the normal one 4 is usual, which takes twice the time.",
-                    Family::Klein4 | Family::Klein9 => "FLUX.2 Klein is made for 1, which is off. For its base model 4 is usual, which takes twice the time.",
-                    _ => "How hard it steers towards your prompt. 3 is usual. 1 turns it off, which takes half the time and is right for turbo LoRAs.",
+                    Family::Qwen21 => "Qwen Image 2.1 is made for 1, which is off. Higher values steer harder towards your prompt, take twice the time, and give you a line for a negative prompt.",
+                    Family::ZImage => "Z-Image Turbo is made for 1, which is off. For the normal one 4 is usual, which takes twice the time and gives you a line for a negative prompt.",
+                    Family::Klein4 | Family::Klein9 => "FLUX.2 Klein is made for 1, which is off. For its base model 4 is usual, which takes twice the time and gives you a line for a negative prompt.",
+                    _ => "How hard it steers towards your prompt. 3 is usual. 1 turns it off, and the negative prompt with it. That takes half the time and is right for turbo LoRAs.",
                 };
                 ui.add_sized([64.0, 28.0], guidance).on_hover_text(hint);
             });
@@ -1957,7 +1978,8 @@ impl App {
         // Whether there is a second row of buttons.
         let second = self.settings.enhance || self.boosts();
         let detailed = self.is_detailed();
-        let buttons = if second { 60.0 } else { 30.0 } + if detailed { 20.0 } else { 0.0 };
+        let avoids = self.avoids();
+        let buttons = if second { 60.0 } else { 30.0 } + if detailed { 20.0 } else { 0.0 } + if avoids { 30.0 } else { 0.0 };
         let writing = self.writing();
         let hint = match (self.edits(), self.references.len()) {
             (true, _) if self.references[0].painted.is_some() => "Write what the painted part should become",
@@ -1996,6 +2018,17 @@ impl App {
         ui.spacing_mut().item_spacing.y = 0.0;
         // The buttons stand at the end, whatever is left between.
         ui.add_space((ui.available_height() - buttons).max(0.0));
+        if avoids {
+            ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 30.0), Layout::left_to_right(Align::Center), |ui| {
+                ui.set_min_height(30.0);
+                ui.label(theme::muted("Negative prompt")).on_hover_text("What the image should not have. This model steers away from it.");
+                let hint = RichText::new("blurry, text, extra fingers").color(theme::RAIL);
+                let edit = egui::TextEdit::singleline(&mut self.settings.negative).hint_text(hint).desired_width(f32::INFINITY).margin(Margin::ZERO).frame(egui::Frame::NONE);
+                if ui.add_enabled(!writing, edit).lost_focus() {
+                    self.save_settings();
+                }
+            });
+        }
         if detailed {
             ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 20.0), Layout::left_to_right(Align::Center), |ui| {
                 ui.set_min_height(20.0);
@@ -3152,9 +3185,12 @@ impl App {
     }
 }
 
+/// The room that the news of an update takes above the lists in Settings.
+pub const ABOVE: &str = "room above the lists";
+
 /// For a list in the settings: what a small window has left beside the rest of the page.
 pub fn list_height(ui: &egui::Ui) -> f32 {
-    ui.ctx().content_rect().height() - 260.0
+    ui.ctx().content_rect().height() - 260.0 - ui.data(|d| d.get_temp::<f32>(egui::Id::unique(ABOVE))).unwrap_or(0.0)
 }
 
 /// A yellow pixel icon to click, without a frame. It turns white under the pointer, where its
@@ -3484,6 +3520,7 @@ impl eframe::App for App {
         let window = ctx.content_rect();
         self.background(ui.painter(), window);
         self.tend_downloads(ui.ctx());
+        self.tend_update(ui.ctx());
         frame::show(ui, TOP, self.show_settings || self.viewer.is_some() || self.painter.is_some() || self.info.is_some());
         // How much of each is there: both slide out over their edge of the window. The
         // gallery takes their place for as long as it is open.

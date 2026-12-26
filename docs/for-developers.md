@@ -4,7 +4,7 @@ Type a prompt, press Generate, get a picture. Pure Rust, without Python or Comfy
 
 - `crates/flash`: for NVIDIA cards: flash attention, compiled for the one size the model needs, unpacking compressed weights, and fast 3x3 convolutions (Winograd) and norms for the autoencoders. Each is tried against the plain way before it is used. With CUDA 12.8 or newer its libraries carry kernels for both RTX 30/40 (sm_80) and RTX 50 (sm_120a); the kernels are statically compiled, so a build without the card's architecture fails on it with error 209.
 - `crates/character`: describes a person from choices and dice, after Character Architect (MIT). `tools/character.py` writes its lists, and the cases that its text is compared with.
-- `crates/download`: fetches models from Hugging Face; can pause, go on and check them.
+- `crates/download`: fetches models from Hugging Face, and new versions of the app from GitHub; can pause, go on and check them.
 - `crates/app`: the window (egui). Models run on their own thread. Everything is kept beside the program: `models`, `output` (every picture), and `user` with `settings` (also what each model file is, so it is read only once) and `logs`.
 - `crates/krea2`: Krea 2 Turbo, and MOSS-Image (`moss.rs`, `moss_pipeline.rs`, `flux2_vae.rs`, `qwen35.rs`), and Qwen Image 2.1 (`qwen21.rs`, `qwen21_pipeline.rs`, `qwen21_vae.rs`). Every part matches the official code at tiny size: tokens, text encoder, image model, sampler, LoRA maths, seed noise, decoder. Reads ComfyUI's fp8 and int8 files.
 - `crates/seedvr2`: the SeedVR2 7B upscaler for single pictures (Apache-2.0, ByteDance), also equal to the official code at tiny size. The network takes the whole picture where the memory allows it, the autoencoder works in tiles.

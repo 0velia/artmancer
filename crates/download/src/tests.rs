@@ -78,7 +78,7 @@ fn one_file(content: &[u8]) -> Model {
     Model {
         repo: "a/b".into(),
         commit: "c".into(),
-        files: vec![RemoteFile { path: "sub/big.bin".into(), size: content.len() as u64, sha256: sha(content), elsewhere: None }],
+        files: vec![RemoteFile { path: "sub/big.bin".into(), size: content.len() as u64, sha256: sha(content), elsewhere: None, url: None }],
     }
 }
 
@@ -263,4 +263,27 @@ fn only_https_is_allowed_for_real_downloads() {
     let dir = Dir::new("https");
     assert!(matches!(finish(&Download::start_with(c, &one_file(&bytes(10)), dir.0.clone())), Phase::Failed(_)));
     assert!(s.ranges.lock().unwrap().is_empty());
+}
+
+#[test]
+fn reads_what_github_says_about_a_release() {
+    let sha = "ab".repeat(32);
+    let text = |name: &str, digest: &str| {
+        format!(r#"{{"tag_name":"v0.28.0","html_url":"https://github.com/a/b/releases/tag/v0.28.0","assets":[{{"name":"{name}","size":7,"digest":{digest},"browser_download_url":"https://github.com/a/b/x.zip"}}]}}"#)
+    };
+    let good = release(&text("artmancer-0.28.0-windows.zip", &format!("\"sha256:{sha}\""))).unwrap();
+    assert_eq!((good.version.as_str(), good.zip.as_ref().map(|z| (z.size, z.sha256.clone()))), ("0.28.0", Some((7, sha.clone()))));
+    // Without a checksum, or with a name that leads elsewhere, there is nothing to install.
+    assert_eq!(release(&text("artmancer-0.28.0-windows.zip", "null")).unwrap().zip, None);
+    assert_eq!(release(&text("../x-windows.zip", &format!("\"sha256:{sha}\""))).unwrap().zip, None);
+    assert_eq!(release("<html>"), None);
+}
+
+/// `cargo test -p download -- --ignored --nocapture`
+#[test]
+#[ignore = "needs the internet"]
+fn github_answers() {
+    let r = latest_release("0velia/artmancer").unwrap();
+    println!("{r:?}");
+    assert!(r.zip.is_some());
 }

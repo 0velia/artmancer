@@ -26,6 +26,8 @@ pub struct RemoteFile {
     pub sha256: String,
     /// Repo and commit, when it is on another page than the rest.
     pub elsewhere: Option<(String, String)>,
+    /// The whole address, when it isn't on Hugging Face at all.
+    pub url: Option<String>,
 }
 
 /// Files that belong together, most of them from one page, at one commit.
@@ -235,6 +237,45 @@ impl Client {
     }
 }
 
+/// A finished version of a program on GitHub.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Release {
+    /// Its name without the "v", such as `0.27.0`.
+    pub version: String,
+    /// Where people read about it.
+    pub page: String,
+    /// The Windows zip, with the checksum that GitHub worked out when it was put there.
+    pub zip: Option<RemoteFile>,
+}
+
+/// Asks GitHub for the newest release of `repo`, such as `0velia/artmancer`. Test releases
+/// don't count. It waits for the answer, so call it from a thread of its own.
+pub fn latest_release(repo: &str) -> Result<Release, String> {
+    let ask = Client::official().agent.get(format!("https://api.github.com/repos/{repo}/releases/latest")).call();
+    let mut answer = ask.map_err(|e| format!("GitHub can't be reached: {e}"))?;
+    match answer.status().as_u16() {
+        200 => {}
+        403 | 429 => return Err("GitHub has had too many questions from this connection. Try again in an hour.".into()),
+        s => return Err(format!("GitHub answered with error {s}.")),
+    }
+    let text = answer.body_mut().read_to_string().map_err(|e| format!("GitHub's answer didn't arrive: {e}"))?;
+    release(&text).ok_or_else(|| "GitHub's answer can't be read.".into())
+}
+
+fn release(text: &str) -> Option<Release> {
+    let r: serde_json::Value = serde_json::from_str(text).ok()?;
+    let zip = r["assets"].as_array()?.iter().find_map(|a| {
+        let (name, url) = (a["name"].as_str()?, a["browser_download_url"].as_str()?);
+        let sha256 = a["digest"].as_str()?.strip_prefix("sha256:")?;
+        // The name becomes a file, so nothing that leads to another folder.
+        let plain = name.ends_with("-windows.zip") && !name.contains(['/', '\\', ':']);
+        let sound = sha256.len() == 64 && sha256.bytes().all(|b| b.is_ascii_hexdigit()) && url.starts_with("https://github.com/");
+        let size = a["size"].as_u64()?;
+        (plain && sound).then(|| RemoteFile { path: name.into(), size, sha256: sha256.to_lowercase(), elsewhere: None, url: Some(url.into()) })
+    });
+    Some(Release { version: r["tag_name"].as_str()?.trim_start_matches('v').into(), page: r["html_url"].as_str()?.into(), zip })
+}
+
 enum Stop {
     Asked(u8),
     Failed(String),
@@ -366,7 +407,7 @@ impl Job {
         }
 
         let (repo, commit) = f.elsewhere.as_ref().map_or((&self.model.repo, &self.model.commit), |(r, c)| (r, c));
-        let url = format!("{}/{repo}/resolve/{commit}/{}", self.client.site, f.path);
+        let url = f.url.clone().unwrap_or_else(|| format!("{}/{repo}/resolve/{commit}/{}", self.client.site, f.path));
         let mut empty_tries = 0;
         self.marks.clear();
         while have < f.size {
@@ -386,7 +427,7 @@ impl Job {
                             have = 0;
                         }
                         401 | 403 | 404 | 410 => {
-                            return Err(Stop::Failed(format!("{} is no longer offered at {} (error {status}).", f.path, self.model.page())));
+                            return Err(Stop::Failed(format!("{} is no longer offered at {} (error {status}).", f.path, f.url.clone().unwrap_or_else(|| self.model.page()))));
                         }
                         _ => {}
                     }

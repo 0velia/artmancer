@@ -126,6 +126,8 @@ pub struct Settings {
     /// Where each kind of file is, beside the app's own folder. Only read, never
     /// changed.
     pub folders: BTreeMap<Part, PathBuf>,
+    /// What no image should have, for the models that can be steered away from it.
+    pub negative: String,
     /// The only one, in the first test version.
     #[serde(skip_serializing)]
     other_models: Option<PathBuf>,

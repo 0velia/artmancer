@@ -18,7 +18,7 @@ Artmancer makes and edits images on your own Windows PC. It's a native program w
 |---|---|
 | **No Python** | No environments, no pip, no version conflicts |
 | **Zero setup** | Unzip and start. The first time, pick a model and the app downloads it. All you need besides it is a normal NVIDIA driver |
-| **Still works tomorrow** | It never updates itself or anything else, and everything it needs is in its own folder. No nights spent finding out why yesterday's setup broke |
+| **Still works tomorrow** | It never updates by itself, only when you press the button, and it touches nothing else on your PC. Everything it needs is in its own folder. No nights spent finding out why yesterday's setup broke |
 | **Built in Rust** | The code that runs the image models, the upscaler and the window are one program, not a shell around another tool. It stands on candle and egui, with some CUDA code for speed |
 | **Made for normal graphics cards** | Large models run on 12 GB, because parts of them wait in main memory until they are needed |
 

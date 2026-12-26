@@ -95,6 +95,7 @@ pub struct KleinPipeline {
     loras: Vec<(PathBuf, f64)>,
     /// Words of the prompt that count more than once, and how many times.
     stress: Option<(String, f64)>,
+    unwanted: String,
     without: Option<Without>,
     /// The last prompt and what was unwanted, already read.
     read: Vec<(Vec<u32>, Tensor)>,
@@ -105,7 +106,7 @@ pub struct KleinPipeline {
 impl KleinPipeline {
     pub fn load(files: Files, device: &Device, tell: impl FnMut(f32)) -> Result<Self> {
         let model = Klein::load(Weights::open(&[&files.image_model])?, 0, device, tell)?;
-        Ok(Self { files, prompts: Prompts::new()?, model, device: device.clone(), loras: Vec::new(), stress: None, without: None, read: Vec::new(), edited: Vec::new() })
+        Ok(Self { files, prompts: Prompts::new()?, model, device: device.clone(), loras: Vec::new(), stress: None, unwanted: String::new(), without: None, read: Vec::new(), edited: Vec::new() })
     }
 
     pub fn files(&self) -> &Files {
@@ -131,6 +132,12 @@ impl KleinPipeline {
             self.loras.push((path.clone(), *strength));
         }
         Ok(())
+    }
+
+    /// What the pictures should not have, the negative prompt. It only counts with guidance:
+    /// the model steers away from these words then, instead of from nothing.
+    pub fn set_unwanted(&mut self, words: String) {
+        self.unwanted = words;
     }
 
     /// These words of the prompt count `weight` times, for a style.
@@ -205,7 +212,7 @@ impl KleinPipeline {
         let (words, prompt_was_cut) = ids(&self.prompts, prompt)?;
         let mut wanted = vec![words];
         if guidance != 1.0 {
-            wanted.push(ids(&self.prompts, "")?.0);
+            wanted.push(ids(&self.prompts, &self.unwanted)?.0);
         }
         // The prompt of the steps that go without some of the pictures.
         let without = self.without.clone().filter(|l| l.is_needed() && l.pictures < edit.len());

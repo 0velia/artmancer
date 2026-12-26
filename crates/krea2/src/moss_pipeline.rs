@@ -53,6 +53,7 @@ pub struct MossImage {
     loras: Vec<(PathBuf, f64)>,
     /// Words of the prompt that count more than once, and how many times.
     stress: Option<(String, f64)>,
+    unwanted: String,
     /// The last prompt and what was unwanted, already read.
     read: Vec<(Vec<u32>, Tensor)>,
     /// The latent of the last picture to start from.
@@ -62,7 +63,7 @@ pub struct MossImage {
 impl MossImage {
     pub fn load(files: Files, device: &Device, tell: impl FnMut(f32)) -> Result<Self> {
         let moss = Moss::load(Weights::open(&[&files.image_model])?, 0, device, tell)?;
-        Ok(Self { files, prompts: Prompts::qwen35()?, moss, device: device.clone(), loras: Vec::new(), stress: None, read: Vec::new(), began: None })
+        Ok(Self { files, prompts: Prompts::qwen35()?, moss, device: device.clone(), loras: Vec::new(), stress: None, unwanted: String::new(), read: Vec::new(), began: None })
     }
 
     pub fn files(&self) -> &Files {
@@ -88,6 +89,12 @@ impl MossImage {
             self.loras.push((path.clone(), *strength));
         }
         Ok(())
+    }
+
+    /// What the pictures should not have, the negative prompt. It only counts with guidance:
+    /// the model steers away from these words then, instead of from nothing.
+    pub fn set_unwanted(&mut self, words: String) {
+        self.unwanted = words;
     }
 
     /// These words of the prompt count `weight` times, for a style.
@@ -144,7 +151,7 @@ impl MossImage {
         let (words, prompt_was_cut) = ids(&self.prompts, prompt)?;
         let mut wanted = vec![words];
         if guidance != 1.0 {
-            wanted.push(ids(&self.prompts, "")?.0);
+            wanted.push(ids(&self.prompts, &self.unwanted)?.0);
         }
         if let Some((picture, key)) = redo.over.map(|(p, _)| (p, p.key())).filter(|(_, key)| self.began.as_ref().is_none_or(|b| b.0 != *key)) {
             self.moss.sleep()?;

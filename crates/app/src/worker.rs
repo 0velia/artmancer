@@ -73,6 +73,8 @@ pub struct Order {
     pub steps: usize,
     /// How hard MOSS-Image steers away from a picture of nothing.
     pub guidance: f64,
+    /// What the picture should not have. Empty without guidance, which it needs.
+    pub negative: String,
     pub seed: u64,
     /// How much harder than usual the model leans on the prompt, from 0 to 2.
     pub boost: f64,
@@ -521,7 +523,7 @@ fn keep_reading(q: &QwenImage21, mut album: Album, pictures: &[ToEdit], file: &P
 }
 
 fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPrompt>, order: Order, stop: &AtomicBool, tell: &dyn Fn(News)) -> candle_core::Result<News> {
-    let Order { family, files, loras, prompt, style, look, character, size, steps, guidance, seed, boost, variety, edit, over, painted, refmod, upscale } = order;
+    let Order { family, files, loras, prompt, style, look, character, size, steps, guidance, negative, seed, boost, variety, edit, over, painted, refmod, upscale } = order;
     let start = Instant::now();
     let time = |what: &str| log(&format!("{:7.1}s {what}", start.elapsed().as_secs_f32()));
     log(&format!("\n{} x {}, {steps} steps, seed {seed}", size.w, size.h));
@@ -558,7 +560,7 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
         log(&format!("variety {variety:.1}"));
     }
     if family != Family::Krea2 {
-        log(&format!("guidance {guidance:.1}"));
+        log(&format!("guidance {guidance:.1}{}", if negative.is_empty() { "" } else { ", with a negative prompt" }));
     }
     let partly = match (&painted, over.as_ref().map(|o| &o.0).or(edit.first())) {
         (Some(painted), Some(file)) => Partly::new(file, painted, size).map_err(candle_core::Error::msg)?,
@@ -652,17 +654,20 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
         }
         Model::Moss(m) => {
             m.set_loras(&loras)?;
+            m.set_unwanted(negative.clone());
             m.set_stress(look);
             m.picture(&prompt, redo, w, h, steps, guidance, seed, report, show)?
         }
         Model::ZImage(z) => {
             z.set_loras(&loras)?;
+            z.set_unwanted(negative.clone());
             z.set_stress(look);
             z.set_variety(variety);
             z.picture(&prompt, redo, w, h, steps, guidance, seed, report, show)?
         }
         Model::Klein(k) => {
             k.set_loras(&loras)?;
+            k.set_unwanted(negative.clone());
             k.set_stress(look);
             // It knows no signs for them, only words.
             let named = |prompt: &str| if edited.is_empty() { prompt.to_string() } else { rename(prompt, |n| format!("image {n}")) };
@@ -672,6 +677,7 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
         }
         Model::Qwen21(q) => {
             q.set_loras(&loras)?;
+            q.set_unwanted(negative.clone());
             q.set_stress(look);
             let pace = models::pace([files.image_model.as_path()].into_iter().chain(loras.iter().map(|l| l.0.as_path())));
             let named = |prompt: &str| if edited.is_empty() { prompt.to_string() } else { rename(prompt, |n| format!("<image{n}>")) };
@@ -734,6 +740,10 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
     }
     if variety > 0.0 {
         settings += &format!(", variety {variety:.1}");
+    }
+    // Last, because it may hold commas.
+    if !negative.is_empty() {
+        settings += &format!(", negative prompt {negative}");
     }
     let prompt = typed;
     let p = match partly {

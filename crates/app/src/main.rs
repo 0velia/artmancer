@@ -20,6 +20,7 @@ mod store;
 mod styles;
 mod tasks;
 mod theme;
+mod update;
 mod viewer;
 mod words;
 mod worker;

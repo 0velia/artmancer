@@ -52,6 +52,7 @@ pub struct ZImagePipeline {
     loras: Vec<(PathBuf, f64)>,
     /// Words of the prompt that count more than once, and how many times.
     stress: Option<(String, f64)>,
+    unwanted: String,
     /// How much more than usual the seeds differ, 0 for not at all.
     variety: f64,
     /// The last prompt and what was unwanted, already read.
@@ -63,7 +64,7 @@ pub struct ZImagePipeline {
 impl ZImagePipeline {
     pub fn load(files: Files, device: &Device, tell: impl FnMut(f32)) -> Result<Self> {
         let model = ZImage::load(Weights::open(&[&files.image_model])?, 0, device, tell)?;
-        Ok(Self { files, prompts: Prompts::new()?, model, device: device.clone(), loras: Vec::new(), stress: None, variety: 0.0, read: Vec::new(), began: None })
+        Ok(Self { files, prompts: Prompts::new()?, model, device: device.clone(), loras: Vec::new(), stress: None, unwanted: String::new(), variety: 0.0, read: Vec::new(), began: None })
     }
 
     pub fn files(&self) -> &Files {
@@ -93,6 +94,12 @@ impl ZImagePipeline {
 
     pub fn set_variety(&mut self, strength: f64) {
         self.variety = strength;
+    }
+
+    /// What the pictures should not have, the negative prompt. It only counts with guidance:
+    /// the model steers away from these words then, instead of from nothing.
+    pub fn set_unwanted(&mut self, words: String) {
+        self.unwanted = words;
     }
 
     /// These words of the prompt count `weight` times, for a style.
@@ -146,7 +153,7 @@ impl ZImagePipeline {
         let (words, prompt_was_cut) = ids(&self.prompts, prompt)?;
         let mut wanted = vec![words];
         if guidance != 1.0 {
-            wanted.push(ids(&self.prompts, "")?.0);
+            wanted.push(ids(&self.prompts, &self.unwanted)?.0);
         }
         if let Some((picture, key)) = redo.over.map(|(p, _)| (p, p.key())).filter(|(_, key)| self.began.as_ref().is_none_or(|b| b.0 != *key)) {
             self.model.sleep()?;

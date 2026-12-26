@@ -46,7 +46,7 @@ fn page_of(part: Part) -> Option<(&'static str, &'static str)> {
 }
 
 fn remote(&(part, path, size, sha256): &(Part, &str, u64, &str)) -> RemoteFile {
-    RemoteFile { path: path.into(), size, sha256: sha256.into(), elsewhere: page_of(part).map(|(r, c)| (r.into(), c.into())) }
+    RemoteFile { path: path.into(), size, sha256: sha256.into(), elsewhere: page_of(part).map(|(r, c)| (r.into(), c.into())), url: None }
 }
 
 const SETS: [Set; 8] = [
@@ -312,7 +312,7 @@ impl App {
     }
 }
 
-fn bar(ui: &mut egui::Ui, part: f32) {
+pub fn bar(ui: &mut egui::Ui, part: f32) {
     ui.add_space(4.0);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 6.0), Sense::hover());
     ui.painter().rect_filled(rect, 0.0, theme::RAISED);

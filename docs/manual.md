@@ -67,7 +67,7 @@ Not happy with it? Press Generate again. You get another image from the same wor
 
 ## Which model for what
 
-Choose it in the **Model** line at the top. It offers the ones you have files for, and says for each whether it can edit, take RefMods, or remix. LoRAs, text encoders and VAEs follow by themselves, so you only see what fits. If you have several files of the same model, choose one under **Advanced, Model file**. That list has a search box, and a star keeps your favourites on top.
+Choose it in the **Model** line at the top. It offers the ones you have files for, and says for each whether it can edit, take RefMods, remix, or use a negative prompt. LoRAs, text encoders and VAEs follow by themselves, so you only see what fits. If you have several files of the same model, choose one under **Advanced, Model file**. That list has a search box, and a star keeps your favourites on top.
 
 | Model | Good for | Edits images |
 |---|---|---|
@@ -336,6 +336,8 @@ Nobody needs these to make an image. The app sets steps and guidance to what sui
 
 **Guidance.** How hard the model is steered towards your prompt. Turbo models and FLUX.2 Klein want 1, which means off. Anything higher takes twice as long. Krea 2 doesn't have it.
 
+**Negative prompt.** What the image should not have, such as `text, watermark`. The line appears below your prompt when Guidance is above 1, because guidance is what steers away from it. So it's there from the start for MOSS-Image, the normal Z-Image and the base models of FLUX.2 Klein. For the normal Qwen Image 2.1, set Guidance to about 4 first. Turbo models, turbo LoRAs and Krea 2 Turbo work without guidance, so they can't use one: write what you do want instead.
+
 **Seed.** The number an image grows from. **Random** gives a new image every time. **Fixed** makes the same image again when the prompt, size and everything else stay the same, which is good for trying out one change at a time. The small sign beside the number is the seed as a picture, so you can recognise it.
 
 **Variety,** with Krea 2 and Z-Image. How much images from the same prompt differ. 1 is balanced, and 0 turns it off.
@@ -371,7 +373,9 @@ Everything is in the folder you unzipped:
 
 If Artmancer isn't allowed to write in its folder, for example under Program Files, it uses `%APPDATA%\Artmancer` instead.
 
-**Updating.** Artmancer never updates itself. Close it, unzip the new version, and copy its files over the old ones. Your images, models and settings stay. If you'd rather be careful, keep the old folder until you've tried the new version.
+**Updating.** Artmancer never updates itself. When you want to, open Settings and press **Check for updates**. If there is a newer version, you can read what's new, then press **Update** and **Start it now**. Your images, models and settings stay, and the files it replaced are kept in `user\update\before`. To go back, close Artmancer and copy them over the new ones.
+
+By hand works too: close Artmancer, unzip the new version, and copy its files over the old ones. That's also the way when it lies in a folder it may not write to.
 
 **Removing it.** Delete the folder. Take your images and models out first.
 

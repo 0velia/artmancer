@@ -108,6 +108,7 @@ pub struct QwenImage21 {
     loras: Vec<(PathBuf, f64)>,
     /// Words that count more than once, and how many times.
     stress: Option<(String, f64)>,
+    unwanted: String,
     without: Option<Without>,
     /// The last prompt and what was unwanted, already read, each with the keys of the
     /// pictures to edit.
@@ -119,7 +120,7 @@ pub struct QwenImage21 {
 impl QwenImage21 {
     pub fn load(files: Files, device: &Device, tell: impl FnMut(f32)) -> Result<Self> {
         let model = Qwen21::load(Weights::open(&[&files.image_model])?, 0, device, tell)?;
-        Ok(Self { files, prompts: Prompts::new()?, model, device: device.clone(), loras: Vec::new(), stress: None, without: None, read: Vec::new(), edited: Vec::new() })
+        Ok(Self { files, prompts: Prompts::new()?, model, device: device.clone(), loras: Vec::new(), stress: None, unwanted: String::new(), without: None, read: Vec::new(), edited: Vec::new() })
     }
 
     pub fn files(&self) -> &Files {
@@ -145,6 +146,12 @@ impl QwenImage21 {
             self.loras.push((path.clone(), *strength));
         }
         Ok(())
+    }
+
+    /// What the pictures should not have, the negative prompt. It only counts with guidance:
+    /// the model steers away from these words then, instead of from nothing.
+    pub fn set_unwanted(&mut self, words: String) {
+        self.unwanted = words;
     }
 
     /// From now on, these words count this many times, wherever they are in a prompt.
@@ -281,13 +288,13 @@ impl QwenImage21 {
         let starts: Vec<usize> = (1..words.len()).filter(|i| words[*i] == mark && words[i - 1] != mark).collect();
         let mut wanted = vec![(words, seen.len())];
         if guidance != 1.0 {
-            wanted.push((self.prompts.for_qwen21("", &seen)?.0, seen.len()));
+            wanted.push((self.prompts.for_qwen21(&self.unwanted, &seen)?.0, seen.len()));
         }
         if let Some(l) = &without {
             let seen = &seen[..l.pictures];
             wanted.push((self.prompts.for_qwen21(&l.prompt, seen)?.0, seen.len()));
             if guidance != 1.0 {
-                wanted.push((self.prompts.for_qwen21("", seen)?.0, seen.len()));
+                wanted.push((self.prompts.for_qwen21(&self.unwanted, seen)?.0, seen.len()));
             }
         }
         let pictures = edit.iter().zip(starts).map(|(e, at)| Ok((e.tensor()?, e.key(), at))).collect::<Result<Vec<_>>>()?;

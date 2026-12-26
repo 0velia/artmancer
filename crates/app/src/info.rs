@@ -61,11 +61,12 @@ impl Info {
 
 /// The notes are written by `worker::make`, for people as well.
 fn rows(settings: &str) -> Vec<(String, String)> {
-    const NAMES: [(&str, &str); 9] = [
+    const NAMES: [(&str, &str); 10] = [
         ("seed ", "Seed"),
         ("model ", "Model"),
         ("LoRA ", "LoRA"),
         ("guidance ", "Guidance"),
+        ("negative prompt ", "Negative prompt"),
         ("edited from ", "Edited from"),
         ("prompt boost ", "Prompt boost"),
         ("style ", "Style"),
