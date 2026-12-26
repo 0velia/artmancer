@@ -12,6 +12,7 @@ use crate::downloads::Downloads;
 use crate::credits;
 use crate::frame;
 use crate::gallery::{self, Gallery};
+use crate::glass;
 use crate::icons::{self, Icon};
 use crate::models::{self, Family, Found, Part};
 use crate::costume::{Outfit, Recipe};
@@ -222,6 +223,8 @@ pub struct App {
     turn: (u32, u32),
     /// The cards of Zen mode.
     gambit: Gambit,
+    /// Whether Windows blurs what is behind the window.
+    glass: bool,
     /// What is being made, for the ones after it.
     order: Option<Box<Order>>,
     worker: Worker,
@@ -243,7 +246,7 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, glass: bool) -> Self {
         theme::install(&cc.egui_ctx);
         let mut settings = Settings::load();
         let mut tasks = Tasks::load(tasks::folder(store::home()));
@@ -297,6 +300,7 @@ impl App {
             batch: Batch::default(),
             turn: (1, 1),
             gambit: Gambit::default(),
+            glass,
             order: None,
             worker: Worker::start(cc.egui_ctx.clone()),
             backend_status: BackendStatus { choice: settings.backend, ..Default::default() },
@@ -1837,8 +1841,10 @@ impl App {
                 Page::Lists => return self.list_editor.show(ui, &mut self.lists),
                 Page::About => {
                     let mut quips = !self.settings.serious;
-                    if credits::show(ui, &mut quips) {
+                    let mut glass = !self.settings.solid;
+                    if credits::show(ui, &mut quips, glass::can().then_some(&mut glass)) {
                         self.settings.serious = !quips;
+                        self.settings.solid = !glass;
                     }
                     return;
                 }
@@ -4398,6 +4404,11 @@ impl eframe::App for App {
         self.save_settings();
     }
 
+    /// Everything is painted over it, except where the window is glass.
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        [0.0; 4]
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         #[cfg(debug_assertions)]
         picture_of_itself(ui.ctx());
@@ -4488,7 +4499,8 @@ impl eframe::App for App {
         self.go_button(ui, go);
         if pulled > 0.0 {
             let panel = Rect::from_min_size(Pos2::new(end, window.top() + TOP), Vec2::new(drawer, window.height() - TOP));
-            ui.painter().rect_filled(panel, 0.0, theme::PANEL);
+            let look = if self.is_glass(ui.ctx()) { theme::PANEL.gamma_multiply(0.86) } else { theme::PANEL };
+            ui.painter().rect_filled(panel, 0.0, look);
             let inside = Rect::from_min_max(panel.min + Vec2::splat(16.0), panel.max - Vec2::new(8.0, 12.0));
             let name = match self.last_drawer {
                 Drawer::Styles => "styles",
@@ -4522,15 +4534,20 @@ impl eframe::App for App {
 impl App {
     /// The picture itself, very dark and blurred, behind everything.
     fn background(&self, p: &egui::Painter, window: Rect) {
-        p.rect_filled(window, 0.0, theme::CANVAS);
+        let glass = self.is_glass(p.ctx());
+        p.rect_filled(window, 0.0, if glass { Color32::from_black_alpha(glass::DARK) } else { theme::CANVAS });
         if let Some(back) = &self.gallery.back {
             // As much of it as has the window's shape.
             let shape = back.resolution_vec2();
             let part = window.size() / shape;
             let part = part / part.max_elem() / 2.0;
             let uv = Rect::from_center_size(Pos2::new(0.5, 0.5), Vec2::new(part.x, part.y) * 2.0);
-            p.image(back.id(), window, uv, Color32::WHITE);
+            p.image(back.id(), window, uv, if glass { Color32::from_white_alpha(glass::PICTURE) } else { Color32::WHITE });
         }
+    }
+
+    fn is_glass(&self, ctx: &egui::Context) -> bool {
+        self.glass && !self.settings.solid && glass::shows(ctx)
     }
 
     /// Squares for the latest pictures, to go through them.

@@ -214,6 +214,7 @@ dependencies = [
  "serde",
  "serde_json",
  "trash",
+ "windows-sys 0.61.2",
  "zip",
 ]
 
@@ -1233,8 +1234,6 @@ dependencies = [
 [[package]]
 name = "egui-winit"
 version = "0.38.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a9521a24eb1fa605e4243e1275f9eaeb82759bef4b6ce9da0eecd371e5bd9390"
 dependencies = [
  "accesskit_winit",
  "arboard",

@@ -9,6 +9,7 @@ mod downloads;
 mod frame;
 mod gallery;
 mod gambit;
+mod glass;
 mod icons;
 mod info;
 mod list_panel;
@@ -47,7 +48,7 @@ fn main() -> eframe::Result {
     if let Some((w, h)) = std::env::var("APP_SIZE").ok().as_deref().and_then(|s| s.split_once('x')) {
         size = [w.parse().expect("a number"), h.parse().expect("a number")];
     }
-    let options = eframe::NativeOptions {
+    let options = || eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title(format!("{NAME} {}", store::VERSION))
             .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../assets/logo.png")).expect("our own file"))
@@ -57,7 +58,15 @@ fn main() -> eframe::Result {
         centered: true,
         ..Default::default()
     };
-    eframe::run_native(NAME, options, Box::new(|cc| Ok(Box::new(app::App::new(cc)))))
+    if glass::can() && !store::Settings::load().solid {
+        let mut options = options();
+        glass::prepare(&mut options);
+        match eframe::run_native(NAME, options, Box::new(|cc| Ok(Box::new(app::App::new(cc, glass::ask(cc)))))) {
+            Ok(()) => return Ok(()),
+            Err(e) => store::log(&format!("no glass on this computer: {e}")),
+        }
+    }
+    eframe::run_native(NAME, options(), Box::new(|cc| Ok(Box::new(app::App::new(cc, false)))))
 }
 
 /// Says what the app sees on this computer, without opening its window.
