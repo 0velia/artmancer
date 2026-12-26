@@ -323,7 +323,7 @@ mod tests {
         let size = Size { w: 32, h: 16 };
         let save = |name: &str, prompt: &str| {
             let path = dir.join(name);
-            crate::store::write_png(&path, &[90; 32 * 16 * 3], 32, 16, prompt, "").unwrap();
+            crate::store::write_png(&path, &[90; 32 * 16 * 3], 32, 16, prompt, "", "").unwrap();
             path
         };
         let first = save("1.png", "Seekor kucing, “été” 猫");

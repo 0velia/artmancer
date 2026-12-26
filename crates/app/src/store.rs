@@ -339,7 +339,7 @@ pub fn log(line: &str) {
 }
 
 /// Saves a picture with what is needed to make it again, and returns its path.
-pub fn save_picture(rgb: &[u8], w: u32, h: u32, prompt: &str, settings: &str) -> Result<PathBuf, String> {
+pub fn save_picture(rgb: &[u8], w: u32, h: u32, prompt: &str, settings: &str, recipe: &str) -> Result<PathBuf, String> {
     let folder = pictures();
     std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
     let seconds = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
@@ -353,16 +353,19 @@ pub fn save_picture(rgb: &[u8], w: u32, h: u32, prompt: &str, settings: &str) ->
         path = folder.join(format!("{stem}-{suffix}.png"));
         suffix += 1;
     }
-    write_png(&path, rgb, w, h, prompt, settings).map_err(|e| e.to_string())?;
+    write_png(&path, rgb, w, h, prompt, settings, recipe).map_err(|e| e.to_string())?;
     Ok(path)
 }
 
-pub fn write_png(path: &Path, rgb: &[u8], w: u32, h: u32, prompt: &str, settings: &str) -> Result<(), png::EncodingError> {
+pub fn write_png(path: &Path, rgb: &[u8], w: u32, h: u32, prompt: &str, settings: &str, recipe: &str) -> Result<(), png::EncodingError> {
     let mut e = png::Encoder::new(std::io::BufWriter::new(std::fs::File::create(path)?), w, h);
     e.set_color(png::ColorType::Rgb);
     e.set_depth(png::BitDepth::Eight);
     e.add_itxt_chunk("prompt".into(), prompt.into())?;
     e.add_itxt_chunk("settings".into(), settings.into())?;
+    if !recipe.is_empty() {
+        e.add_itxt_chunk("recipe".into(), recipe.into())?;
+    }
     e.write_header()?.write_image_data(rgb)
 }
 

@@ -76,6 +76,8 @@ pub struct Order {
     /// With the strength of each.
     pub loras: Vec<(PathBuf, f64)>,
     pub prompt: String,
+    /// The parts that the prompt was put together from.
+    pub recipe: String,
     /// The name of the look that is already in the prompt.
     pub style: Option<&'static str>,
     /// Its words there, and how many times they count.
@@ -1145,7 +1147,7 @@ fn enlarge(upscaler: &mut Upscaling, picture: PathBuf, how: &Upscale, backend: B
     let prompt = gallery::prompt_in(&picture).unwrap_or_default();
     let mut settings = gallery::text_in(&picture, "settings").unwrap_or_default();
     settings += &upscale_note(how);
-    Ok(done_from(img.into_raw(), size, done(p.rgb, Size { w: p.width as u32, h: p.height as u32 }, prompt, &settings, None)))
+    Ok(done_from(img.into_raw(), size, done(p.rgb, Size { w: p.width as u32, h: p.height as u32 }, prompt, (&settings, &gallery::text_in(&picture, "recipe").unwrap_or_default()), None)))
 }
 
 /// `gallery::took_in` reads it.
@@ -1160,8 +1162,8 @@ fn upscale_note(how: &Upscale) -> String {
 }
 
 /// Saves the picture, and gets it ready for the screen.
-fn done(rgb: Vec<u8>, size: Size, prompt: String, settings: &str, remark: Option<String>) -> News {
-    let file = store::save_picture(&rgb, size.w, size.h, &prompt, settings);
+fn done(rgb: Vec<u8>, size: Size, prompt: String, (settings, recipe): (&str, &str), remark: Option<String>) -> News {
+    let file = store::save_picture(&rgb, size.w, size.h, &prompt, settings, recipe);
     let image = gallery::for_screen(image::RgbImage::from_raw(size.w, size.h, rgb).expect("the size is right"));
     News::Done { image, before: None, size, prompt, remark, file }
 }
@@ -1411,7 +1413,7 @@ fn keep_reading(q: &QwenImage21, mut album: Album, pictures: &[ToEdit], file: &P
 }
 
 fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPrompt>, order: Order, stop: &AtomicBool, tell: &dyn Fn(News)) -> Result<News, BackendError> {
-    let Order { backend: backend_choice, attention_mode, family, files, loras, prompt, style, look, character, size, steps, guidance, negative, vsf, seed, boost, variety, edit, over, painted, refmod, upscale } = order;
+    let Order { backend: backend_choice, attention_mode, family, files, loras, prompt, recipe, style, look, character, size, steps, guidance, negative, vsf, seed, boost, variety, edit, over, painted, refmod, upscale } = order;
     let start = Instant::now();
     let time = |what: &str| log(&format!("{:7.1}s {what}", start.elapsed().as_secs_f32()));
     log(&format!("\n{} x {}, {steps} steps, seed {seed}", size.w, size.h));
@@ -1665,7 +1667,7 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
             Ok(Some(large)) => {
                 settings += &upscale_note(&how);
                 settings += &took(start);
-                let news = done(large.rgb, Size { w: large.width as u32, h: large.height as u32 }, prompt, &settings, remark);
+                let news = done(large.rgb, Size { w: large.width as u32, h: large.height as u32 }, prompt, (&settings, &recipe), remark);
                 return Ok(done_from(p.rgb, size, news));
             }
             Ok(None) => remark = Some("Not upscaled, this is the image in its normal size. You stopped it.".into()),
@@ -1684,7 +1686,7 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
         }
     }
     settings += &took(start);
-    Ok(done(p.rgb, size, prompt, &settings, remark))
+    Ok(done(p.rgb, size, prompt, (&settings, &recipe), remark))
 }
 
 #[cfg(test)]

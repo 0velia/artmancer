@@ -14,7 +14,7 @@ use crate::frame;
 use crate::gallery::{self, Gallery};
 use crate::icons::{self, Icon};
 use crate::models::{self, Family, Found, Part};
-use crate::costume::Outfit;
+use crate::costume::{Outfit, Recipe};
 use crate::gambit::Gambit;
 use crate::person::Panel;
 use crate::quips;
@@ -871,6 +871,7 @@ impl App {
             files,
             loras,
             prompt: self.styled(),
+            recipe: self.recipe(),
             style: self.style().map(|s| s.name.as_str()),
             look: self.style().map(|s| (s.look().to_string(), self.style_strength())),
             character: self.settings.character.on.then_some(self.settings.character.order.seed),
@@ -1278,6 +1279,26 @@ impl App {
             Family::Klein4 | Family::Klein9 => self.settings.klein_style_strength.unwrap_or(1.0),
             Family::QwenEdit2511 => 1.0,
         }
+    }
+
+    /// The prompt in its parts, kept with the image so that each can be changed on its own
+    /// later. Empty for a prompt that comes from an older image.
+    fn recipe(&self) -> String {
+        let written = self.enhanced.as_ref() == Some(&self.prompt);
+        let words = match &self.idea {
+            Some(idea) if written => idea,
+            None if written => return String::new(),
+            _ => self.own_words(),
+        };
+        let who = &self.settings.character;
+        let recipe = Recipe {
+            words: words.into(),
+            idea: self.gambit.played().and_then(|c| c.words()).map(String::from),
+            outfit: self.outfit().cloned(),
+            person: who.on.then(|| who.order.clone()),
+            style: self.style().map(|s| s.id.clone()),
+        };
+        serde_json::to_string(&recipe).unwrap_or_default()
     }
 
     fn dressed(&self, words: &str) -> String {

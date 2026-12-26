@@ -217,6 +217,21 @@ impl Outfit {
     }
 }
 
+/// What an image was put together from.
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Recipe {
+    /// The user's own words.
+    pub words: String,
+    /// A line from one of the user's lists, dealt as a card.
+    pub idea: Option<String>,
+    pub outfit: Option<Outfit>,
+    /// The person from the Character panel.
+    pub person: Option<character::Order>,
+    /// The id of the style.
+    pub style: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -245,6 +260,19 @@ mod tests {
         assert!(w.alone().starts_with("an adult dressed as a swashbuckling pirate, wearing "));
         let w = Worn::new(Kind::Cosplay, &Wish::This("my own hero".into()), 1, &mut not);
         assert_eq!(w.on("a duck"), "a duck, dressed as my own hero");
+    }
+
+    #[test]
+    fn a_recipe_comes_back() {
+        let outfit = Outfit::new(Kind::Archetype, Wish::Any(None), 3, &mut Vec::new());
+        let recipe = Recipe { words: "a duck, \"happy\" 🦆".into(), outfit: Some(outfit), person: Some(Default::default()), style: Some("watercolor".into()), ..Recipe::default() };
+        let file = std::env::temp_dir().join(format!("recipe-{}.png", std::process::id()));
+        crate::store::write_png(&file, &[0; 12], 2, 2, "p", "s", &serde_json::to_string(&recipe).unwrap()).unwrap();
+        let text = crate::gallery::text_in(&file, "recipe").unwrap();
+        std::fs::remove_file(&file).unwrap();
+        let back: Recipe = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, recipe);
+        assert_eq!(back.outfit.unwrap().worn(), recipe.outfit.unwrap().worn());
     }
 
     #[test]
