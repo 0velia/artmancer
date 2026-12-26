@@ -3729,7 +3729,7 @@ impl App {
             ui.spacing_mut().slider_width = 100.0;
             ui.spacing_mut().interact_size.y = 28.0;
             ui.label("Likeness");
-            let hint = format!("How closely Krea 2 looks at the picture. Higher is more alike, but more of everything in the picture comes along, unless a mask leaves it out. {usual} is usual here.");
+            let hint = format!("How closely Krea 2 looks at the picture. Higher is more alike, but more of everything in the picture comes along, unless a mask leaves it out. {usual} is usual here. Lower it to about 2 if the face should laugh or look angry.");
             let slider = rail(ui, egui::Slider::new(&mut likeness, refmods::LIKENESS)).on_hover_text(hint);
             if slider.changed() {
                 self.settings.refmod_likeness = (likeness != usual).then_some(likeness);

@@ -275,7 +275,7 @@ Then, for each character:
 | Noise or a broken image | Two editing LoRAs are on at the same time. Take one off |
 | Always the same portrait | Say what the character does, where, and how much is in view: `sits on a bench, seen from far away` |
 | The same hair every time | Open the RefMod, click **Face only**, and describe the hair you want in your prompt or the **Character** panel |
-| The same calm face, even with `laughing` | The expression comes from the first picture as well. Put one first with the expression you want |
+| The same calm face, even with `laughing` | The expression comes from the first picture as well. Lower **Likeness** beside the RefMod to 2 (Advanced mode), or to 1 for a real smile, which costs a little likeness. Or put a picture first with the expression you want |
 | The body isn't right | The model makes up what the first picture doesn't show. Choose a **Build** in the **Character** panel, under **Body**, or put a picture first that shows more than the face |
 | The same clothes, place or signs every time | They come from the first picture. Open the RefMod and click **Find the face and hair** |
 | The face is still off | Switch **Enhance prompt** off, and use few words. Use a better first picture: larger, sharper, from the front. Or try another seed |
