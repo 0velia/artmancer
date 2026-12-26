@@ -297,4 +297,8 @@ fn reads_what_civitai_says() {
     assert_eq!(found, OnCivitai { words: vec!["sks person, red dress".into(), "blue dress".into()], page: "https://civitai.com/models/11?modelVersionId=22".into() });
     assert!(about(r#"{"id": 22, "modelId": 11}"#).unwrap().words.is_empty());
     assert!(about(r#"{"error": "no"}"#).is_none());
+    assert_eq!(civitai_version("civitai: 573152 @ 3112728 + 2997637"), Some(3112728));
+    assert_eq!(civitai_version("urn:air:krea2:lora:civitai:573152@3112728"), Some(3112728));
+    assert_eq!(civitai_version("https://civitai.com/models/11/some-name?modelVersionId=22&x=1"), Some(22));
+    assert!(civitai_version("sks person @ night").is_none() && civitai_version("civitai:573152").is_none());
 }

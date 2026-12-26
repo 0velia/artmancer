@@ -273,6 +273,22 @@ pub struct OnCivitai {
     pub page: String,
 }
 
+/// The number of a version, from Civitai's name for it, `civitai:573152@3112728`, or from the
+/// address of its page.
+pub fn civitai_version(text: &str) -> Option<u64> {
+    let rest = match text.split_once("modelVersionId=") {
+        Some((_, rest)) => rest,
+        None => text.split_once("civitai:")?.1.split_once('@')?.1,
+    };
+    let rest = rest.trim_start();
+    let end = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
+    rest[..end].parse().ok()
+}
+
+pub fn civitai_by_version(version: u64) -> Result<Option<OnCivitai>, String> {
+    ask_civitai(&version.to_string())
+}
+
 /// Asks Civitai for a file by its fingerprint, which is all that is sent. `None` when it
 /// doesn't know the file.
 pub fn on_civitai(file: &Path) -> Result<Option<OnCivitai>, String> {
@@ -280,7 +296,11 @@ pub fn on_civitai(file: &Path) -> Result<Option<OnCivitai>, String> {
     let mut hash = Sha256::new();
     std::io::copy(&mut std::io::BufReader::with_capacity(1 << 20, File::open(file).map_err(read)?), &mut hash).map_err(read)?;
     let hash: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    let ask = Client::official().agent.get(format!("https://civitai.com/api/v1/model-versions/by-hash/{hash}")).call();
+    ask_civitai(&format!("by-hash/{hash}"))
+}
+
+fn ask_civitai(which: &str) -> Result<Option<OnCivitai>, String> {
+    let ask = Client::official().agent.get(format!("https://civitai.com/api/v1/model-versions/{which}")).call();
     let mut answer = ask.map_err(|e| format!("Civitai can't be reached: {e}"))?;
     match answer.status().as_u16() {
         200 => {}

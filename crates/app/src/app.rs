@@ -705,7 +705,11 @@ impl App {
     /// Saves what is typed in the open trigger field, and closes it.
     fn keep_trigger(&mut self) -> bool {
         let Some((lora, draft)) = self.trigger_edit.take() else { return false };
-        let words = each_trigger(&draft);
+        // An address to look up is no word.
+        let words = if download::civitai_version(&draft).is_some() { Vec::new() } else { each_trigger(&draft) };
+        if words.is_empty() && !draft.trim().is_empty() {
+            return false;
+        }
         if let Some(off) = self.settings.lora_triggers_off.get_mut(&lora) {
             off.retain(|w| words.contains(w));
         }
@@ -727,7 +731,7 @@ impl App {
         let next = match answer {
             Ok(Some(found)) => {
                 if let Some((_, draft)) = self.trigger_edit.as_mut().filter(|(l, _)| *l == lora) {
-                    let mut all = each_trigger(draft);
+                    let mut all = if download::civitai_version(draft).is_some() { Vec::new() } else { each_trigger(draft) };
                     let empty = all.is_empty();
                     for (line, words) in found.words.iter().enumerate() {
                         for word in each_trigger(words) {
@@ -748,7 +752,7 @@ impl App {
                 }
                 Ask::Found(found)
             }
-            Ok(None) => Ask::Failed("Civitai doesn't know this file. Look on the page you got it from.".into()),
+            Ok(None) => Ask::Failed("Civitai doesn't know this file. Paste the link of its page or its AIR here, and try again.".into()),
             Err(e) => Ask::Failed(e),
         };
         self.trigger_ask = Some((lora, next));
@@ -758,9 +762,11 @@ impl App {
     fn trigger_field(&mut self, ui: &mut egui::Ui, lora: &Path) -> bool {
         self.hear_civitai();
         let Some((_, draft)) = &mut self.trigger_edit else { return false };
+        let version = download::civitai_version(draft);
         let focus = std::mem::take(&mut self.trigger_focus);
         let mut finish = None;
         let area = ui.vertical(|ui| {
+            let mut start = false;
             ui.horizontal(|ui| {
                 let field = egui::TextEdit::singleline(draft)
                     .id(egui::Id::unique(("lora-trigger", lora)))
@@ -774,7 +780,8 @@ impl App {
                 }
                 if field.lost_focus() {
                     let (enter, escape) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
-                    finish = if enter { Some(true) } else { escape.then_some(false) };
+                    start = enter && version.is_some();
+                    finish = if start { None } else if enter { Some(true) } else { escape.then_some(false) };
                 }
                 if icon_button(ui, "Save", &icons::CHECK).clicked() {
                     finish = Some(true);
@@ -784,10 +791,9 @@ impl App {
                 }
             });
             let ask = self.trigger_ask.as_ref().filter(|(l, _)| l == lora).map(|(_, ask)| ask);
-            let mut start = false;
             match ask {
                 Some(Ask::Asking(_)) => drop(ui.label(theme::muted("Looking on Civitai…"))),
-                Some(Ask::Found(found)) => {
+                Some(Ask::Found(found)) if version.is_none() => {
                     ui.horizontal(|ui| {
                         ui.label(theme::muted(if found.words.is_empty() { "Its page names no trigger words." } else { "Click a word above your prompt to switch it." }));
                         ui.hyperlink_to(RichText::new("Its page").color(theme::YELLOW), &found.page);
@@ -797,15 +803,18 @@ impl App {
                     if let Some(Ask::Failed(e)) = other {
                         ui.label(theme::muted(e.as_str()).color(theme::WARN));
                     }
-                    let hint = "Sends the fingerprint of this file to civitai.com, which answers with its trigger words and its page. The app never does that by itself.";
-                    start = action(ui, &icons::DOWN, "Find on Civitai", true).on_hover_text(hint).clicked();
+                    let hint = "Sends the fingerprint of this file to civitai.com, which answers with its trigger words and its page. With a page's link or an AIR in the field, it asks for that instead. The app never does that by itself.";
+                    start |= action(ui, &icons::DOWN, "Find on Civitai", true).on_hover_text(hint).clicked();
                 }
             }
             start
         });
         if area.inner {
             let file = lora.to_path_buf();
-            self.trigger_ask = Some((file.clone(), Ask::Asking(crate::update::aside(ui.ctx(), move || download::on_civitai(&file)))));
+            self.trigger_ask = Some((file.clone(), Ask::Asking(crate::update::aside(ui.ctx(), move || match version {
+                Some(version) => download::civitai_by_version(version),
+                None => download::on_civitai(&file),
+            }))));
         }
         // A click anywhere else keeps what is typed. The LoRA's own row, with the pencil, is above.
         let near = area.response.rect.with_min_y(area.response.rect.top() - 40.0).with_max_x(f32::INFINITY);
