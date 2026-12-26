@@ -26,6 +26,8 @@ pub struct Picture {
     pub prompt: String,
     pub size: Option<Size>,
     pub seed: Option<u64>,
+    /// Seconds from the order to the file.
+    pub took: Option<u32>,
     /// The middle of it, for the grid.
     pub small: Option<TextureHandle>,
     pub full: Option<TextureHandle>,
@@ -57,6 +59,7 @@ struct Content {
     prompt: String,
     size: Size,
     seed: Option<u64>,
+    took: Option<u32>,
     texture: TextureHandle,
     back: Option<TextureHandle>,
 }
@@ -108,7 +111,8 @@ impl Gallery {
     }
 
     pub fn add(&mut self, file: Option<PathBuf>, prompt: String, size: Size, seed: Option<u64>, full: TextureHandle, before: Option<Arc<ColorImage>>) {
-        self.pictures.insert(0, Picture { file, prompt, size: Some(size), seed, full: Some(full), before, ..Default::default() });
+        let took = file.as_deref().and_then(|f| took_in(&text_in(f, "settings")?));
+        self.pictures.insert(0, Picture { file, prompt, size: Some(size), seed, took, full: Some(full), before, ..Default::default() });
         self.pictures.iter_mut().filter(|p| p.before.is_some()).skip(KEPT).for_each(|p| p.before = None);
         self.show(0);
     }
@@ -153,8 +157,8 @@ impl Gallery {
             let p = &mut self.pictures[i];
             match r.content {
                 None => p.broken = true,
-                Some(Content { prompt, size, seed, texture, back }) => {
-                    (p.prompt, p.size, p.seed) = (prompt, Some(size), seed);
+                Some(Content { prompt, size, seed, took, texture, back }) => {
+                    (p.prompt, p.size, p.seed, p.took) = (prompt, Some(size), seed, took);
                     if !r.full {
                         p.small = Some(texture);
                     } else if self.shown == Some(i) {
@@ -187,10 +191,12 @@ fn reader(ctx: egui::Context, out: Sender<Read>, full: bool) -> Sender<PathBuf> 
     let (ask, asked) = channel::<PathBuf>();
     std::thread::spawn(move || {
         for file in asked {
+            let settings = text_in(&file, "settings");
             let content = read(&file, full).map(|(size, image)| Content {
                 prompt: prompt_in(&file).unwrap_or_default(),
                 size,
-                seed: text_in(&file, "settings").and_then(|s| seed_in(&s)),
+                seed: settings.as_deref().and_then(seed_in),
+                took: settings.as_deref().and_then(took_in),
                 back: full.then(|| backdrop(&ctx, &image)),
                 texture: ctx.load_texture(file.to_string_lossy(), image, TextureOptions::LINEAR),
             });
@@ -279,6 +285,11 @@ pub fn backdrop(ctx: &egui::Context, img: &ColorImage) -> TextureHandle {
     ctx.load_texture("background", ColorImage::from_gray([sw * FINE, sh * FINE], &pixels), TextureOptions::LINEAR)
 }
 
+/// How long it took, from the same line: "..., took 72 s".
+fn took_in(settings: &str) -> Option<u32> {
+    settings.rsplit_once(", took ")?.1.split(' ').next()?.parse().ok()
+}
+
 /// The seed in the settings that the worker writes: "seed 123, 864 x 1152, ...".
 fn seed_in(settings: &str) -> Option<u64> {
     settings.strip_prefix("seed ")?.split(',').next()?.trim().parse().ok()
@@ -323,6 +334,9 @@ mod tests {
         g.show(1);
         assert_eq!(seed_in("seed 48210377, 864 x 1152, 8 steps, model a"), Some(48210377));
         assert_eq!(seed_in("upscaled"), None);
+        assert_eq!(took_in("seed 1, model a, took 72 s"), Some(72));
+        assert_eq!(took_in("seed 1, took 72 s, upscaled 2 times with b"), Some(72));
+        assert_eq!(took_in("seed 1, model a"), None);
         std::thread::sleep(std::time::Duration::from_millis(20));
         save("2.png", "newer");
         g.refresh();
