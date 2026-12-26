@@ -1293,6 +1293,7 @@ impl Model {
             Model::Krea2(k) => {
                 k.set_loras(req.loras)?;
                 k.set_boost(req.boost);
+                k.set_against(if req.vsf > 0.0 { words::against(req.negative, req.vsf) } else { Vec::new() });
                 k.set_stress(req.look);
                 k.set_variety(req.variety);
                 if let Some(r) = req.read {

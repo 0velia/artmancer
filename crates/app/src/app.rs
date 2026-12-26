@@ -42,7 +42,7 @@ const USUAL_BOOST: f64 = 1.0;
 const MOST_IMAGES: u32 = 100;
 /// Of VSF. Tried with Qwen Image 2.1: 1 does little, 12 keeps nearly everything out, 3 is enough for most things and leaves the rest alone.
 const USUAL_VSF: f64 = 3.0;
-const VSF: &str = "VSF (Value Sign Flip) keeps the things you name out of the image, like a negative prompt. It turns their meaning around inside the model, so it works with turbo models and takes no extra time.";
+const VSF: &str = "VSF (Value Sign Flip) keeps the things you name out of the image, like a negative prompt. It turns their meaning around inside the model, so it works with turbo models and takes no extra time. Each word is pushed away on its own: to avoid photos write photo, not realistic drawing, or drawings go as well.";
 const USUAL_CREATIVITY: usize = kandinsky::upscale::USUAL;
 /// How much of its work is kept. All of it is often too sharp.
 const USUAL_KANDINSKY: f32 = 0.8;
@@ -609,7 +609,7 @@ impl App {
 
     /// Whether this model can stay away from words without guidance, which takes no more time.
     fn can_flip(&self) -> bool {
-        self.family() == Family::Qwen21 && self.has_own_engine()
+        matches!(self.family(), Family::Qwen21 | Family::Krea2) && self.has_own_engine()
     }
 
     /// Another model or LoRA may need other steps.

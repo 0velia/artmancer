@@ -232,6 +232,41 @@ fn text_can_count_more() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn words_to_stay_away_from() -> Result<()> {
+    let e = data("tiny-dit-expected");
+    let mut dit = tiny(usize::MAX, 2, None)?;
+    let usual = one_step(&dit)?;
+    let mut with = |parts: &[(std::ops::Range<usize>, f64)]| {
+        dit.set_against(Some((&e["context"], parts)))?;
+        one_step(&dit)
+    };
+    // The words are there, but nothing looks at them.
+    assert!(largest_difference(&with(&[])?, &usual)? < 1e-5);
+    let (little, much) = (with(&[(0..2, 0.5)])?, with(&[(0..2, 2.0)])?);
+    assert!(largest_difference(&little, &usual)? > 1e-4);
+    assert!(largest_difference(&much, &little)? > 1e-4);
+    // With the opposite of the opposite, the same words count twice for the picture. They
+    // see just what the prompt's own do, if that is all there is.
+    let again = with(&[(0..e["context"].dim(1)?, -1.0)])?;
+    dit.set_against(None)?;
+    assert!(largest_difference(&one_step(&dit)?, &usual)? == 0.0);
+    let img = sampling::patchify(&e["noise"], 2)?;
+    let grid = (6, 4);
+    let double = largest_difference(&again, &usual)?;
+    assert!(double > 1e-4);
+    // Beside a picture to edit as well.
+    let edit = data("tiny-dit-edit-expected");
+    let latent = &edit["seen.0"];
+    let (_, _, h, w) = latent.dims4()?;
+    let seen = [Seen { tokens: sampling::patchify(latent, 2)?, grid: (h / 2, w / 2), pull: 2 }];
+    let text = dit.prepare_text(&e["context"])?;
+    let plain = dit.velocity(&img, &text, 0.7, grid, &seen)?;
+    dit.set_against(Some((&e["context"], &[])))?;
+    assert!(largest_difference(&dit.velocity(&img, &text, 0.7, grid, &seen)?, &plain)? < 1e-5);
+    Ok(())
+}
+
 /// A whole checkpoint as ComfyUI's int8 files are made, prefix and all.
 #[test]
 fn a_comfyui_int8_file_runs() -> Result<()> {

@@ -112,6 +112,10 @@ pub struct Krea2 {
     variety: f64,
     /// Words of the prompt that count more, and how much.
     stress: Option<(String, f64)>,
+    /// Words to stay away from, and how hard.
+    against: Vec<(String, f64)>,
+    /// What the text encoder made of the last ones.
+    avoided: Option<(Vec<u32>, Tensor)>,
     /// The last prompt, already read.
     read: Option<ReadPrompt>,
     /// The latents of the last pictures to edit.
@@ -146,7 +150,7 @@ impl Krea2 {
         let prompts = Prompts::new()?;
         let weights = Weights::open(&[&files.image_model])?;
         let dit = Dit::load(dit::Config::krea2(), weights, dtype, memory.squeeze, memory.resident.unwrap_or(0), device, tell)?;
-        Ok(Self { files, prompts, dit, device: device.clone(), dtype, resident: memory.resident, loras: Vec::new(), variety: 0.0, stress: None, read: None, edited: Vec::new() })
+        Ok(Self { files, prompts, dit, device: device.clone(), dtype, resident: memory.resident, loras: Vec::new(), variety: 0.0, stress: None, against: Vec::new(), avoided: None, read: None, edited: Vec::new() })
     }
 
     pub fn files(&self) -> &Files {
@@ -194,16 +198,32 @@ impl Krea2 {
         self.stress = words.filter(|(_, weight)| *weight > 1.0);
     }
 
+    /// Keeps these words out of the picture from now on, the harder the larger their weight.
+    pub fn set_against(&mut self, words: Vec<(String, f64)>) {
+        self.against = words;
+    }
+
     /// What the text encoder makes of these tokens, with the pictures in `edit` among them.
-    fn read(&mut self, ids: Vec<u32>, edit: &[Beside]) -> Result<Tensor> {
+    /// Those in `avoid` are read as well while it is there, for `avoided`.
+    fn read(&mut self, ids: Vec<u32>, edit: &[Beside], avoid: Option<Vec<u32>>) -> Result<Tensor> {
+
         let seen: Vec<u64> = edit.iter().map(|e| e.view.key()).collect();
-        let context = match self.read.take() {
-            Some(old) if old.ids == ids && old.seen == seen && old.model == self.files.text_encoder => old.context,
-            _ => {
-                self.dit.sleep()?;
-                let sights = if edit.is_empty() { Vec::new() } else { self.see(&ids, edit)? };
-                let mut w = Weights::open(&self.files.text_encoder)?;
-                TextEncoder::load(text::Config::qwen3_vl_4b(), &mut w, self.dtype, &self.device)?.encode_seeing(&ids, &sights)?
+        let old = self.read.take().filter(|old| old.ids == ids && old.seen == seen && old.model == self.files.text_encoder);
+        let avoid = avoid.filter(|ids| self.avoided.as_ref().is_none_or(|a| a.0 != *ids));
+        let context = if let (Some(old), None) = (&old, &avoid) {
+            old.context.clone()
+        } else {
+            self.dit.sleep()?;
+            let sights = if edit.is_empty() || old.is_some() { Vec::new() } else { self.see(&ids, edit)? };
+            let mut w = Weights::open(&self.files.text_encoder)?;
+            let encoder = TextEncoder::load(text::Config::qwen3_vl_4b(), &mut w, self.dtype, &self.device)?;
+            if let Some(ids) = avoid {
+                let context = encoder.encode(&ids)?;
+                self.avoided = Some((ids, context));
+            }
+            match old {
+                Some(old) => old.context,
+                None => encoder.encode_seeing(&ids, &sights)?,
             }
         };
         self.read = Some(ReadPrompt { model: self.files.text_encoder.clone(), ids, seen, context: context.clone() });
@@ -296,7 +316,14 @@ impl Krea2 {
         let over = redo.over.map(|(p, _)| self.encode(p)).transpose()?;
         // Four latent pixels for each square.
         let kept = redo.kept(over.as_ref().or(edited.first().map(|e| &e.0)), 2)?;
-        let context = self.read(ids, edit)?;
+        let against = self.against.iter().map(|(w, _)| w.as_str()).collect::<Vec<_>>().join(", ");
+        let mut places = Vec::new();
+        for (words, weight) in &self.against {
+            places.extend(self.prompts.place(&against, &[], words)?.map(|part| (part, *weight)));
+        }
+        let avoid = if places.is_empty() { None } else { Some(self.prompts.encode(&against, &[])?.0) };
+        self.dit.set_against(None)?;
+        let context = self.read(ids, edit, avoid)?;
         self.dit.rows = match &self.stress {
             Some((words, weight)) => self.prompts.place(prompt, &seen, words)?.map(|part| dit::weighted(context.dim(1).unwrap_or(0), part, *weight)),
             None => None,
@@ -307,6 +334,9 @@ impl Krea2 {
         let mut decoder = Some(Decoder::load(&mut Weights::open(&[&self.files.decoder])?, PARTS[0].0, &self.device)?);
         conv::quick(&self.device);
         self.dit.wake_ends()?;
+        if let Some((_, words)) = self.avoided.as_ref().filter(|_| !places.is_empty()) {
+            self.dit.set_against(Some((words, &places)))?;
+        }
         // Pictures to edit come along in every block.
         let known: usize = edit.iter().map(|e| e.pixels.width * e.pixels.height).sum();
         let size = self.dit.blocks().block_size();

@@ -122,18 +122,32 @@ fn places(cfg: &Config, text: usize, seen: &[Seen], grid: (usize, usize), device
     Rope::new(&Tensor::from_vec(cos, shape, device)?, &Tensor::from_vec(sin, shape, device)?, true)
 }
 
-/// Tokens that the new picture, which comes last, looks at more than once.
-struct Pull {
-    /// The first token of the new picture.
+/// Words that the new picture is turned away from.
+struct Against {
+    /// Ready for the blocks, (1, tokens, width).
+    tokens: Tensor,
+    /// Which of the tokens, and how hard.
+    parts: Vec<Stress>,
+}
+
+/// Tokens that the new picture, which comes last, looks at more than once, or whose
+/// effect on it is turned around.
+struct Pull<'a> {
+    /// How many tokens at the start belong to `against`.
+    apart: usize,
+    against: &'a [Stress],
+    /// The first token of any picture, and of the new one.
+    pictures: usize,
     new: usize,
     /// Which tokens, and how many times in all.
     parts: Vec<(Range<usize>, usize)>,
 }
 
-impl Pull {
-    /// `None` if nothing counts more than usual.
-    fn of(text: usize, seen: &[Seen]) -> Result<Option<Self>> {
-        let (mut new, mut parts) = (text, Vec::new());
+impl<'a> Pull<'a> {
+    /// `None` if nothing counts more or less than usual.
+    fn of(against: Option<&'a Against>, text: usize, seen: &[Seen]) -> Result<Option<Self>> {
+        let apart = against.map_or(Ok(0), |a| a.tokens.dim(1))?;
+        let (mut new, mut parts) = (apart + text, Vec::new());
         for s in seen {
             let part = new..new + s.tokens.dim(1)?;
             new = part.end;
@@ -141,22 +155,40 @@ impl Pull {
                 parts.push((part, s.pull));
             }
         }
-        Ok(if parts.is_empty() { None } else { Some(Self { new, parts }) })
+        let against = against.map_or(&[][..], |a| &a.parts);
+        Ok(if parts.is_empty() && apart == 0 { None } else { Some(Self { apart, against, pictures: apart + text, new, parts }) })
     }
 
     /// Attention where a token that is there twice gets exactly twice as much of it.
+    ///
+    /// The words to stay away from see themselves and the pictures, as a prompt of their
+    /// own would. Of the rest, only the new picture sees them, and takes the opposite of what
+    /// they say: Value Sign Flip (arXiv 2508.10931).
     fn attention(&self, q: &Tensor, k: &Tensor, v: &Tensor, max_scores: usize) -> Result<Tensor> {
-        let more = |t: &Tensor| -> Result<Tensor> {
-            let mut all = vec![t.clone()];
+        let end = q.dim(2)?;
+        let rows = |t: &Tensor, part: Range<usize>| t.narrow(2, part.start, part.len())?.contiguous();
+        let usual = |t: &Tensor| if self.apart == 0 { Ok(t.clone()) } else { rows(t, self.apart..end) };
+        let (usual_k, usual_v) = (usual(k)?, usual(v)?);
+        let more = |t: &Tensor, usual: &Tensor, flip: bool| -> Result<Tensor> {
+            let mut all = vec![usual.clone()];
             for (part, times) in &self.parts {
                 let part = t.narrow(2, part.start, part.len())?;
                 all.extend(std::iter::repeat_n(part, times - 1));
             }
+            for (part, weight) in self.against {
+                let part = t.narrow(2, part.start, part.len())?;
+                all.push(if flip { (part * -weight)? } else { part });
+            }
             Tensor::cat(&all, 2)
         };
-        let before = attention(&q.narrow(2, 0, self.new)?.contiguous()?, k, v, max_scores)?;
-        let new = attention(&q.narrow(2, self.new, q.dim(2)? - self.new)?.contiguous()?, &more(k)?, &more(v)?, max_scores)?;
-        Tensor::cat(&[before, new], 1)
+        let mut out = Vec::with_capacity(3);
+        if self.apart > 0 {
+            let own = |t: &Tensor| Tensor::cat(&[t.narrow(2, 0, self.apart)?, t.narrow(2, self.pictures, end - self.pictures)?], 2);
+            out.push(attention(&rows(q, 0..self.apart)?, &own(k)?, &own(v)?, max_scores)?);
+        }
+        out.push(attention(&rows(q, self.apart..self.new)?, &usual_k, &usual_v, max_scores)?);
+        out.push(attention(&rows(q, self.new..end)?, &more(k, &usual_k, false)?, &more(v, &usual_v, true)?, max_scores)?);
+        Tensor::cat(&out, 1)
     }
 }
 
@@ -326,6 +358,8 @@ pub struct Dit {
     pub boost: f64,
     /// Rows of the text to use, in this order, instead of each one once.
     pub rows: Option<Vec<u32>>,
+    /// What `set_against` got.
+    against: Option<Against>,
 }
 
 /// The rows of a text of `all`, with those in `part` used `weight` times, at least once
@@ -390,7 +424,7 @@ impl Dit {
             candle_core::bail!("the model file has parts this app does not know, such as {name}")
         }
         let ends = Ends { first, tmlp, tproj, layerwise, projector, refiner, txtnorm, txtmlp, last_norm, last_mod, last };
-        Ok(Self { cfg, device: device.clone(), dtype, ends, ends_awake: None, blocks: Stack::new(blocks, resident, device), boost: 0.0, rows: None })
+        Ok(Self { cfg, device: device.clone(), dtype, ends, ends_awake: None, blocks: Stack::new(blocks, resident, device), boost: 0.0, rows: None, against: None })
     }
 
     pub fn config(&self) -> &Config {
@@ -493,12 +527,30 @@ impl Dit {
         if self.boost != 0.0 {
             x = self.boosted(&ends, &context, &x)?;
         }
-        let [a, z] = &ends.txtmlp;
-        let x = z.forward(&a.forward(&ends.txtnorm.forward(&x)?)?.gelu()?)?;
+        let x = Self::finish(&ends, &x)?;
         match &self.rows {
             Some(rows) => x.index_select(&Tensor::new(&rows[..], x.device())?, 1),
             None => Ok(x),
         }
+    }
+
+    fn finish(ends: &Ends, x: &Tensor) -> Result<Tensor> {
+        let [a, z] = &ends.txtmlp;
+        z.forward(&a.forward(&ends.txtnorm.forward(x)?)?.gelu()?)
+    }
+
+    /// Turns new pictures away from some of the tokens of a text, the more the larger
+    /// their weight, until this is called again. The text is as for `prepare_text`.
+    pub fn set_against(&mut self, text: Option<(&Tensor, &[Stress])>) -> Result<()> {
+        self.against = match text {
+            Some((context, parts)) => {
+                let ends = self.ends()?;
+                let tokens = Self::finish(&ends, &self.fuse(&ends, &context.to_dtype(self.dtype)?)?)?;
+                Some(Against { tokens, parts: parts.to_vec() })
+            }
+            None => None,
+        };
+        Ok(())
     }
 
     /// Follows the prompt more closely: the Krea2T Enhancer by capitan01R, as it is
@@ -548,9 +600,10 @@ impl Dit {
         let vec = ends.tproj.forward(&t.gelu()?)?;
 
         let (textlen, imglen) = (text.dim(1)?, img.dim(1)?);
-        let rope = places(&self.cfg, textlen, seen, grid, &self.device)?;
-        let pull = Pull::of(textlen, seen)?;
-        let mut parts = vec![text.clone()];
+        let pull = Pull::of(self.against.as_ref(), textlen, seen)?;
+        let rope = places(&self.cfg, pull.as_ref().map_or(0, |p| p.apart) + textlen, seen, grid, &self.device)?;
+        let mut parts: Vec<Tensor> = self.against.iter().map(|a| a.tokens.clone()).collect();
+        parts.push(text.clone());
         for tokens in seen.iter().map(|s| &s.tokens).chain([img]) {
             parts.push(ends.first.forward(&tokens.to_dtype(self.dtype)?)?);
         }
