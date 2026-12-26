@@ -15,7 +15,7 @@ use crate::gallery::{self, Gallery};
 use crate::glass;
 use crate::icons::{self, Icon};
 use crate::models::{self, Family, Found, Part};
-use crate::costume::{Outfit, Recipe};
+use crate::costume::{Outfit, Recipe, Whom};
 use crate::gambit::{Card, Gambit};
 use crate::person::{Character, Panel};
 use crate::quips;
@@ -696,14 +696,16 @@ impl App {
             self.gambit.play(self.turn.0 as usize - 1);
         }
         let as_it_is = self.enhanced.as_ref() == Some(&self.prompt) && self.idea.is_none();
-        let own = self.settings.character.outfit.as_ref();
-        if own.is_some_and(Outfit::is_any) && self.outfit() == own && !as_it_is {
-            self.character.roll_outfit(&mut self.settings.character);
+        if self.has_person() && self.settings.character.every && !as_it_is {
+            self.character.roll(&mut self.settings.character);
             self.forget_enhanced();
             self.save_settings();
         }
-        if self.has_person() && self.settings.character.every && !as_it_is {
-            self.character.roll(&mut self.settings.character);
+        // After the person, whom it has to suit.
+        let own = self.settings.character.outfit.as_ref();
+        if own.is_some_and(Outfit::is_any) && self.outfit() == own && !as_it_is {
+            self.character.whom = self.whom();
+            self.character.roll_outfit(&mut self.settings.character);
             self.forget_enhanced();
             self.save_settings();
         }
@@ -1342,6 +1344,17 @@ impl App {
             style: self.style().map(|s| s.id.clone()),
         };
         serde_json::to_string(&recipe).unwrap_or_default()
+    }
+
+    /// What the RefMod in use says about its character.
+    fn refmod_whom(&self) -> Option<Whom> {
+        self.refmod().filter(|_| self.refmod_pictures() > 0).and_then(|r| r.whom)
+    }
+
+    /// Whom a random outfit has to suit, unless anybody may wear anything.
+    fn whom(&self) -> Option<Whom> {
+        let who = &self.settings.character;
+        self.refmod_whom().or_else(|| who.whom_now(self.own_words())).filter(|_| !who.mixed)
     }
 
     /// The character of the RefMod in use, which the prompt has to name.
@@ -2492,8 +2505,11 @@ impl App {
         ui.add_space(14.0);
         let shown = self.styles.as_ref().map(|p| p.matching(&self.library, &self.settings.favourite_styles)).filter(|s| !s.is_empty());
         let styles = shown.unwrap_or_else(|| self.library.styles.clone());
-        let whom = self.refmod().filter(|_| self.refmod_pictures() > 0).and_then(|r| r.whom);
-        self.gambit.show(ui, &styles, &self.lists, &self.settings.character, self.idea.as_ref().unwrap_or(&self.prompt), whom);
+        let (whom, mixed) = (self.refmod_whom(), self.settings.character.mixed);
+        self.gambit.show(ui, &styles, &self.lists, &mut self.settings.character, self.idea.as_ref().unwrap_or(&self.prompt), whom);
+        if self.settings.character.mixed != mixed {
+            self.save_settings();
+        }
     }
 
     fn upscale_choices(&mut self, ui: &mut egui::Ui) {
@@ -3367,6 +3383,7 @@ impl App {
         let mut who = self.settings.character.clone();
         let open = !self.writing();
         self.character.known = self.refmod_name().is_some();
+        self.character.whom = self.whom();
         if self.character.known {
             ui.label(theme::muted("Your RefMod brings the face and the age. The rest is up to you."));
             ui.add_space(6.0);

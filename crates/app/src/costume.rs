@@ -399,19 +399,21 @@ impl Outfit {
         Outfit { kind, wish, name, seed }
     }
 
-    /// Any that is made for them, or for everyone.
-    pub fn any_for(kind: Kind, whom: Option<Whom>, not: &mut Vec<String>) -> Self {
-        let any = |not: &mut Vec<String>| Self::new(kind, Wish::Any(None), new_seed(), not);
+    /// Any from all or from one group that is made for them, or for everyone. A group without
+    /// one gives whatever it has.
+    pub fn any_for(kind: Kind, group: Option<String>, whom: Option<Whom>, not: &mut Vec<String>) -> Self {
+        let any = |not: &mut Vec<String>| Self::new(kind, Wish::Any(group.clone()), new_seed(), not);
         let Some(whom) = whom else { return any(not) };
-        let mut left: Vec<_> = kind.all().iter().filter(|c| c.has_for(whom) && !not.contains(&c.name)).collect();
+        let all: Vec<_> = kind.all().iter().filter(|c| group.as_ref().is_none_or(|g| c.group() == g) && c.has_for(whom)).collect();
+        let mut left: Vec<_> = all.iter().filter(|c| !not.contains(&c.name)).collect();
         if left.is_empty() {
-            not.retain(|n| kind.all().iter().all(|c| c.name != *n));
-            left = kind.all().iter().filter(|c| c.has_for(whom)).collect();
+            not.retain(|n| all.iter().all(|c| c.name != *n));
+            left = all.iter().collect();
         }
         let Some(c) = left.get(crate::lists::dice(new_seed())(left.len())) else { return any(not) };
         not.push(c.name.clone());
         // The seed decides which version it is, and some have one for each.
-        let one = || Outfit { kind, wish: Wish::Any(None), name: c.name.clone(), seed: new_seed() };
+        let one = || Outfit { kind, wish: Wish::Any(group.clone()), name: c.name.clone(), seed: new_seed() };
         (0..200).map(|_| one()).find(|o| o.suits(Some(whom))).unwrap_or_else(one)
     }
 
@@ -421,9 +423,11 @@ impl Outfit {
         who.is_empty() || whom.is_none_or(|w| who == w.mark())
     }
 
-    /// The next one, if chance decides.
-    pub fn roll(&mut self, seed: u32, not: &mut Vec<String>) {
-        *self = Self::new(self.kind, self.wish.clone(), seed, not);
+    /// The next one for them, if chance decides.
+    pub fn roll(&mut self, whom: Option<Whom>, not: &mut Vec<String>) {
+        if let Wish::Any(group) = &self.wish {
+            *self = Self::any_for(self.kind, group.clone(), whom, not);
+        }
     }
 
     /// Stays as it is now.
@@ -489,8 +493,16 @@ mod tests {
             for (whom, other) in [(Whom::Woman, "m"), (Whom::Man, "f")] {
                 let mut not = Vec::new();
                 for _ in 0..300 {
-                    let o = Outfit::any_for(kind, Some(whom), &mut not);
+                    let o = Outfit::any_for(kind, None, Some(whom), &mut not);
                     assert!(o.worn().who != other, "{}", o.name);
+                }
+                // The same within a group, for as long as the group is still the wish.
+                for group in kind.groups().iter().filter(|g| kind.all().iter().any(|c| c.group() == *g && c.has_for(whom))) {
+                    let mut o = Outfit::any_for(kind, Some(group.clone()), Some(whom), &mut not);
+                    for _ in 0..40 {
+                        o.roll(Some(whom), &mut not);
+                        assert!(o.worn().who != other && o.wish == Wish::Any(Some(group.clone())), "{}", o.name);
+                    }
                 }
             }
         }

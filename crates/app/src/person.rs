@@ -149,6 +149,8 @@ pub struct Character {
     pub outfit: Option<Outfit>,
     /// Without naming who it is from, as long as there is somebody to wear it.
     pub only_costume: bool,
+    /// Whether chance may bring outfits for the other gender, here and on Gambit's cards.
+    pub mixed: bool,
     /// Names that the user typed, because they are in no list.
     pub own: Vec<(Kind, String)>,
 }
@@ -156,7 +158,7 @@ pub struct Character {
 impl Default for Character {
     fn default() -> Self {
         let picks = FIRST.map(|k| (k.to_string(), Pick::Random)).into();
-        Character { on: false, every: false, order: Order { picks, seed: new_seed().into(), ..Order::default() }, outfit: None, only_costume: true, own: Vec::new() }
+        Character { on: false, every: false, order: Order { picks, seed: new_seed().into(), ..Order::default() }, outfit: None, only_costume: true, mixed: false, own: Vec::new() }
     }
 }
 
@@ -234,14 +236,17 @@ impl Character {
     /// Whom the cards should bring costumes for: the described person, or whoever is in the
     /// prompt.
     pub fn whom(&self, words: &str) -> Option<Whom> {
-        if !self.on {
-            return Whom::in_words(words);
-        }
-        match self.order.picks.get("gender")? {
-            Pick::Fixed(gender) => Whom::called(gender),
-            // Another one for each image.
-            Pick::Random if self.every => None,
-            Pick::Random => Whom::called(self.order.person().get("gender")?),
+        // Another one for each image.
+        let open = self.on && self.every && self.order.picks.get("gender") == Some(&Pick::Random);
+        if open { None } else { self.whom_now(words) }
+    }
+
+    /// The same for the next image alone, once it is known who is in it.
+    pub fn whom_now(&self, words: &str) -> Option<Whom> {
+        match self.order.picks.get("gender").filter(|_| self.on) {
+            None => Whom::in_words(words),
+            Some(Pick::Fixed(gender)) => Whom::called(gender),
+            Some(Pick::Random) => Whom::called(self.order.person().get("gender")?),
         }
     }
 
@@ -299,6 +304,8 @@ pub struct Panel {
     worn: Vec<String>,
     /// A RefMod brings the face.
     pub known: bool,
+    /// Whom a random outfit is for.
+    pub whom: Option<Whom>,
 }
 
 impl Panel {
@@ -322,7 +329,7 @@ impl Panel {
     /// Another outfit, if chance decides.
     pub fn roll_outfit(&mut self, who: &mut Character) {
         if let Some(o) = &mut who.outfit {
-            o.roll(new_seed(), &mut self.worn);
+            o.roll(self.whom, &mut self.worn);
         }
     }
 
@@ -349,6 +356,14 @@ impl Panel {
     pub fn show(&mut self, ui: &mut egui::Ui, who: &mut Character, text: &str) {
         const TEXT: f32 = 128.0;
         self.outfits(ui, who);
+        if who.outfit.as_ref().is_some_and(Outfit::is_any) {
+            ui.horizontal(|ui| {
+                let hint = "Chance only brings outfits for a man when a man is in the image, or for everyone. The same goes for women. It goes by your RefMod, then the gender below, then your prompt. Off, anybody wears anything. Also for the cards of Gambit.";
+                let mut fitting = !who.mixed;
+                switch(ui, &mut fitting, true, "Match outfits to gender", "Match outfits to gender").on_hover_text(hint);
+                who.mixed = !fitting;
+            });
+        }
         ui.horizontal(|ui| {
             let hint = "Takes the clothes and leaves out who they belong to, so that whoever is in your prompt, your RefMod or your loaded image keeps their own look. Off: they turn into that character. Also for the cards of Gambit. With nobody to dress, you always get the whole character.";
             switch(ui, &mut who.only_costume, true, "Only the costume", "Only the costume").on_hover_text(hint);
@@ -426,7 +441,7 @@ impl Panel {
                         }
                         None => {
                             if icon_button(ui, "Another one for every image", &icons::DICE).clicked() {
-                                who.outfit = Some(Outfit::new(kind, Wish::Any(None), new_seed(), &mut self.worn));
+                                who.outfit = Some(Outfit::any_for(kind, None, self.whom, &mut self.worn));
                             }
                         }
                     }
@@ -434,7 +449,10 @@ impl Panel {
                         let (text, ink) = now.as_ref().map_or(("None", theme::MUTED), |o| (o.name.as_str(), theme::TEXT));
                         let button = dropdown(ui, text, ink);
                         if let Some(wish) = self.outfit_list(&button, kind, now.as_ref(), &mut who.own) {
-                            who.outfit = wish.map(|w| Outfit::new(kind, w, new_seed(), &mut self.worn));
+                            who.outfit = wish.map(|w| match w {
+                                Wish::Any(group) => Outfit::any_for(kind, group, self.whom, &mut self.worn),
+                                this => Outfit::new(kind, this, new_seed(), &mut self.worn),
+                            });
                         }
                         button.on_hover_text(hint);
                     });
@@ -740,6 +758,12 @@ mod tests {
         who.outfit = Some(own.clone());
         assert!(who.on_card(Some(&card)) == Some(&own) && who.on_card(None) == Some(&own));
         assert_eq!(who.card_name().as_deref(), Some("Geisha"));
+        // A random gender is only known once it is clear who comes next. Without one, the
+        // prompt says it.
+        who.every = true;
+        assert!(who.whom("a man").is_none() && who.whom_now("a man") == Whom::called(&who.order.person()["gender"]));
+        who.order.picks.clear();
+        assert_eq!((who.whom("a man"), who.whom_now("a man")), (Some(Whom::Man), Some(Whom::Man)));
         // Any at all is what the cards are for.
         who.outfit = Some(Outfit::new(Kind::Archetype, Wish::Any(None), 1, &mut Vec::new()));
         assert!(who.on_card(Some(&card)) == Some(&card));

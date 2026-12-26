@@ -106,8 +106,6 @@ pub struct Gambit {
     /// Whom the costumes are for, and what that was read from.
     whom: Option<Whom>,
     read: Option<(String, Character, Option<Whom>)>,
-    /// Any costume for anybody.
-    mixed: bool,
     /// A card came back, so the table should be in sight.
     look: bool,
 }
@@ -196,8 +194,8 @@ impl Gambit {
             };
             let who = match (idea, deck) {
                 (Some(idea), _) => Who::Idea(idea),
-                (None, Deck::Only(kind)) => Who::Outfit(Outfit::any_for(kind, self.whom, &mut self.used)),
-                (None, _) => Who::Outfit(Outfit::any_for(Kind::Archetype, self.whom, &mut self.used)),
+                (None, Deck::Only(kind)) => Who::Outfit(Outfit::any_for(kind, None, self.whom, &mut self.used)),
+                (None, _) => Who::Outfit(Outfit::any_for(Kind::Archetype, None, self.whom, &mut self.used)),
             };
             self.cards.push(Card { who, style, picked: false, picture: None });
         }
@@ -236,12 +234,12 @@ impl Gambit {
         if self.read.as_ref().is_some_and(|(w, c, s)| w == words && *c == who && *s == shown) {
             return;
         }
-        self.whom = shown.or_else(|| who.whom(words)).filter(|_| !self.mixed);
+        self.whom = shown.or_else(|| who.whom(words)).filter(|_| !who.mixed);
         self.read = Some((words.into(), who, shown));
         for card in self.cards.iter_mut().filter(|c| !c.picked) {
             if let Who::Outfit(o) = &mut card.who {
                 if !o.suits(self.whom) {
-                    *o = Outfit::any_for(o.kind, self.whom, &mut self.used);
+                    *o = Outfit::any_for(o.kind, None, self.whom, &mut self.used);
                     // It may show what was made with the one before.
                     card.picture = None;
                 }
@@ -250,7 +248,7 @@ impl Gambit {
     }
 
     /// `words` are the user's own.
-    pub fn show(&mut self, ui: &mut egui::Ui, styles: &[&'static Style], lists: &Lists, who: &Character, words: &str, shown: Option<Whom>) {
+    pub fn show(&mut self, ui: &mut egui::Ui, styles: &[&'static Style], lists: &Lists, who: &mut Character, words: &str, shown: Option<Whom>) {
         const HEAD: f32 = 36.0;
         const GAP: f32 = 6.0;
         // Not while they are being used.
@@ -273,7 +271,7 @@ impl Gambit {
                 title_place.on_hover_text("Just for giggles and awe. Type only what you want to see, such as \"2 robots, a duck\", or nothing at all, and pick cards. Each makes one image: its character's clothes on whoever is in your prompt, in its style.");
                 ui.add_space(6.0);
                 ui.label(theme::muted("Pick one or more from"));
-                self.decks(ui, idle, styles, lists);
+                self.decks(ui, idle, styles, lists, &mut who.mixed);
             });
         });
         if who.for_cards() {
@@ -319,18 +317,17 @@ impl Gambit {
         }
     }
 
-    fn decks(&mut self, ui: &mut egui::Ui, idle: bool, styles: &[&'static Style], lists: &Lists) {
+    fn decks(&mut self, ui: &mut egui::Ui, idle: bool, styles: &[&'static Style], lists: &Lists, mixed: &mut bool) {
         let mut new = None;
         ui.add_enabled_ui(idle, |ui| {
             let button = dropdown(ui, self.deck.name(), theme::TEXT);
             egui::Popup::menu(&button).align(egui::RectAlign::BOTTOM_START).gap(6.0).show(|ui| {
                 ui.set_width(300.0);
                 ui.spacing_mut().item_spacing.y = 2.0;
-                let mut fitting = !self.mixed;
+                let mut fitting = !*mixed;
                 let hint = "With a woman in your prompt, or as your character, the cards only bring costumes for women and for everyone. The same goes for men. Off, anybody wears anything.";
                 if switch(ui, &mut fitting, true, "Match outfits to gender", "Match outfits to gender").on_hover_text(hint).changed() {
-                    // Read again, with the next look.
-                    (self.mixed, self.read) = (!fitting, None);
+                    *mixed = !fitting;
                 }
                 egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                     let decks = [Deck::All, Deck::Only(Kind::Archetype), Deck::Only(Kind::Cosplay)];
