@@ -4,6 +4,7 @@
 
 use std::time::Instant;
 
+use candle_core::quantized::GgmlDType;
 use candle_core::{Device, Error, Result};
 use krea2::gpu;
 use krea2::pipeline::{Files, Krea2, Memory};
@@ -22,7 +23,7 @@ fn main() -> Result<()> {
     let mut krea = None;
     let mut qwen = None;
     match kind.as_str() {
-        "krea" => krea = Some(Krea2::load(files, Memory { squeeze: None, resident: None }, &device, |_| ())?),
+        "krea" => krea = Some(Krea2::load(files, Memory { squeeze: Some(GgmlDType::Q8_0), resident: None }, &device, |_| ())?),
         _ => qwen = Some(QwenImage21::load(files, &device, |_| ())?),
     }
     let pace = if number(steps)? > 12 { Pace::Usual } else { Pace::Turbo };
