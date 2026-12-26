@@ -443,6 +443,11 @@ fn enlarge(upscaler: &mut Upscaling, picture: PathBuf, how: &Upscale, stop: &Ato
     Ok(done_from(img.into_raw(), size, done(p.rgb, Size { w: p.width as u32, h: p.height as u32 }, prompt, &settings, None)))
 }
 
+/// `gallery::took_in` reads it.
+fn took(start: Instant) -> String {
+    format!(", took {:.0} s", start.elapsed().as_secs_f32())
+}
+
 fn upscale_note(how: &Upscale) -> String {
     format!(", upscaled {} times with {}", how.times, models::name(&how.files.model))
 }
@@ -763,6 +768,7 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
         match upscaled(upscaler, &p.rgb, size, &how, seed, stop, tell) {
             Ok(Some(large)) => {
                 settings += &upscale_note(&how);
+                settings += &took(start);
                 let news = done(large.rgb, Size { w: large.width as u32, h: large.height as u32 }, prompt, &settings, remark);
                 return Ok(done_from(p.rgb, size, news));
             }
@@ -776,6 +782,7 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
             }
         }
     }
+    settings += &took(start);
     Ok(done(p.rgb, size, prompt, &settings, remark))
 }
 
