@@ -101,6 +101,15 @@ impl Family {
         title.strip_suffix(" model").unwrap_or(title)
     }
 
+    /// What it can do with pictures of the user.
+    pub fn takes(self) -> &'static str {
+        match self {
+            Family::Krea2 => "Edit with a LoRA, Remix",
+            Family::Moss | Family::ZImage => "Remix",
+            Family::Qwen21 | Family::Klein4 | Family::Klein9 => "Edit, RefMods, Remix",
+        }
+    }
+
     /// Whether it can change pictures by itself. Krea 2 needs a LoRA, see `edits_with`.
     pub fn edits(self) -> bool {
         self == Family::Qwen21 || self.is_klein()

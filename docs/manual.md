@@ -67,7 +67,7 @@ Not happy with it? Press Generate again. You get another image from the same wor
 
 ## Which model for what
 
-Choose it in the **Model** line at the top. It offers the ones you have files for. LoRAs, text encoders and VAEs follow by themselves, so you only see what fits. If you have several files of the same model, choose one under **Advanced, Model file**. That list has a search box, and a star keeps your favourites on top.
+Choose it in the **Model** line at the top. It offers the ones you have files for, and says for each whether it can edit, take RefMods, or remix. LoRAs, text encoders and VAEs follow by themselves, so you only see what fits. If you have several files of the same model, choose one under **Advanced, Model file**. That list has a search box, and a star keeps your favourites on top.
 
 | Model | Good for | Edits images |
 |---|---|---|

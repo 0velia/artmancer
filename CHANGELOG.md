@@ -4,7 +4,7 @@ Every version that is sent out for testing gets its own number. It is in the win
 
 ## 0.28.0
 
-- The model has a line of its own at the top. Choose Krea 2, Qwen Image 2.1, FLUX.2 Klein, Z-Image or MOSS-Image there, and you only see the LoRAs, model files, text encoders and VAEs made for it
+- The model has a line of its own at the top. Choose Krea 2, Qwen Image 2.1, FLUX.2 Klein, Z-Image or MOSS-Image there, and you only see the LoRAs, model files, text encoders and VAEs made for it. The menu says for each one whether it can edit, take RefMods, or remix
 
 ## 0.27.1
 

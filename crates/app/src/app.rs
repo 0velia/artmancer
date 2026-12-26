@@ -1093,7 +1093,10 @@ impl App {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let there: Vec<_> = Family::ALL.into_iter().filter(|f| self.chosen(f.parts()[0]).is_some()).collect();
                 for f in &there {
-                    if ui.selectable_label(*f == now, f.name()).clicked() {
+                    let row = ui.selectable_label(*f == now, f.name());
+                    let ink = if *f == now { theme::INK } else { theme::YELLOW };
+                    ui.painter().text(row.rect.right_center() - Vec2::new(10.0, 0.0), Align2::RIGHT_CENTER, f.takes(), FontId::proportional(13.0), ink);
+                    if row.clicked() {
                         wanted = Some(*f);
                     }
                     ui.horizontal(|ui| {
