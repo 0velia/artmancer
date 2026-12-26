@@ -1270,6 +1270,12 @@ impl App {
 
     /// How many times the words of the style count.
     fn style_strength(&self) -> f64 {
+        let strength = self.chosen_style_strength();
+        // More of it, and whoever is in the prompt doesn't make it into the picture.
+        if self.gambit.played().is_some() { strength.min(USUAL_STYLE) } else { strength }
+    }
+
+    fn chosen_style_strength(&self) -> f64 {
         match self.family() {
             Family::Krea2 => self.settings.style_strength.unwrap_or(USUAL_STYLE),
             // Not tried enough to be more from the start.
@@ -3100,7 +3106,7 @@ impl App {
                 if !self.has_own_engine() {
                     return;
                 }
-                let mut strength = self.style_strength();
+                let mut strength = self.chosen_style_strength();
                 ui.spacing_mut().slider_width = 128.0;
                 ui.spacing_mut().interact_size.y = 28.0;
                 let slider = rail(ui, egui::Slider::new(&mut strength, 1.0..=5.0).step_by(0.5).fixed_decimals(1));

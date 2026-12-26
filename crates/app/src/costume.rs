@@ -154,6 +154,7 @@ impl Worn {
     pub fn costume(&self, words: &str) -> String {
         let words = words.trim().trim_end_matches(['.', ',']);
         let words = if words.is_empty() { "someone" } else { words };
+        let words = &listed(words);
         if self.wears.is_empty() {
             return format!("{words}, {}wearing the costume of {}", each(words), self.said);
         }
@@ -197,6 +198,15 @@ fn each(words: &str) -> &'static str {
     const MANY: [&str; 14] = ["and", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "some", "several", "many", "with"];
     let is_many = |w: &str| MANY.contains(&w.to_lowercase().as_str()) || w.parse::<u32>().is_ok_and(|n| (2..100).contains(&n));
     if words.contains(',') || words.split(|c: char| !c.is_alphanumeric()).any(is_many) { "each of them " } else { "" }
+}
+
+/// `2 robots, a duck` as `2 robots and a duck`, which models are more likely to count.
+fn listed(words: &str) -> String {
+    let short = words.split(',').all(|w| (1..=4).contains(&w.split_whitespace().count()));
+    match words.rsplit_once(',') {
+        Some((first, last)) if short && !words.contains(" and ") => format!("{} and {}", first.trim(), last.trim()),
+        _ => words.into(),
+    }
 }
 
 /// Without the parts of a description that are about the body below.
@@ -305,7 +315,8 @@ mod tests {
         assert_eq!(w.costume("a duck"), "a duck, wearing the costume of my own hero");
         let w = Worn::new(Kind::Cosplay, &Wish::This("Chun-Li".into()), 1, &mut not);
         assert!(w.costume("a duck.").starts_with("a duck, wearing ") && !w.costume("a duck").contains("Chun"));
-        assert!(w.costume("2 robots, a duck").starts_with("2 robots, a duck, each of them wearing "));
+        assert!(w.costume("2 robots, a duck").starts_with("2 robots and a duck, each of them wearing "));
+        assert_eq!(listed("a cat on a roof at night, in the rain, with a hat"), "a cat on a roof at night, in the rain, with a hat");
         assert!(w.costume("").starts_with("someone wearing "));
         assert_eq!(clothes("a crisp robe over smooth, flawless blue skin, a belt, with long dark hair, and a ribbon in the hair"), "a crisp robe, a belt, and a ribbon in the hair");
     }
