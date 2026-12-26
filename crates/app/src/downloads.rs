@@ -36,6 +36,8 @@ const FLUX2_VAE: (Part, &str, u64, &str) = (Part::MossDecoder, "vae/flux2-vae.sa
 const Z_IMAGE: (&str, &str) = ("Comfy-Org/z_image_turbo", "6fc90a3b1b653e935a0d175e260736de25b84df5");
 const QWEN3: (Part, &str, u64, &str) = (Part::ZImageText, "split_files/text_encoders/qwen_3_4b_fp8_mixed.safetensors", 5_631_994_051, "72450b19758172c5a7273cf7de729d1c17e7f434a104a00167624cba94f68f15");
 
+const FLUX1_VAE: (Part, &str, u64, &str) = (Part::ZImageDecoder, "split_files/vae/ae.safetensors", 335_304_388, "afc8e28272cd15db3919bacdb6918ce9c1ed22e96cb12c4d5ed0fba823529e38");
+
 /// Files that some of the sets take from the page of another one.
 fn page_of(part: Part) -> Option<(&'static str, &'static str)> {
     match part {
@@ -49,7 +51,7 @@ fn remote(&(part, path, size, sha256): &(Part, &str, u64, &str)) -> RemoteFile {
     RemoteFile { path: path.into(), size, sha256: sha256.into(), elsewhere: page_of(part).map(|(r, c)| (r.into(), c.into())), url: None }
 }
 
-const SETS: [Set; 8] = [
+const SETS: [Set; 9] = [
     Set {
         name: "Krea 2 Turbo",
         what: "Everything to make images: model, text encoder and VAE",
@@ -81,7 +83,7 @@ const SETS: [Set; 8] = [
         repo: Z_IMAGE.0,
         commit: Z_IMAGE.1,
         files: &[
-            (Part::ZImageDecoder, "split_files/vae/ae.safetensors", 335_304_388, "afc8e28272cd15db3919bacdb6918ce9c1ed22e96cb12c4d5ed0fba823529e38"),
+            FLUX1_VAE,
             QWEN3,
             (Part::ZImage, "split_files/diffusion_models/z_image_turbo_int8_convrot.safetensors", 6_201_001_296, "be517ebd47c912a5626a588e1aeea43e6be4a43c0cdcd2b48a2a780d9f358635"),
         ],
@@ -140,6 +142,17 @@ const SETS: [Set; 8] = [
             (Part::Upscaler, "diffusion_models/seedvr2_7b_sharp_int8_convrot.safetensors", 8_334_897_976, "db48be2f1cc7e36b01a2aa529810f5d9c6a971edd29be225cf1b0eb18d51c366"),
         ],
     },
+    Set {
+        name: "Kandinsky ImageSR 2.0",
+        what: "For Upscale, 2 or 4 times. You choose how much detail it may invent",
+        licence: ("MIT, free for any use", "https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0"),
+        repo: "kandinskylab/Kandinsky-ImageSR-2.0-INT8-ConvRot",
+        commit: "5e70a96166b13154cad9f773d1fc3d66a27f3946",
+        files: &[
+            FLUX1_VAE,
+            (Part::Kandinsky, "Kandinsky-ImageSR-2.0-INT8-ConvRot.safetensors", 4_002_479_920, "0235bdb16fa3c6c1169975b247f70f52127ceecae76b58399955a2172ddaf084"),
+        ],
+    },
 ];
 
 /// The one that is running, or ended without being finished. One at a time is as
@@ -180,6 +193,9 @@ impl App {
                         let of = Family::ALL.into_iter().find(|k| files.iter().any(|f| f.0 == k.parts()[0]));
                         self.settings.family = of.unwrap_or(self.settings.family);
                     }
+                }
+                if SETS[*i].files.iter().any(|f| f.0 == Part::Kandinsky) {
+                    self.settings.kandinsky = true;
                 }
                 self.save_settings();
                 self.downloads.now = None;

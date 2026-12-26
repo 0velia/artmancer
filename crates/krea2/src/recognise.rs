@@ -27,6 +27,8 @@ pub enum Part {
     Upscaler,
     /// The autoencoder that belongs to it.
     UpscalerVae,
+    /// Kandinsky ImageSR 2.0, which does the same. Its VAE is that of Z-Image.
+    Kandinsky,
     /// MOSS-Image, or a model made from it.
     Moss,
     /// Qwen3.5 9B, which reads prompts for MOSS-Image, and can write them too.
@@ -147,6 +149,11 @@ pub fn recognise(path: &Path) -> Result<Option<Part>> {
     }
     if after(&model, "blocks.0.attn.proj_qkv.vid.weight") == Some(vec![9216, 3072]) && after(&model, "vid_in.proj.weight") == Some(vec![3072, 132]) {
         return Ok(Some(Part::Upscaler));
+    }
+    if shape("visual_transformer_blocks.0.xattn_bias_table").is_some() {
+        // There are smaller ones too, which need other code.
+        let known = shape("visual_transformer_blocks.49.feed_forward.in_layer.weight") == Some(vec![10240, 2560]);
+        return Ok(known.then_some(Part::Kandinsky));
     }
     if shape("decoder.up_blocks.0.upsamplers.0.upscale_conv.weight") == Some(vec![4096, 512, 1, 1, 1]) {
         return Ok(Some(Part::UpscalerVae));

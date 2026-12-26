@@ -26,7 +26,7 @@ Artmancer makes and edits images on your own Windows PC. It's a native program w
 
 - **Images from words** with Krea 2, FLUX.2 Klein, Z-Image, Qwen Image 2.1 and MOSS-Image, up to 4 megapixels, also with your own LoRAs
 - **Edits images**: say what should change, combine several images, or paint over the part to change (Qwen Image 2.1, FLUX.2 Klein, and Krea 2 with an editing LoRA)
-- **Upscales** to 2 or more times the size, with SeedVR2
+- **Upscales** to 2 or more times the size, with SeedVR2 or Kandinsky ImageSR 2.0
 - **Writes better prompts** from a few words or from a picture, with a language model that also runs on your PC
 - **Several images with one press**: 2, 4, 8 or 20, each with its own seed
 - **Remixes images**: image to image with a denoise slider, and painting over a part, with every model
@@ -85,6 +85,7 @@ Artmancer comes without any models. Settings, Downloads gets them from their pag
 | Qwen Image 2.1 Turbo | Editing, posters, writing in images | 17.3 GB | Not for commercial use |
 | MOSS-Image | Photos that look like snapshots | 15.5 GB | Apache 2.0 |
 | SeedVR2 7B | Upscaling | 8.8 GB | Apache 2.0 |
+| Kandinsky ImageSR 2.0 | Upscaling, with a slider for new details | 4.3 GB | MIT |
 
 Models that share files download them only once. Each model's licence and rules apply to you and to what you make with it. Krea 2 is licensed under the Krea 2 Community License Agreement. For more information, visit https://krea.ai/krea-2-licensing. What it must not be used for is in [Krea's use policy](https://krea.ai/krea-2-use-policy).
 

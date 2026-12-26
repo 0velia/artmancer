@@ -291,10 +291,11 @@ The second step can't spoil the first one, and you can add as many steps as you 
 
 ## Upscaling
 
-Switch on **Upscale** to make every new image larger and sharper. It needs SeedVR2 7B, which is on the Downloads page.
+Switch on **Upscale** to make every new image larger and sharper. It needs an upscaler from the Downloads page: SeedVR2 7B or Kandinsky ImageSR 2.0.
 
 - 2× is the usual choice. Up to 8× is possible, but very large images take long and may be too much for your card. If it fails, you keep the normal image.
-- **Photo** suits most images, **Illustration** drawings and clear lines. The choice appears when you have both SeedVR2 7B and SeedVR2 7B sharp.
+- **Photo** suits most images, **Illustration** drawings and clear lines. They are SeedVR2 7B and SeedVR2 7B sharp, and the choice appears when you have both.
+- **Kandinsky** makes images 2 or 4 times as large. With **Creativity**, from 0 to 8, you choose how much detail it may invent. 4 is usual. Take 0 to 2 for small writing and for faces that must stay the same, and more for a soft or poor image. The same image and number always give the same result.
 - For an image you already have, right-click it and choose **Upscale**.
 
 To save time, look for a good image with Upscale off, then upscale only that one. **Preview**, then **Compare**, shows before and after of an image you have just upscaled.

@@ -204,6 +204,7 @@ dependencies = [
  "download",
  "eframe",
  "image",
+ "kandinsky",
  "krea2",
  "png",
  "rfd",

@@ -37,6 +37,7 @@ use crate::worker::{
 /// What Krea 2 Turbo was made for.
 /// The strength that Pixaroma's node starts with.
 const USUAL_BOOST: f64 = 1.0;
+const USUAL_CREATIVITY: usize = kandinsky::upscale::USUAL;
 /// How many times the words of a style count.
 const USUAL_STYLE: f64 = 2.0;
 const USUAL_VARIETY: f64 = 0.5;
@@ -629,7 +630,7 @@ impl App {
                 self.notice = Some("Still looking for the upscaler. Your image starts as soon as it is found.".into());
                 return;
             }
-            self.notice = Some("Not upscaled, because SeedVR2 7B or its VAE was not found. Settings can download them.".into());
+            self.notice = Some("Not upscaled, because the upscaler or its VAE was not found. Settings can download them.".into());
         }
         if self.enhances() && self.enhanced.as_ref() != Some(&self.prompt) {
             return self.enhance(true);
@@ -751,12 +752,33 @@ impl App {
     }
 
     fn times(&self) -> u32 {
-        self.settings.times.clamp(2, 8)
+        match self.settings.times.clamp(2, 8) {
+            2 => 2,
+            _ if self.with_kandinsky() => 4,
+            n => n,
+        }
+    }
+
+    /// Whether Kandinsky makes pictures larger, and not SeedVR2.
+    fn with_kandinsky(&self) -> bool {
+        self.has_own_engine() && self.chosen(Part::Kandinsky).is_some() && (self.settings.kandinsky || self.chosen(Part::Upscaler).is_none())
+    }
+
+    /// Kandinsky was made with the official one. For Z-Image, people also use changed ones.
+    fn plain_flux1_vae(&self) -> Option<&PathBuf> {
+        let plain = |f: &&PathBuf| models::name(f).eq_ignore_ascii_case("ae");
+        self.found.all(Part::ZImageDecoder).iter().find(plain).or(self.chosen(Part::ZImageDecoder))
+    }
+
+    fn creativity(&self) -> usize {
+        self.settings.creativity.unwrap_or(USUAL_CREATIVITY)
     }
 
     fn upscale_by(&self, times: u32) -> Option<Upscale> {
-        let (model, vae) = (self.chosen(Part::Upscaler)?.clone(), self.chosen(Part::UpscalerVae)?.clone());
-        Some(Upscale { files: seedvr2::upscale::Files { model, vae }, times })
+        let kandinsky = self.with_kandinsky();
+        let (model, vae) = if kandinsky { (Part::Kandinsky, self.plain_flux1_vae()?) } else { (Part::Upscaler, self.chosen(Part::UpscalerVae)?) };
+        let files = seedvr2::upscale::Files { model: self.chosen(model)?.clone(), vae: vae.clone() };
+        Some(Upscale { files, creativity: kandinsky.then(|| self.creativity()), times })
     }
 
     /// Makes a full prompt out of a few words, and perhaps the picture after it.
@@ -1594,6 +1616,8 @@ impl App {
                 for (part, title, wanted) in models::KINDS.into_iter().filter(|k| k.0 != Part::UpscalerVae) {
                     let supported = if part == Part::Upscaler {
                         caps.upscale
+                    } else if part == Part::Kandinsky {
+                        self.has_own_engine()
                     } else if part == Part::Writer {
                         caps.enhance
                     } else {
@@ -1981,9 +2005,16 @@ impl App {
 
     /// How many times. False when files are missing.
     fn upscale_times(&mut self, ui: &mut egui::Ui) -> bool {
-        let missing = [Part::Upscaler, Part::UpscalerVae].into_iter().find(|p| self.chosen(*p).is_none());
+        let kandinsky = self.with_kandinsky();
+        let parts = if kandinsky { [Part::Kandinsky, Part::ZImageDecoder] } else { [Part::Upscaler, Part::UpscalerVae] };
+        let missing = parts.into_iter().find(|p| self.chosen(*p).is_none());
         if let (Some(part), None) = (missing, self.looking) {
-            let text = if part == Part::Upscaler { "Needs SeedVR2 7B" } else { "Needs SeedVR2's VAE" };
+            let text = match part {
+                Part::Upscaler if self.has_own_engine() => "Needs an upscaler",
+                Part::Upscaler => "Needs SeedVR2 7B",
+                Part::ZImageDecoder => "Needs the FLUX.1 VAE",
+                _ => "Needs SeedVR2's VAE",
+            };
             let button = dropdown(ui, text, theme::WARN);
             if button.on_hover_text("Download it, or choose its folder").clicked() {
                 self.open_downloads();
@@ -2004,7 +2035,7 @@ impl App {
         egui::Popup::menu(&button).align(egui::RectAlign::BOTTOM_START).gap(6.0).show(|ui| {
             ui.set_width(260.0);
             ui.spacing_mut().item_spacing.y = 2.0;
-            for n in 2..=8 {
+            for n in (2..=8).filter(|n| !kandinsky || [2, 4].contains(n)) {
                 let (name, size) = row(n);
                 if choice_row(ui, &name, &size, n == times).clicked() {
                     new = n;
@@ -2046,7 +2077,7 @@ impl App {
             ui.spacing_mut().item_spacing.x = 6.0;
             let mut on = self.upscales();
             let name = if on { "" } else { "Off" };
-            if switch(ui, &mut on, ui.is_enabled(), "Upscale", name).on_hover_text("Makes every image larger and sharper, with SeedVR2.").changed() {
+            if switch(ui, &mut on, ui.is_enabled(), "Upscale", name).on_hover_text("Makes every image larger and sharper.").changed() {
                 *self.upscales_mut() = on;
                 self.save_settings();
             }
@@ -2059,17 +2090,47 @@ impl App {
         // The kinds, when there are files for both.
         let all = self.found.all(Part::Upscaler).to_vec();
         let sharp = self.chosen(Part::Upscaler).is_some_and(|f| models::is_sharp(f));
-        let mut pick = None;
-        if all.iter().any(|f| models::is_sharp(f)) && !all.iter().all(|f| models::is_sharp(f)) {
-            let kinds = [(false, "Photo", "SeedVR2 7B. Good for most images."), (true, "Illustration", "SeedVR2 7B sharp. For drawings and clear lines.")];
-            if let Some(kind) = choices(ui, sharp, &kinds) {
-                pick = all.iter().find(|f| models::is_sharp(f) == kind).cloned();
-            }
+        let (some, both) = (!all.is_empty(), all.iter().any(|f| models::is_sharp(f)) && !all.iter().all(|f| models::is_sharp(f)));
+        let kandinsky = self.with_kandinsky();
+        #[derive(Clone, Copy, PartialEq)]
+        enum Kind {
+            Photo,
+            Drawing,
+            Kandinsky,
         }
-        if let Some(f) = pick {
-            self.settings.files.insert(Part::Upscaler, f.clone());
-            self.remembered.insert(Part::Upscaler, f);
+        let mut kinds = Vec::new();
+        if both {
+            kinds.push((Kind::Photo, "Photo", "SeedVR2 7B. Good for most images."));
+            kinds.push((Kind::Drawing, "Illustration", "SeedVR2 7B sharp. For drawings and clear lines."));
+        } else if some {
+            kinds.push((if sharp { Kind::Drawing } else { Kind::Photo }, "SeedVR2", "SeedVR2 7B, for 2 to 8 times."));
+        }
+        if self.has_own_engine() && self.chosen(Part::Kandinsky).is_some() {
+            kinds.push((Kind::Kandinsky, "Kandinsky", "Kandinsky ImageSR 2.0, for 2 or 4 times. You choose how much detail it may invent."));
+        }
+        let now = if kandinsky { Kind::Kandinsky } else if sharp { Kind::Drawing } else { Kind::Photo };
+        if let Some(kind) = (kinds.len() > 1).then(|| choices(ui, now, &kinds)).flatten() {
+            self.settings.kandinsky = kind == Kind::Kandinsky;
+            if let Some(f) = all.iter().find(|f| !self.settings.kandinsky && models::is_sharp(f) == (kind == Kind::Drawing)) {
+                self.settings.files.insert(Part::Upscaler, f.clone());
+                self.remembered.insert(Part::Upscaler, f.clone());
+            }
             self.save_settings();
+        }
+        if kandinsky {
+            let mut creativity = self.creativity();
+            ui.horizontal(|ui| {
+                ui.label("Creativity");
+                ui.spacing_mut().slider_width = 110.0;
+                let slider = rail(ui, egui::Slider::new(&mut creativity, 0..=kandinsky::upscale::LEVELS - 1));
+                let slider = slider.on_hover_text("How much detail it may invent. 4 is usual. Take 0 to 2 for small writing and faces that must stay the same, more for a soft or poor image.");
+                if slider.changed() {
+                    self.settings.creativity = Some(creativity);
+                }
+                if settled(&slider) {
+                    self.save_settings();
+                }
+            });
         }
         if self.painting().is_some() {
             ui.label(theme::muted("Switch it off to keep the size of your image"));

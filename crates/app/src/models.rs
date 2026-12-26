@@ -205,13 +205,14 @@ pub fn quick(file: &Path) -> Option<usize> {
 }
 
 /// Each kind, what to call it, and which file is meant.
-pub const KINDS: [(Part, &str, &str); 27] = [
+pub const KINDS: [(Part, &str, &str); 28] = [
     (Part::ImageModel, "Krea 2 model", "Krea 2 Turbo"),
     (Part::TextEncoder, "Krea 2 text encoder", "Qwen3-VL 4B"),
     (Part::Decoder, "Krea 2 VAE", "Qwen Image VAE"),
     (Part::Lora, "Krea 2 LoRA", "LoRAs for Krea 2"),
     (Part::Upscaler, "Upscaler", "SeedVR2 7B"),
     (Part::UpscalerVae, "Upscaler's VAE", "ema_vae"),
+    (Part::Kandinsky, "Kandinsky upscaler", "Kandinsky ImageSR 2.0"),
     (Part::Writer, "Prompt writer", "Qwen3.5, for Enhance prompt"),
     (Part::Moss, "MOSS-Image model", "MOSS-Image SFT"),
     (Part::MossText, "MOSS-Image text encoder", "Qwen3.5 9B"),
@@ -223,7 +224,7 @@ pub const KINDS: [(Part, &str, &str); 27] = [
     (Part::Qwen21Lora, "Qwen Image 2.1 LoRA", "LoRAs for Qwen Image 2.1"),
     (Part::ZImage, "Z-Image model", "Z-Image Turbo"),
     (Part::ZImageText, "Plain Qwen3 4B", "Text encoder for Z-Image and FLUX.2 Klein 4B"),
-    (Part::ZImageDecoder, "Z-Image VAE", "FLUX.1 VAE, often called ae"),
+    (Part::ZImageDecoder, "FLUX.1 VAE", "For Z-Image and the Kandinsky upscaler, often called ae"),
     (Part::ZImageLora, "Z-Image LoRA", "LoRAs for Z-Image"),
     (Part::Klein4, "FLUX.2 Klein 4B model", "FLUX.2 Klein 4B"),
     (Part::Klein4Lora, "FLUX.2 Klein 4B LoRA", "LoRAs for FLUX.2 Klein 4B"),
@@ -250,7 +251,7 @@ pub struct Known {
     files: HashMap<PathBuf, (u64, u64, Option<Part>)>,
 }
 
-const KNOWN_KINDS: u32 = 9;
+const KNOWN_KINDS: u32 = 10;
 
 impl Default for Known {
     fn default() -> Self {
@@ -488,6 +489,8 @@ mod tests {
 
         let upscaler: &[(&str, &[usize])] = &[("blocks.0.attn.proj_qkv.vid.weight", &[9216, 3072]), ("vid_in.proj.weight", &[3072, 132])];
         write(&dir.join("SEEDVR2/seedvr2_ema_7b_sharp_fp16.safetensors"), upscaler);
+        write(&dir.join("SEEDVR2/kandinsky.safetensors"), &[("visual_transformer_blocks.0.xattn_bias_table", &[26, 2560]), ("visual_transformer_blocks.49.feed_forward.in_layer.weight", &[10240, 2560])]);
+        write(&dir.join("SEEDVR2/kandinsky_pruned.safetensors"), &[("visual_transformer_blocks.0.xattn_bias_table", &[26, 2560]), ("visual_transformer_blocks.49.feed_forward.in_layer.weight", &[5120, 2560])]);
         write(&dir.join("SEEDVR2/ema_vae_fp16.safetensors"), &[("decoder.up_blocks.0.upsamplers.0.upscale_conv.weight", &[4096, 512, 1, 1, 1])]);
 
         write(&dir.join("elsewhere/another_vl_encoder.safetensors"), qwen);
@@ -523,6 +526,7 @@ mod tests {
             assert_eq!(names(&found, Part::Klein9Lora), ["klein_nine"]);
             assert!(is_sharp(&found.all(Part::Upscaler)[0]));
             assert_eq!(names(&found, Part::UpscalerVae), ["ema_vae_fp16"]);
+            assert_eq!(names(&found, Part::Kandinsky), ["kandinsky"]);
         }
         // A folder picked for one kind fills only that list, and nothing else does.
         let picked = BTreeMap::from([(Part::ImageModel, dir.join("diffusion_models/krea")), (Part::TextEncoder, dir.join("elsewhere"))]);
@@ -543,10 +547,10 @@ mod tests {
             last = f.unwrap_or(std::mem::take(&mut last));
             true
         });
-        assert_eq!(told, 38);
+        assert_eq!(told, 40);
         assert_eq!(first.as_ref().unwrap().0, last.0);
         assert_eq!(names(&last, Part::ImageModel), ["krea2_Turbo_fp8", "a_raw"]);
-        assert_eq!(known.files.len(), 37, "all but the broken one");
+        assert_eq!(known.files.len(), 39, "all but the broken one");
         for (_, _, kind) in known.files.values_mut() {
             *kind = None;
         }

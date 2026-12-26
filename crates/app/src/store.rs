@@ -243,6 +243,10 @@ pub struct Settings {
     pub upscale: bool,
     /// How many times as large, or 0 before the first choice.
     pub times: u32,
+    /// Kandinsky does that, and not SeedVR2.
+    pub kandinsky: bool,
+    /// How much Kandinsky may make up, from 0 to 8.
+    pub creativity: Option<usize>,
     /// The model leans harder on the prompt, by this much. On until switched off,
     /// because without it Krea 2 gives everyone the same calm face.
     pub boost: Option<bool>,

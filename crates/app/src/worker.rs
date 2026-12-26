@@ -57,6 +57,8 @@ pub enum Job {
 #[derive(Clone)]
 pub struct Upscale {
     pub files: upscale::Files,
+    /// How much Kandinsky may make up, from 0 to 8. `None` for SeedVR2.
+    pub creativity: Option<usize>,
     pub times: u32,
 }
 
@@ -903,10 +905,46 @@ fn enhance(
     Ok(News::Prompt(made.text, true))
 }
 
+/// One of the two networks that make pictures larger. There is only ever one of these.
+#[allow(clippy::large_enum_variant)]
+enum Network {
+    SeedVr2(Upscaler),
+    Kandinsky(kandinsky::upscale::Upscaler),
+}
+
+impl Network {
+    fn load(files: upscale::Files, kandinsky: bool, device: &Device, tell: impl FnMut(f32)) -> candle_core::Result<Self> {
+        Ok(if kandinsky {
+            let files = kandinsky::upscale::Files { model: files.model, vae: files.vae };
+            Self::Kandinsky(kandinsky::upscale::Upscaler::load(files, device, tell)?)
+        } else {
+            Self::SeedVr2(Upscaler::load(files, device, tell)?)
+        })
+    }
+
+    fn is_of(&self, files: &upscale::Files) -> bool {
+        match self {
+            Self::SeedVr2(u) => u.files() == files,
+            Self::Kandinsky(u) => u.files().model == files.model && u.files().vae == files.vae,
+        }
+    }
+
+    fn picture(&self, rgb: &[u8], size: Size, how: &Upscale, seed: u64, tell: impl FnMut(f32) -> bool) -> candle_core::Result<Option<upscale::Picture>> {
+        let (w, h, times) = (size.w as usize, size.h as usize, how.times as usize);
+        match self {
+            Self::SeedVr2(u) => u.picture(rgb, w, h, times, seed, tell),
+            Self::Kandinsky(u) => {
+                let made = u.picture(rgb, w, h, times, how.creativity.unwrap_or(kandinsky::upscale::USUAL), tell)?;
+                Ok(made.map(|p| upscale::Picture { width: p.width, height: p.height, rgb: p.rgb }))
+            }
+        }
+    }
+}
+
 /// The upscaler, which may still be on its way to main memory.
 #[derive(Default)]
 struct Upscaling {
-    ready: Option<Upscaler>,
+    ready: Option<Network>,
     coming: Option<Coming>,
     #[cfg(feature = "vulkan")]
     vulkan: Option<crate::sd_ffi::SdVulkanUpscaler>,
@@ -917,7 +955,7 @@ struct Coming {
     /// How much is read, in thousandths.
     part: Arc<AtomicUsize>,
     /// With what there is to say about it.
-    thread: std::thread::JoinHandle<candle_core::Result<(Upscaler, Vec<String>)>>,
+    thread: std::thread::JoinHandle<candle_core::Result<(Network, Vec<String>)>>,
 }
 
 impl Upscaling {
@@ -932,23 +970,23 @@ impl Upscaling {
         }
     }
     /// Starts to read the files, unless they are there or on their way.
-    fn prepare(&mut self, files: &upscale::Files, device: &Device) {
-        let has = |f: Option<&upscale::Files>| f == Some(files);
-        if has(self.ready.as_ref().map(Upscaler::files)) || has(self.coming.as_ref().map(|c| &c.files)) {
+    fn prepare(&mut self, how: &Upscale, device: &Device) {
+        let (files, kandinsky) = (&how.files, how.creativity.is_some());
+        if self.ready.as_ref().is_some_and(|r| r.is_of(files)) || self.coming.as_ref().is_some_and(|c| c.files == *files) {
             return;
         }
         self.ready = None; // give its memory back first
         let part = Arc::new(AtomicUsize::new(0));
         let (theirs, files_, device) = (part.clone(), files.clone(), device.clone());
         let thread = std::thread::spawn(move || {
-            let read = Upscaler::load(files_, &device, |p| theirs.store((p * 1000.0) as usize, Ordering::Relaxed));
+            let read = Network::load(files_, kandinsky, &device, |p| theirs.store((p * 1000.0) as usize, Ordering::Relaxed));
             Ok((read?, krea2::laps::take_notes()))
         });
         self.coming = Some(Coming { files: files.clone(), part, thread });
     }
 
     /// Waits for it. `None` when the user stopped the wait, but it still comes.
-    fn get(&mut self, stop: &AtomicBool, tell: &dyn Fn(News)) -> candle_core::Result<Option<&Upscaler>> {
+    fn get(&mut self, stop: &AtomicBool, tell: &dyn Fn(News)) -> candle_core::Result<Option<&Network>> {
         while let Some(c) = self.coming.take() {
             if c.thread.is_finished() {
                 let (read, notes) = c.thread.join().map_err(|_| candle_core::Error::msg("the upscaler could not be read"))??;
@@ -1037,11 +1075,11 @@ fn upscaled(
     let _ = attention_mode;
     let device = backend.as_cuda()?;
     log(&format!("upscaling {} x {} by {} with {}{}", size.w, size.h, how.times, how.files.model.display(), backend.memory_note()));
-    upscaler.prepare(&how.files, device);
+    upscaler.prepare(how, device);
     let Some(ready) = upscaler.get(stop, tell)? else { return Ok(None) };
     time("upscaler loaded");
     let mut last = -1;
-    let made = ready.picture(rgb, size.w as usize, size.h as usize, how.times as usize, seed, |done| {
+    let made = ready.picture(rgb, size, how, seed, |done| {
         let tenth = (done * 10.0) as i32;
         if tenth != last {
             time(&format!("{} %{}", tenth * 10, backend.memory_note()));
@@ -1069,7 +1107,8 @@ fn enlarge(upscaler: &mut Upscaling, picture: PathBuf, how: &Upscale, backend: B
 }
 
 fn upscale_note(how: &Upscale) -> String {
-    format!(", upscaled {} times with {}", how.times, models::name(&how.files.model))
+    let creativity = how.creativity.map_or(String::new(), |c| format!(", creativity {c}"));
+    format!(", upscaled {} times with {}{creativity}", how.times, models::name(&how.files.model))
 }
 
 /// Saves the picture, and gets it ready for the screen.
@@ -1349,7 +1388,7 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
     let active_model = model.as_mut().expect("just loaded");
     if let (Some(how), Some(device)) = (&upscale, backend.try_as_cuda()) {
         // Meanwhile, so that nobody waits for it later.
-        upscaler.prepare(&how.files, device);
+        upscaler.prepare(how, device);
     }
     for (path, strength) in &loras {
         log(&format!("LoRA {} at {strength}", path.display()));
