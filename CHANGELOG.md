@@ -15,13 +15,12 @@ Every version that is sent out for testing gets its own number. It is in the win
 - VSF is in Zen mode too, a small switch below the prompt
 - Zen mode shows the LoRA line too, for those who have LoRAs for their model
 - Play this card again, in the right-click menu of an image: its costume and style are back on Gambit's table, so the next scene keeps the look of a happy accident
-- RefMods work with Krea 2 too, with the first picture of each. With an editing LoRA such as Identity Edit by conradlocke they keep the face, without one they are roughly alike. **Find the face and hair** masks the picture by itself, with a small model by Google that is fetched once (16 MB). **Face only** leaves the hair to your prompt or the Character panel. Or paint what to take with the brush, and the clothes, signs and background of that picture stay out of your images. Masks from training tools (`photo-masklabel.png` beside the photo) come along by themselves. **Likeness** sets how closely Krea 2 looks
+- Masks for RefMods: **Find the face and hair** masks all of its pictures by itself, with a small model by Google that is fetched once (16 MB), so old clothes, signs and backgrounds stay out of your images. **Face only** leaves the hair to your prompt or the Character panel. Or paint what to take with the brush. Masks from training tools (`photo-masklabel.png` beside the photo) come along by themselves
 - When the prompt names a child, a costume that shows a lot of skin stays off
 - With a RefMod of a character, the Character panel leaves out the age and the face, which come from there. Hair, clothes and everything else can still be changed
-- A RefMod with one of Gambit's cards: with Krea 2 the app writes the name, and the card brings the costume, the style, a new pose for every image and often the place. Enhance prompt rests then, because its words take the likeness away. A few words of your own say what happens, and a long text waits
+- A RefMod with one of Gambit's cards: the app writes the name, and the card brings the costume and the style
 - A character's RefMod can say whether Gambit's cards bring it outfits for a woman, for a man, or any
-- Qwen Image 2.1 and FLUX.2 Klein go by the masks of a RefMod as well, in all of its pictures, so old clothes no longer show below new ones
-- Put first, on the pictures of a RefMod you edit, chooses the one that Krea 2 looks at
+- Put first, on the pictures of a RefMod you edit, chooses the one on its card
 - The name of a RefMod's character goes into your prompt by itself, like the trigger words of a LoRA. It stands above the prompt as a label, and a click on it leaves it out
 - When the graphics card runs out of memory, the app says what helps, in place of the driver's error
 - LoRAs remember their trigger words: click the pencil beside a LoRA and type them once. While that LoRA is on, they are added to the prompt and shown above it. A click there switches one off, and Find on Civitai looks them up. Wished for and built by faiezyacob

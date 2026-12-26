@@ -102,7 +102,7 @@ pub struct Page {
     pub latent: Option<Latent>,
     /// Where it came from, unless it was in a RefMod: a part of it is sharper from there.
     pub from: Option<PathBuf>,
-    /// White where it counts, in the size of the picture. For now, only Krea 2 goes by it.
+    /// White where it counts, in the size of the picture.
     pub mask: Option<GrayImage>,
     /// The user made the mask just now, or it came along with the picture.
     pub by_hand: bool,

@@ -13,7 +13,7 @@ Everything the app can do, from the first start to fixing problems. You need onl
 - [Gambit: cards for days without an idea](#gambit)
 - [Words by chance](#words-by-chance)
 - [RefMods: your own characters and looks](#refmods)
-  - [RefMods with Krea 2](#refmods-with-krea-2)
+  - [Masks: only what counts](#masks-only-what-counts)
 - [LoRAs](#loras)
 - [Editing an image](#editing-an-image)
 - [Combining several images](#combining-several-images)
@@ -206,9 +206,7 @@ The same dummy with two other cards, and nearly the same few words, `white facel
 
 A RefMod keeps the same person, animal, thing, hairstyle, outfit, light or look across your images. It is a small collection of reference pictures in one file, with nothing to train, and it is ready at once. The idea and the file format come from [Nougan_Nodes](https://github.com/Winnougan/Nougan_Nodes) by Winnougan. If it's a real person, ask them first.
 
-RefMods work with **Qwen Image 2.1**, **FLUX.2 Klein** and **Krea 2**. With another model, the app offers to change.
-
-**Using Krea 2?** It needs one more file to keep a face. See [RefMods with Krea 2](#refmods-with-krea-2) first.
+RefMods work with **Qwen Image 2.1** and **FLUX.2 Klein**. With another model, the app offers to change.
 
 **Make one**
 
@@ -224,7 +222,7 @@ RefMods work with **Qwen Image 2.1**, **FLUX.2 Klein** and **Krea 2**. With anot
 
 - **Without the name, somebody else can appear.** The model then reads "a woman" and may draw any woman. So leave its label on. A click on the label switches it off, for the rare case where you want that. This counts for every model.
 - **Give a character a name that nobody else has,** such as `Br4m` in place of `Bram`. The models already know many names and words from their training. With a known one, they may draw what they know instead of your pictures. A digit in place of a letter is enough. To rename a RefMod, use the pencil on its card.
-- **In Gambit too.** The app writes the name there too. With [Krea 2](#refmods-with-krea-2), a card needs no prompt at all.
+- **In Gambit too.** The app writes the name there as well.
 - **The slider** sets how long the RefMod is looked at while the image is made. 1 is until the end, and right for most. At 0.8, the last part of the way follows only your prompt, which gives more freedom. Below 0.7, little of the RefMod is left.
 - **Good pictures matter most:** 5 good ones are better than 10 bad ones. Take sharp ones of about 1000 × 1000 pixels or more, where the face is easy to see. The app marks those that are small.
 - **Three angles make a good character:** from the front, in profile, and a close-up of the face. The other pictures are up to you.
@@ -244,48 +242,23 @@ RefMods work with **Qwen Image 2.1**, **FLUX.2 Klein** and **Krea 2**. With anot
 
 **The other way round.** Yours are in `user\refmods`, one file for each, so you can copy and share them. After its first image with Qwen Image 2.1, a RefMod can be opened by Nougan's nodes for that model too. The pictures are inside the file, so whoever gets it can see them.
 
-### RefMods with Krea 2
+### Masks: only what counts
 
-Krea 2 alone can't copy a face. It makes someone similar. To get **the same person**, it needs a small extra file, an editing LoRA. You set this up once:
+Whatever is in your pictures can end up in your images: a collar, a sign on the wall, a yellow sweater below the new jacket. A mask keeps it out.
 
-1. Open the page of [Identity Edit by conradlocke](https://huggingface.co/conradlocke/krea2-identity-edit) and go to **Files and versions**.
-2. Download **one** file whose name begins with `krea2_identity_edit`, best version 2: `krea2_identity_edit_v2_r64.safetensors` (0.5 GB) or `krea2_identity_edit_v2_r128.safetensors` (0.9 GB). It keeps a face better than version 1.2. Not `general_edit`: that one is for other changes. Version 2 is free for personal use only. To sell your images or use them for paid work, ask its author for a licence, or take `krea2_identity_edit_v1_2`, which follows Krea's own licence.
-3. Put it into the folder where your LoRAs are. No such folder yet? Use `models` beside Artmancer.exe.
-4. In Artmancer, open Settings, **Folders** and click **Look again**, so that it finds the file.
+1. Open the RefMod with the pencil on its card, or make a new one.
+2. Click **Find the face and hair**. The app makes a mask for every picture by itself. The first time, it fetches a small model by Google, 16 MB.
+3. Click **Save**.
 
-Then, for each character:
+What is in the mask belongs to your character and comes along every time, such as a moustache, a scar or glasses. Everything else is up to the prompt.
 
-1. Choose **Krea 2** in the Model line, and click the card of your RefMod.
-2. Below its name, click **Keep the same face, adds a LoRA**. The LoRA now stands in the LoRA line, at 1.00. If you don't see this button, look at the LoRA line: it may be there already.
-3. Write what the character does and where. `cooks noodles at a night market, neon light`. The app puts the name of the RefMod in front. Leave the face and hair out. The RefMod has them.
-4. Press Generate.
-
-**The short way, with Gambit:** switch to **Zen**, pick a card and press Generate. You don't need a prompt: the app writes the name of the RefMod. The card brings the costume, the style, a pose and often the place, and the RefMod the face. Every image gets another pose, unless you choose one in the **Character** panel or type what happens, such as `climbing a ladder in the rain`. Keep it to 25 words: a longer text waits until no card is picked, and Enhance prompt rests, because many words take the likeness away.
-
-**Only the first picture counts.** Krea 2 looks at that one and leaves the others. Its hairstyle and jewellery come along too, so choose the one with the hair you want: open the RefMod with the pencil on its card, point at a picture and click **Put first**. For other hair, mask the **Face only**, see below, and describe the hair in your prompt or the **Character** panel. Age, origin and the shape of the face stay with the RefMod: the app leaves those lines out while one is on, because they would turn your character into somebody else. Make it a sharp, plain one: the whole face from the front, dry hair, soft light, no jewellery, no costume and nobody else in it. Whatever is in it can end up in your images: a collar, a sign on the wall, wet hair, earrings. So click **Find the face and hair** below the pictures. The app makes a mask for every picture by itself, and Krea 2 then sees nothing else. Masks you made yourself stay as they are. **Face only** beside it leaves the hair out as well, so your prompt or the **Character** panel can give your character other hair. If neither says anything, the model makes some up. It's simple: what is in the mask belongs to your character and comes along every time, such as a moustache, a scar or glasses. Everything else is up to the prompt. The first time, it fetches a small model by Google, 16 MB. Glasses belong to the face. If something is missing or too much, click **Change the mask** and use the brush, without the collar. The model only knows people: for an animal, a thing or a mannequin click **Paint what to take** and paint it yourself. Masks from training tools work too: if `photo-masklabel.png` lies beside `photo.jpg`, white where it counts, it comes along when you add the photo. For hairstyles and clothes the button finds only the hair or the clothes. If the face is small in the picture, click **Frame the face** first and draw a frame around it. That part becomes the first picture, and the whole one stays behind it for the other models. The expression comes along as well, so a calm face works best. If the images get too close to the face, frame a little more, or say how much is in view, such as `full body, seen from far away`. With several good pictures from different sides, Qwen Image 2.1 or FLUX.2 Klein get more out of your RefMod.
-
-**It doesn't work? Look here:**
-
-| What you see | What helps |
-|---|---|
-| Somebody else | The name of the RefMod is switched off: its label above the prompt is grey. Click it |
-| Somebody famous, or a mix of two people | The model knows the name. Give the RefMod one of its own, such as `Br4m` in place of `Bram` |
-| Someone similar, but not the same person | The LoRA isn't on. Click **Keep the same face, adds a LoRA**, and leave it at 1.00. If it is on already, raise **Likeness** beside the RefMod (Advanced mode). With a painted picture it starts at 4 |
-| The button isn't there, and no LoRA either | Artmancer hasn't found the file. It must have `edit` in its name, and lie in one of the folders in Settings, **Folders** |
-| Noise or a broken image | Two editing LoRAs are on at the same time. Take one off |
-| Always the same portrait | Say what the character does, where, and how much is in view: `sits on a bench, seen from far away` |
-| The same hair every time | Open the RefMod, click **Face only**, and describe the hair you want in your prompt or the **Character** panel |
-| The same calm face, even with `laughing` | The expression comes from the first picture as well. Lower **Likeness** beside the RefMod to 2 (Advanced mode), or to 1 for a real smile, which costs a little likeness. Or put a picture first with the expression you want |
-| The body isn't right | The model makes up what the first picture doesn't show. Choose a **Build** in the **Character** panel, under **Body**, or put a picture first that shows more than the face |
-| The same clothes, place or signs every time | They come from the first picture. Open the RefMod and click **Find the face and hair** |
-| The face is still off | Switch **Enhance prompt** off, and use few words. Use a better first picture: larger, sharper, from the front. Or try another seed |
-| Worse in large images | The LoRA's maker advises 2 megapixels at most, such as 1664 × 1216. Make it larger afterwards with [Upscale](#upscaling) |
-| Out of memory | Make the image smaller, such as 832 × 1248, and larger afterwards with [Upscale](#upscaling) |
-| It takes longer | That's normal with the LoRA, because Krea 2 looks at your picture in every step. Smaller images suffer less |
-
-The only slider for a RefMod with Krea 2 is **Likeness**, in Advanced mode.
-
-**Masks with Qwen Image 2.1 and FLUX.2 Klein.** They look at all pictures of a RefMod, and go by the mask of each one. So **Find the face and hair** is worth it for them too: clothes from your pictures then don't show up below a new jacket.
+- **Other hair?** Click **Face only** instead, and describe the hair in your prompt or the **Character** panel. If neither says anything, the model makes some up.
+- **Something is missing or too much?** Click **Change the mask** and use the brush, without the collar. Masks you made yourself stay as they are.
+- **An animal, a thing or a mannequin?** The model only knows people. Click **Paint what to take** and paint it yourself.
+- **Hairstyles and clothes:** the button finds only the hair or the clothes.
+- **Masks from training tools** work too: if `photo-masklabel.png` lies beside `photo.jpg`, white where it counts, it comes along when you add the photo.
+- **The face is small in the picture?** Click **Frame the face** first and draw a frame around it.
+- **Pose and light** can still come along from what is in the mask. Say in your prompt what the character does and what the light is like.
 
 ## LoRAs
 

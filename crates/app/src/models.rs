@@ -109,7 +109,7 @@ impl Family {
     /// What it can do with pictures of the user.
     pub fn takes(self) -> &'static str {
         match self {
-            Family::Krea2 => "Edit with a LoRA, RefMods, Remix",
+            Family::Krea2 => "Edit with a LoRA, Remix",
             Family::Moss | Family::ZImage => "Remix",
             Family::Qwen21 | Family::Klein4 | Family::Klein9 => "Edit, RefMods, Remix",
             Family::QwenEdit2511 => "Edit",
@@ -133,9 +133,10 @@ impl Family {
         if self == Family::Krea2 { 1 } else { self.most_pictures() }
     }
 
-    /// Whether it can take a RefMod: Krea 2 also without a LoRA, though less like it.
+    /// Whether it can take a RefMod. Krea 2 could with an editing LoRA, and the code for it is
+    /// still here, but its results changed too much from image to image: mostly close-ups.
     pub fn takes_refmods(self) -> bool {
-        self.edits() || self == Family::Krea2
+        self.edits()
     }
 
     /// How many pictures it can use at once.

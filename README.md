@@ -32,7 +32,7 @@ Artmancer makes and edits images on your own Windows PC. It's a native program w
 - **Keeps things out**: VSF, a negative prompt that also works with turbo models and costs no extra time (Qwen Image 2.1, Krea 2, Z-Image, MOSS-Image)
 - **Zen or Advanced**: only what an image needs, or every setting there is
 - **Remixes images**: image to image with a denoise slider, and painting over a part, with every model
-- **RefMods**: keep a character, clothes, a light or a look across your images, from a few pictures and without training (Krea 2 with an editing LoRA, Qwen Image 2.1 and FLUX.2 Klein). One click finds the face and hair, so the rest of your pictures stays out
+- **RefMods**: keep a character, clothes, a light or a look across your images, from a few pictures and without training (Qwen Image 2.1 and FLUX.2 Klein). One click finds the face and hair, so the rest of your pictures stays out
 - **Gambit**: eight cards, each a character with a style. Type "a duck", or nothing at all, pick a card and see what happens
 - **Words by chance**: `{red|blue|golden}` picks another one for each image, and so do your own lists
 - **Over 1,100 styles** to pick from by their pictures, and a Character tab that describes a person for you, dresses them from more than 2,000 costumes, or rolls the dice
