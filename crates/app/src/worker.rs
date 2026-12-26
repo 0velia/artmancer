@@ -926,7 +926,15 @@ fn only(img: &RgbaImage, mask: &GrayImage) -> Option<RgbaImage> {
         sides = Some([l.min(x), t.min(y), r.max(x), b.max(y)]);
     }
     let [l, t, r, b] = sides?;
-    let (w, h) = (r + 1 - l, b + 1 - t);
+    // The models want both sides in whole steps. A picture of a RefMod has them already, so there is
+    // always room for a little more grey.
+    let grown = |from: u32, to: u32, side: u32| {
+        let step = EDIT_STEP as u32;
+        let long = (to + 1 - from).next_multiple_of(step).min(side / step * step);
+        let start = (from + to + 1).saturating_sub(long) / 2;
+        (start.min(side - long), long)
+    };
+    let ((l, w), (t, h)) = (grown(l, r, img.width()), grown(t, b, img.height()));
     let mut part = image::imageops::crop_imm(img, l, t, w, h).to_image();
     for (x, y, p) in part.enumerate_pixels_mut() {
         let keep = mask.get_pixel(l + x, t + y).0[0] as u32;
@@ -1500,7 +1508,8 @@ impl Model {
 /// The first time, what the model made of the pictures goes into the file as well, for
 /// ComfyUI. Returns whether it was changed.
 fn keep_reading(q: &QwenImage21, mut album: Album, pictures: &[ToEdit], file: &Path) -> Result<bool, String> {
-    if pictures.len() < album.pages.len() || album.pages.iter().all(|p| p.latent.is_some()) {
+    // Of a masked picture the model saw only a part, which doesn't belong into the file.
+    if pictures.len() < album.pages.len() || album.pages.iter().all(|p| p.latent.is_some()) || album.pages.iter().any(|p| p.mask.is_some()) {
         return Ok(false);
     }
     // The user may have changed it since.
@@ -1843,13 +1852,21 @@ mod tests {
 
     #[test]
     fn other_models_get_grey_around_the_mask() {
-        let mask = GrayImage::from_fn(100, 150, |x, y| image::Luma([if (30..70).contains(&x) && (10..60).contains(&y) && x + y > 50 { 255 } else { 0 }]));
-        let img = RgbaImage::from_pixel(100, 150, image::Rgba([255, 0, 0, 255]));
-        let part = only(&img, &mask).expect("a part");
-        assert_eq!(part.dimensions(), (40, 50));
-        assert_eq!(part.get_pixel(0, 0).0, [128, 128, 128, 255]);
-        assert_eq!(part.get_pixel(39, 49).0, [255, 0, 0, 255]);
-        assert!(only(&img, &GrayImage::new(100, 150)).is_none());
+        let img = RgbaImage::from_pixel(832, 1248, image::Rgba([255, 0, 0, 255]));
+        // Anywhere, also at the edges, and as large as the whole picture.
+        for [l, t, r, b] in [[300, 100, 555, 421], [0, 0, 40, 33], [801, 1200, 832, 1248], [0, 0, 832, 1248], [5, 7, 830, 1247], [400, 400, 401, 401]] {
+            let inside = |x: u32, y: u32| (l..r).contains(&x) && (t..b).contains(&y);
+            let mask = GrayImage::from_fn(832, 1248, |x, y| image::Luma([if inside(x, y) { 255 } else { 0 }]));
+            let part = only(&img, &mask).expect("a part");
+            let step = EDIT_STEP as u32;
+            assert!(part.width() % step == 0 && part.height() % step == 0, "{:?}", part.dimensions());
+            assert!(part.width() < r - l + step && part.height() < b - t + step, "{:?}", part.dimensions());
+            // All of it is there, and grey is the rest.
+            let red = part.pixels().filter(|p| p.0 == [255, 0, 0, 255]).count() as u32;
+            let grey = part.pixels().filter(|p| p.0 == [128, 128, 128, 255]).count() as u32;
+            assert_eq!((red, red + grey), ((r - l) * (b - t), part.width() * part.height()));
+        }
+        assert!(only(&img, &GrayImage::new(832, 1248)).is_none());
     }
 
     #[test]
