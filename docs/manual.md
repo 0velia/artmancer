@@ -377,9 +377,9 @@ Every image is saved by itself in the `output` folder, so you can't forget to sa
 The switch beside the model has two sides:
 
 - **Zen** shows only what an image needs. The app sets steps, guidance and the rest to what suits your model, and gives every image a new seed.
-- **Advanced** shows everything: model files, steps, guidance, seed, variety, VSF, prompt boost, and how strong the upscaler is.
+- **Advanced** shows everything: model files, steps, guidance, seed, variety, prompt boost, and how strong the upscaler is.
 
-What you set in Advanced mode is kept while you are in Zen mode, but doesn't count there. LoRAs are the exception: Zen shows their line too, if you have any for your model, and those you add stay in use until you remove them.
+What you set in Advanced mode is kept while you are in Zen mode, but doesn't count there. LoRAs and VSF are the exceptions: they are in both modes. Zen shows the LoRA line if you have any for your model, and a small VSF switch below the prompt for what the image should not have.
 
 **Steps.** More steps take longer and aren't always better.
 

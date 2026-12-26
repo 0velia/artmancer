@@ -621,7 +621,7 @@ impl App {
             Family::Qwen21 => !self.can_flip(),
             _ => true,
         };
-        !self.zen() && (self.flips() || steers && self.guidance > 1.0)
+        self.flips() || !self.zen() && steers && self.guidance > 1.0
     }
 
     /// What the image should not have, without weights.
@@ -658,7 +658,7 @@ impl App {
 
     /// Whether it does so now. Then it needs no negative prompt.
     fn flips(&self) -> bool {
-        self.can_flip() && self.settings.vsf && !self.zen()
+        self.can_flip() && self.settings.vsf
     }
 
     /// Another model or LoRA may need other steps.
@@ -2556,7 +2556,7 @@ impl App {
 
     /// Value Sign Flip, for the models that can do it.
     fn vsf_switch(&mut self, ui: &mut egui::Ui, writing: bool) {
-        if !self.can_flip() || self.zen() {
+        if !self.can_flip() {
             return;
         }
         let mut on = self.settings.vsf;
