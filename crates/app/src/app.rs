@@ -1535,7 +1535,7 @@ impl App {
     fn zen_switch(&mut self, ui: &mut egui::Ui) {
         // From right to left, as the line is.
         let ways = [
-            (false, "Advanced", "Everything: model files, LoRAs, steps, guidance, seed, and how strong the upscaler is. Your own values are kept while you are in Zen mode."),
+            (false, "Advanced", "Everything: model files, steps, guidance, seed, and how strong the upscaler is. Your own values are kept while you are in Zen mode."),
             (true, "Zen", "Only what an image needs. The app chooses the rest, whatever is set in Advanced mode."),
         ];
         if let Some(zen) = ui.allocate_ui(Vec2::new(152.0, 28.0), |ui| choices(ui, self.zen(), &ways)).inner {
@@ -2181,8 +2181,8 @@ impl App {
                 self.style_line(ui);
                 self.character_line(ui);
                 self.refmod_line(ui);
-                // Those in use always count, so they are always seen.
-                if !self.zen() || !self.loras().is_empty() {
+                // Those in use always count, so they are always seen. Who has some may want one.
+                if !self.zen() || !self.loras().is_empty() || self.may_add_lora() {
                     self.lora_line(ui);
                 }
                 self.upscale_menu(ui);
@@ -2243,6 +2243,10 @@ impl App {
             theme::icon(&p, &icons::MENU, Pos2::new(end + LIST / 2.0 + 4.0, rect.bottom() - row / 2.0), LIST, ink);
             self.size_menu(&r.on_hover_text("Choose another shape or size"));
         }
+    }
+
+    fn may_add_lora(&self) -> bool {
+        family_supports_lora(self.active_backend_kind(), self.family()) && !self.found.all(self.family().lora()).is_empty()
     }
 
     fn lora_line(&mut self, ui: &mut egui::Ui) {

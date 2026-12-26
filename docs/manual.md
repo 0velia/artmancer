@@ -60,7 +60,7 @@ Not happy with it? Press Generate again. You get another image from the same wor
 2. **Generate**, and Stop while an image is being made.
 3. **Shape and size.** Click it to choose others.
 4. **Choices.** The model, LoRAs, Upscale, how many images, and a reference image. A style, a character or a RefMod shows up here too, once you pick one. You can leave all of them alone.
-5. **Zen or Advanced.** Zen shows only what an image needs. Advanced adds model files, LoRAs, steps, seed and more, as in this picture.
+5. **Zen or Advanced.** Zen shows only what an image needs. Advanced adds model files, steps, seed and more, as in this picture.
 6. **Enhance prompt.** Turns a few words into a full description.
 7. **Below the image:** its seed, then info, copy the prompt, delete, preview and save. A right-click on the image shows more.
 8. **Styles, Character and RefMods.** Each tab pulls out a panel.
@@ -228,7 +228,7 @@ RefMods work with **Qwen Image 2.1** and **FLUX.2 Klein**. With another model, t
 
 ## LoRAs
 
-A LoRA is a small file that teaches a model a style, a person or a trick. Put them in one of your model folders, and you can choose them in the **LoRA** line in Advanced mode. It only offers the ones made for the model you have chosen.
+A LoRA is a small file that teaches a model a style, a person or a trick. Put them in one of your model folders, and you can choose them in the **LoRA** line. It only offers the ones made for the model you have chosen.
 
 Click **Add** and pick one, or several. The slider sets how strongly it changes the image. 1 is usual. Go lower if it takes over. Some LoRAs are made to be sliders themselves, such as young to old, and take much more, or less than 0 for the other direction. Click the number beside the slider and type anything from -15 to 15.
 
@@ -367,9 +367,9 @@ Every image is saved by itself in the `output` folder, so you can't forget to sa
 The switch beside the model has two sides:
 
 - **Zen** shows only what an image needs. The app sets steps, guidance and the rest to what suits your model, and gives every image a new seed.
-- **Advanced** shows everything: model files, LoRAs, steps, guidance, seed, variety, VSF, prompt boost, and how strong the upscaler is.
+- **Advanced** shows everything: model files, steps, guidance, seed, variety, VSF, prompt boost, and how strong the upscaler is.
 
-What you set in Advanced mode is kept while you are in Zen mode, but doesn't count there. LoRAs you have added are the exception: they stay visible and in use until you remove them.
+What you set in Advanced mode is kept while you are in Zen mode, but doesn't count there. LoRAs are the exception: Zen shows their line too, if you have any for your model, and those you add stay in use until you remove them.
 
 **Steps.** More steps take longer and aren't always better.
 
