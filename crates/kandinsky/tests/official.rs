@@ -43,6 +43,26 @@ fn network() -> Result<()> {
     Ok(())
 }
 
+/// The first files have a layer in place of a table, and fewer moments.
+#[test]
+fn a_file_of_the_first_kind() -> Result<()> {
+    let mut parts = candle_core::safetensors::load(path("tiny-dit"), &Device::Cpu)?;
+    parts.extend(candle_core::safetensors::load(path("tiny-first"), &Device::Cpu)?);
+    parts.retain(|name, _| !name.ends_with("visual_modulation_table"));
+    for (name, t) in &mut parts {
+        if name.ends_with("_table") {
+            *t = t.narrow(0, 7, 19)?.contiguous()?;
+        }
+    }
+    let cfg = Config { dim: 256, head_dim: 128, layers: 2, pairs: 24, squeeze: false };
+    let dit = Dit::load(cfg, &mut Weights::from(parts), DType::F32, &Device::Cpu, |_| ())?;
+    let x = wave(&[24, 16, 16], 0.37)?;
+    let d = difference(&dit.forward(&x, 19, |_| true)?.expect("not stopped"), &expected()["way"])?;
+    assert!(d < 1e-4, "{d} off");
+    assert!(dit.forward(&x, 6, |_| true).is_err());
+    Ok(())
+}
+
 /// Cutting, bicubic and melting together, for pictures smaller and larger than a tile.
 #[test]
 fn tiles() -> Result<()> {

@@ -785,7 +785,9 @@ impl App {
     fn upscale_by(&self, times: u32) -> Option<Upscale> {
         let kandinsky = self.with_kandinsky();
         let (model, vae) = if kandinsky { (Part::Kandinsky, self.plain_flux1_vae()?) } else { (Part::Upscaler, self.chosen(Part::UpscalerVae)?) };
-        let files = seedvr2::upscale::Files { model: self.chosen(model)?.clone(), vae: vae.clone() };
+        // The small file works as well as the large one, and is read in less than half the time.
+        let small = self.found.all(Part::Kandinsky).iter().find(|f| kandinsky && models::name(f).to_lowercase().contains("int8"));
+        let files = seedvr2::upscale::Files { model: small.or(self.chosen(model))?.clone(), vae: vae.clone() };
         Some(Upscale { files, creativity: kandinsky.then(|| self.creativity()), times })
     }
 

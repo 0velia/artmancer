@@ -31,8 +31,14 @@ class Block(nn.Module):
         self.self_attention = k.Kandinsky5Attention(DIM, HEAD)
         self.feed_forward_norm = nn.LayerNorm(DIM, elementwise_affine=False)
         self.feed_forward = k.Kandinsky5FeedForward(DIM, DIM)
-        self.register_buffer("visual_modulation_table", 0.3 * torch.randn(TIMES, 6 * DIM))
+        # The first files have this layer, later ones only what comes out of it.
+        self.visual_modulation = k.Kandinsky5Modulation(TIME_DIM, DIM, 9)
+        nn.init.normal_(self.visual_modulation.out_layer.weight, std=0.1)
         self.register_buffer("xattn_bias_table", 0.3 * torch.randn(TIMES, DIM))
+
+    def write_out(self, times):
+        attn, _, ff = self.visual_modulation(times).chunk(3, dim=-1)
+        self.register_buffer("visual_modulation_table", torch.cat([attn, ff], dim=-1))
 
     def forward(self, x, rope, index):
         attn, ff = self.visual_modulation_table.index_select(0, index).unsqueeze(1).chunk(2, dim=-1)
@@ -76,9 +82,13 @@ def wave(*shape, speed):
 net = Net().eval()
 expected = {}
 with torch.no_grad():
+    for block in net.visual_transformer_blocks:
+        block.write_out(net.time_embed_table)
     # Not square, so that rows and columns cannot be mixed up.
     expected["way"] = net(wave(1, 1, 24, 16, 16, speed=0.37), torch.tensor([19]))[0, 0].clone().contiguous()
-save_file({n: v.clone().contiguous() for n, v in net.state_dict().items()}, f"{out}/tiny-dit.safetensors")
+weights = {n: v.clone().contiguous() for n, v in net.state_dict().items()}
+save_file({n: v for n, v in weights.items() if ".visual_modulation." not in n}, f"{out}/tiny-dit.safetensors")
+save_file({n: v for n, v in weights.items() if ".visual_modulation." in n}, f"{out}/tiny-first.safetensors")
 
 
 def tile_positions(length, tile, stride):

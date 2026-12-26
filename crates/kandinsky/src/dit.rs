@@ -8,7 +8,7 @@ use krea2::laps::note;
 use krea2::linear::Linear;
 use krea2::weights::Weights;
 
-/// The moments the tables are for.
+/// The moments the tables are for. The first files have only the last 19 of them.
 pub const TIMES: [f64; 26] = [
     0.005, 0.01, 0.015, 0.02, 0.025, 0.035, 0.05, 0.07, 0.086, 0.1, 0.118, 0.134, 0.15, 0.17, 0.18, 0.1885, 0.207, 0.21, 0.2255, 0.244, 0.27, 0.278, 0.3, 0.312, 0.346,
     0.38,
@@ -62,7 +62,9 @@ struct Block {
 }
 
 impl Block {
-    fn load(w: &mut Weights, block: usize, squeeze: Option<&Device>, dtype: DType) -> Result<Self> {
+    /// `times` is one row for each moment, for files that still have the layer behind the
+    /// tables.
+    fn load(w: &mut Weights, block: usize, times: &Tensor, squeeze: Option<&Device>, dtype: DType) -> Result<Self> {
         let at = format!("visual_transformer_blocks.{block}");
         let mut linear = |part: &str, bias: bool| {
             let name = format!("{at}.{part}");
@@ -75,14 +77,24 @@ impl Block {
         };
         let qkv = [linear("self_attention.to_query", true)?, linear("self_attention.to_key", true)?, linear("self_attention.to_value", true)?];
         let (out, up, down) = (linear("self_attention.out_layer", true)?, linear("feed_forward.in_layer", false)?, linear("feed_forward.out_layer", false)?);
+        let written_out = w.has(&format!("{at}.visual_modulation_table"));
         let mut plain = |part: &str| w.take(&format!("{at}.{part}"), DType::F32);
+        let ada = if written_out {
+            plain("visual_modulation_table")?
+        } else {
+            let layer = Linear::new(plain("visual_modulation.out_layer.weight")?, Some(plain("visual_modulation.out_layer.bias")?));
+            let all = layer.forward(&times.silu()?.unsqueeze(0)?)?.squeeze(0)?;
+            // The middle third belongs to the text, which `words` has already.
+            let third = all.dim(1)? / 3;
+            Tensor::cat(&[all.narrow(1, 0, third)?, all.narrow(1, 2 * third, third)?], 1)?
+        };
         Ok(Self {
             qkv,
             out,
             up,
             down,
             norms: [plain("self_attention.query_norm.weight")?, plain("self_attention.key_norm.weight")?],
-            ada: plain("visual_modulation_table")?,
+            ada,
             words: plain("xattn_bias_table")?,
         })
     }
@@ -148,6 +160,8 @@ fn turn(x: &Tensor, cos: &Tensor, sin: &Tensor) -> Result<Tensor> {
 pub struct Dit {
     cfg: Config,
     dtype: DType,
+    /// Which of `TIMES` its tables begin with.
+    first: usize,
     picture_in: Linear,
     blocks: Vec<Block>,
     /// For each moment, shift and scale of the way out.
@@ -160,10 +174,16 @@ impl Dit {
     /// `tell` hears how much is loaded, from 0 to 1.
     pub fn load(cfg: Config, w: &mut Weights, dtype: DType, device: &Device, mut tell: impl FnMut(f32)) -> Result<Self> {
         let squeeze = cfg.squeeze.then_some(device);
+        let times = w.take("time_embed_table", DType::F32)?;
+        let first = match times.dim(0)? {
+            26 => 0,
+            19 => 7,
+            n => candle_core::bail!("this Kandinsky file is of an unknown kind, with {n} moments"),
+        };
         let blocks = (0..cfg.layers)
             .map(|i| {
                 tell(i as f32 / cfg.layers as f32);
-                Block::load(w, i, squeeze, dtype)
+                Block::load(w, i, &times, squeeze, dtype)
             })
             .collect::<Result<_>>()?;
         note(format!("reading the upscaler {:.1} s, converting {:.1} s", w.time.reading.as_secs_f32(), w.time.converting.as_secs_f32()));
@@ -173,13 +193,12 @@ impl Dit {
         };
         let (picture_in, picture_out) = (linear("visual_embeddings.in_layer")?, linear("out_layer.out_layer")?);
         let out = linear("out_layer.modulation.out_layer")?;
-        let times = w.take("time_embed_table", DType::F32)?;
         let leave = out.forward(&times.silu()?.unsqueeze(0)?)?.squeeze(0)?;
         let rest: Vec<&str> = w.unused().collect();
         if let Some(first) = rest.first() {
             note(format!("left out {} parts of the upscaler's file, such as {first}", rest.len()));
         }
-        Ok(Self { cfg, dtype, picture_in, blocks, leave, picture_out })
+        Ok(Self { cfg, dtype, first, picture_in, blocks, leave, picture_out })
     }
 
     pub fn layers(&self) -> usize {
@@ -192,6 +211,7 @@ impl Dit {
         Ok(Self {
             cfg: self.cfg.clone(),
             dtype: self.dtype,
+            first: self.first,
             picture_in: self.picture_in.to_device(d)?,
             blocks: self.blocks.iter().map(|b| b.to_device(d)).collect::<Result<_>>()?,
             leave: self.leave.to_device(d)?,
@@ -203,6 +223,7 @@ impl Dit {
     /// not where `x` is are copied for their turn. `tell` hears how many blocks are
     /// done, and stops the work by returning false.
     pub fn forward(&self, x: &Tensor, moment: usize, mut tell: impl FnMut(usize) -> bool) -> Result<Option<Tensor>> {
+        let Some(moment) = moment.checked_sub(self.first) else { candle_core::bail!("this Kandinsky file is an older one, without the lowest values") };
         let device = x.device();
         let (h, w, c) = x.dims3()?;
         let (rows, cols) = (h / 2, w / 2);
