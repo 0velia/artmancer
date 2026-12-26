@@ -40,6 +40,7 @@ const USUAL_BOOST: f64 = 1.0;
 const USUAL_CREATIVITY: usize = kandinsky::upscale::USUAL;
 /// How much of its work is kept. All of it is often too sharp.
 const USUAL_KANDINSKY: f32 = 0.8;
+const USUAL_SEEDVR2: f32 = 0.7;
 /// How many times the words of a style count.
 const USUAL_STYLE: f64 = 2.0;
 const USUAL_VARIETY: f64 = 0.5;
@@ -787,7 +788,7 @@ impl App {
     /// Each upscaler has its own, because they are not equally strong.
     fn upscale_strength(&self) -> f32 {
         let s = &self.settings;
-        if self.with_kandinsky() { s.kandinsky_strength.unwrap_or(USUAL_KANDINSKY) } else { s.seedvr2_strength.unwrap_or(1.0) }
+        if self.with_kandinsky() { s.kandinsky_strength.unwrap_or(USUAL_KANDINSKY) } else { s.seedvr2_strength.unwrap_or(USUAL_SEEDVR2) }
     }
 
     fn upscale_by(&self, times: u32) -> Option<Upscale> {
