@@ -5,9 +5,10 @@ use std::time::Instant;
 
 use eframe::egui::{self, Align, Color32, FontId, Layout, Pos2, Rect, Sense, TextureHandle, Vec2};
 
-use crate::app::{choice_row, dropdown, new_seed};
+use crate::app::{choice_row, dropdown, new_seed, switch};
 use crate::costume::{Kind, Outfit, Recipe, Wish};
 use crate::lists::Lists;
+use crate::person::Character;
 use crate::styles::Style;
 use crate::{icons, theme};
 
@@ -19,6 +20,8 @@ const CARDS: usize = 8;
 enum Who {
     Outfit(Outfit),
     Idea(String),
+    /// The user's own character, from an image without a costume.
+    Own,
 }
 
 pub struct Card {
@@ -34,7 +37,8 @@ impl Card {
     pub fn of(recipe: &Recipe, style: impl FnOnce(&str) -> Option<&'static Style>) -> Option<Self> {
         let who = match (&recipe.idea, &recipe.outfit) {
             (Some(idea), _) => Who::Idea(idea.clone()),
-            (None, outfit) => Who::Outfit(outfit.as_ref()?.kept()),
+            (None, Some(outfit)) => Who::Outfit(outfit.kept()),
+            (None, None) => recipe.person.as_ref().map(|_| Who::Own)?,
         };
         Some(Card { who, style: style(recipe.style.as_ref()?)?, picked: true, picture: None })
     }
@@ -47,14 +51,14 @@ impl Card {
     pub fn outfit(&self) -> Option<&Outfit> {
         match &self.who {
             Who::Outfit(o) => Some(o),
-            Who::Idea(_) => None,
+            _ => None,
         }
     }
 
     pub fn words(&self) -> Option<&str> {
         match &self.who {
-            Who::Outfit(_) => None,
             Who::Idea(i) => Some(i),
+            _ => None,
         }
     }
 
@@ -62,6 +66,7 @@ impl Card {
         match &self.who {
             Who::Outfit(o) => &o.name,
             Who::Idea(i) => i,
+            Who::Own => "Your character",
         }
     }
 }
@@ -96,6 +101,8 @@ pub struct Gambit {
     used: Vec<String>,
     used_styles: Vec<&'static str>,
     dealt: Option<Instant>,
+    /// The user's own character and outfit are not for the cards.
+    aside: bool,
     /// A card came back, so the table should be in sight.
     look: bool,
 }
@@ -103,6 +110,15 @@ pub struct Gambit {
 impl Gambit {
     pub fn picked(&self) -> usize {
         self.cards.iter().filter(|c| c.picked).count()
+    }
+
+    /// Whether the card being played takes the place of the user's own character.
+    pub fn alone(&self) -> bool {
+        self.aside && self.played.is_some()
+    }
+
+    pub fn set_aside(&mut self, aside: bool) {
+        self.aside = aside;
     }
 
     pub fn played(&self) -> Option<&Card> {
@@ -208,7 +224,7 @@ impl Gambit {
         }
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, styles: &[&'static Style], lists: &Lists) {
+    pub fn show(&mut self, ui: &mut egui::Ui, styles: &[&'static Style], lists: &Lists, who: &Character) {
         const HEAD: f32 = 36.0;
         const GAP: f32 = 6.0;
         if self.cards.is_empty() {
@@ -231,6 +247,17 @@ impl Gambit {
                 self.decks(ui, idle, styles, lists);
             });
         });
+        if who.for_cards() {
+            let mut on = !self.aside;
+            let what = if who.on { "Use my character" } else { "Use my outfit" };
+            ui.add_enabled_ui(idle, |ui| {
+                switch(ui, &mut on, idle, what, what).on_hover_text("On, every card uses what you chose in the Character panel, and brings what you left open: the style, and a costume if you chose no clothes. Off, the cards decide everything.");
+            });
+            self.aside = !on;
+        } else {
+            self.aside = false;
+        }
+        let own = who.card_name().filter(|_| !self.aside);
         ui.add_space(4.0);
         let side = (wide - GAP * (IN_ROW - 1) as f32) / IN_ROW as f32;
         let room = ui.clip_rect().bottom() - ui.cursor().top();
@@ -259,7 +286,7 @@ impl Gambit {
                     continue;
                 }
             }
-            one(ui, i, card, place, self.played == Some(i), idle);
+            one(ui, i, card, own.as_deref(), place, self.played == Some(i), idle);
         }
     }
 
@@ -302,10 +329,11 @@ fn deal_button(ui: &mut egui::Ui, idle: bool) -> bool {
     r.on_hover_text("Eight new cards").clicked()
 }
 
-fn one(ui: &mut egui::Ui, i: usize, card: &mut Card, area: Rect, played: bool, idle: bool) {
+fn one(ui: &mut egui::Ui, i: usize, card: &mut Card, own: Option<&str>, area: Rect, played: bool, idle: bool) {
     const FOOT: f32 = 42.0;
     let r = ui.interact(area, ui.scope_id().with(("card", i)), if idle { Sense::click() } else { Sense::hover() });
-    let title = format!("{}, {}", card.name(), card.style.name);
+    let name = own.filter(|_| card.words().is_none()).unwrap_or(card.name()).to_string();
+    let title = format!("{name}, {}", card.style.name);
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, idle, card.picked, &title));
     if r.clicked() {
         card.picked = !card.picked;
@@ -320,7 +348,7 @@ fn one(ui: &mut egui::Ui, i: usize, card: &mut Card, area: Rect, played: bool, i
     let foot = Rect::from_min_max(Pos2::new(area.left(), area.bottom() - FOOT), area.max);
     let (fill, ink, small) = if card.picked { (theme::YELLOW, theme::INK, theme::INK) } else { (Color32::from_black_alpha(205), theme::TEXT, theme::MUTED) };
     p.rect_filled(foot, 0.0, fill);
-    for (text, size, ink, y) in [(card.name(), 14.5, ink, 13.0), (card.style.name.as_str(), 12.5, small, 30.0)] {
+    for (text, size, ink, y) in [(name.as_str(), 14.5, ink, 13.0), (card.style.name.as_str(), 12.5, small, 30.0)] {
         let mut job = egui::text::LayoutJob::simple_singleline(text.into(), FontId::proportional(size), ink);
         job.wrap = egui::text::TextWrapping::truncate_at_width(foot.width() - 14.0);
         let text = p.layout_job(job);
@@ -373,6 +401,8 @@ mod tests {
         assert_eq!(card(&recipe).unwrap().words(), Some("a tiny dragon"));
         recipe.style = Some("not there".into());
         assert!(card(&recipe).is_none() && card(&Recipe::default()).is_none());
+        let mine = Recipe { person: Some(Default::default()), style: Some(styles[3].id.clone()), ..Recipe::default() };
+        assert!(card(&mine).is_some_and(|c| c.outfit().is_none() && c.words().is_none()));
         g.deck = Deck::Own("my dragons".into());
         g.deal(&styles, &lists);
         assert!(g.cards.iter().all(|c| c.words().is_some_and(|w| w.contains("dragon") && !w.contains('{'))));

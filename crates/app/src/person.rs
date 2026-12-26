@@ -205,17 +205,46 @@ impl Character {
         if styled { order.subject(&words) } else { order.prompt(&words) }
     }
 
-    /// Who it is, in a few words.
-    pub fn name(&self) -> String {
-        let outfit = self.outfit.as_ref().map(|o| match &o.wish {
+    /// Whether the user chose what is worn. Leaving everything to chance is no choice.
+    fn has_own_outfit(&self) -> bool {
+        self.outfit.as_ref().is_some_and(|o| o.wish != Wish::Any(None))
+    }
+
+    /// Whether the person was described with clothes.
+    fn has_clothes(&self) -> bool {
+        self.on && SECTIONS.iter().filter(|s| WORN.contains(&s.0)).flat_map(|s| s.1).any(|(key, _)| self.order.picks.contains_key(*key))
+    }
+
+    /// Whether there is anything of the user's own for Gambit's cards.
+    pub fn for_cards(&self) -> bool {
+        self.on || self.has_own_outfit()
+    }
+
+    /// What is worn on a card with this costume: the user's own choice comes first.
+    pub fn on_card<'a>(&'a self, costume: Option<&'a Outfit>) -> Option<&'a Outfit> {
+        if self.has_own_outfit() { self.outfit.as_ref() } else { costume.filter(|_| !self.has_clothes()) }
+    }
+
+    /// The name for cards whose costume isn't used.
+    pub fn card_name(&self) -> Option<String> {
+        if self.has_own_outfit() { Some(self.outfit_name()) } else { self.has_clothes().then(|| self.person()) }
+    }
+
+    /// What was chosen to be worn, in a few words.
+    pub fn outfit_name(&self) -> String {
+        self.outfit.as_ref().map_or_else(String::new, |o| match &o.wish {
             Wish::This(name) => name.clone(),
             Wish::Any(group) => match (o.kind, group) {
                 (Kind::Archetype, _) => "Random archetype".into(),
                 (_, None) => "Random cosplay".into(),
                 (_, Some(g)) => format!("Random cosplay, {g}"),
             },
-        });
-        match outfit {
+        })
+    }
+
+    /// Who it is, in a few words.
+    pub fn name(&self) -> String {
+        match self.outfit.as_ref().map(|_| self.outfit_name()) {
             Some(outfit) if self.on => format!("{outfit}, {}", self.person()),
             Some(outfit) => outfit,
             None => self.person(),
@@ -255,6 +284,12 @@ impl Panel {
     pub fn roll(&mut self, who: &mut Character) {
         self.before.push((who.order.seed, None));
         who.order.seed = new_seed().into();
+    }
+
+    /// Someone from an older image.
+    pub fn bring_back(&mut self, who: &mut Character, order: Order, outfit: Option<Outfit>) {
+        self.before.push((who.order.seed, Some(who.clone())));
+        *who = Character { on: true, every: false, order, outfit, ..who.clone() };
     }
 
     /// Another outfit, if chance decides.
@@ -646,6 +681,25 @@ mod tests {
         who.only_costume = false;
         let all = words(&who, "she laughs");
         assert!(all.contains("she laughs, dressed as a geisha: ") && !all.contains("polo"), "{all}");
+    }
+
+    #[test]
+    fn own_choice_comes_before_the_card() {
+        let new = |name: &str| Outfit::new(Kind::Archetype, Wish::This(name.into()), 1, &mut Vec::new());
+        let (card, own) = (new("Swashbuckling Pirate"), new("Geisha"));
+        let mut who = Character::default();
+        assert!(!who.for_cards() && who.on_card(Some(&card)) == Some(&card) && who.card_name().is_none());
+        // Someone in clothes of their own, then without any.
+        who.on = true;
+        assert!(who.for_cards() && who.on_card(Some(&card)).is_none() && who.card_name().is_some());
+        who.order.picks = [("gender".to_string(), Pick::Random)].into();
+        assert!(who.on_card(Some(&card)) == Some(&card) && who.card_name().is_none());
+        who.outfit = Some(own.clone());
+        assert!(who.on_card(Some(&card)) == Some(&own) && who.on_card(None) == Some(&own));
+        assert_eq!(who.card_name().as_deref(), Some("Geisha"));
+        // Any at all is what the cards are for.
+        who.outfit = Some(Outfit::new(Kind::Archetype, Wish::Any(None), 1, &mut Vec::new()));
+        assert!(who.on_card(Some(&card)) == Some(&card));
     }
 
     #[test]

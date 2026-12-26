@@ -16,7 +16,7 @@ use crate::icons::{self, Icon};
 use crate::models::{self, Family, Found, Part};
 use crate::costume::{Outfit, Recipe};
 use crate::gambit::{Card, Gambit};
-use crate::person::Panel;
+use crate::person::{Character, Panel};
 use crate::quips;
 use crate::batch::{self, Batch};
 use crate::refmod_panel::{Act, RefModPanel};
@@ -692,12 +692,13 @@ impl App {
             self.gambit.play(self.turn.0 as usize - 1);
         }
         let as_it_is = self.enhanced.as_ref() == Some(&self.prompt) && self.idea.is_none();
-        if self.outfit().is_some_and(Outfit::is_any) && self.gambit.played().is_none() && !as_it_is {
+        let own = self.settings.character.outfit.as_ref();
+        if own.is_some_and(Outfit::is_any) && self.outfit() == own && !as_it_is {
             self.character.roll_outfit(&mut self.settings.character);
             self.forget_enhanced();
             self.save_settings();
         }
-        if self.settings.character.on && self.settings.character.every && !as_it_is {
+        if self.has_person() && self.settings.character.every && !as_it_is {
             self.character.roll(&mut self.settings.character);
             self.forget_enhanced();
             self.save_settings();
@@ -874,7 +875,7 @@ impl App {
             recipe: self.recipe(),
             style: self.style().map(|s| s.name.as_str()),
             look: self.style().map(|s| (s.look().to_string(), self.style_strength())),
-            character: self.settings.character.on.then_some(self.settings.character.order.seed),
+            character: self.has_person().then_some(self.settings.character.order.seed),
             size: self.size,
             steps: self.pace().0,
             guidance: self.pace().1,
@@ -1242,9 +1243,19 @@ impl App {
         }
     }
 
-    /// What is worn in the next image: that of the card, or the choice in the panel.
+    /// What is worn in the next image: the choice in the panel, or else that of the card.
     fn outfit(&self) -> Option<&Outfit> {
-        self.gambit.played().map_or(self.settings.character.outfit.as_ref(), |c| c.outfit())
+        let who = &self.settings.character;
+        match self.gambit.played() {
+            None => who.outfit.as_ref(),
+            Some(card) if self.gambit.alone() => card.outfit(),
+            Some(card) => who.on_card(card.outfit()),
+        }
+    }
+
+    /// Whether the described person is in the next image.
+    fn has_person(&self) -> bool {
+        self.settings.character.on && !self.gambit.alone()
     }
 
     fn style(&self) -> Option<&'static Style> {
@@ -1301,7 +1312,7 @@ impl App {
             words: words.into(),
             idea: self.gambit.played().and_then(|c| c.words()).map(String::from),
             outfit: self.outfit().cloned(),
-            person: who.on.then(|| who.order.clone()),
+            person: self.has_person().then(|| who.order.clone()),
             style: self.style().map(|s| s.id.clone()),
         };
         serde_json::to_string(&recipe).unwrap_or_default()
@@ -1315,7 +1326,8 @@ impl App {
             Some(idea) => format!("{}, {idea}", words.trim().trim_end_matches(['.', ','])),
             None => words.to_string(),
         };
-        let words = self.settings.character.words(&words, style.is_some(), self.outfit(), self.references.is_empty() && self.refmod().is_none());
+        let who = Character { on: self.has_person(), ..self.settings.character.clone() };
+        let words = who.words(&words, style.is_some(), self.outfit(), self.references.is_empty() && self.refmod().is_none());
         style.map_or(words.clone(), |s| s.prompt(&words))
     }
 
@@ -2417,7 +2429,7 @@ impl App {
         ui.add_space(14.0);
         let shown = self.styles.as_ref().map(|p| p.matching(&self.library, &self.settings.favourite_styles)).filter(|s| !s.is_empty());
         let styles = shown.unwrap_or_else(|| self.library.styles.clone());
-        self.gambit.show(ui, &styles, &self.lists);
+        self.gambit.show(ui, &styles, &self.lists, &self.settings.character);
     }
 
     fn upscale_choices(&mut self, ui: &mut egui::Ui) {
@@ -4018,6 +4030,15 @@ impl App {
         self.gallery.open = false;
         self.settings.hide_prompt = false;
         self.settings.zen = true;
+        // Someone described comes back too, dressed the same. Otherwise the card decides it all.
+        let recipe = self.gallery.pictures[i].recipe.as_ref();
+        if let Some(person) = recipe.and_then(|r| r.person.clone()) {
+            let outfit = recipe.and_then(|r| r.outfit.as_ref()).map(Outfit::kept);
+            self.character.bring_back(&mut self.settings.character, person, outfit);
+            self.gambit.set_aside(false);
+        } else {
+            self.gambit.set_aside(true);
+        }
         self.save_settings();
     }
 

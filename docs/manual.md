@@ -175,7 +175,9 @@ The dice picks another one for every image, and the lock keeps the one you have.
 
 *Typed: `crash test dummy running in the middle of the highway`. The card added a 1950s Greaser and the style Cinematic Liminal Melancholy. Made with the Krea 2 model `kroma-v0.3.1-turbo`, in 8 steps. For another pose on every card, write `crash test dummy __actions__ in the middle of the highway`*
 
-**A look you want to keep?** Right-click an image and choose **Play this card again**. Its costume and style are back on the table, picked and ready. Then type what happens next: the look stays, and the scene is new. This works for every image from 0.29.0 on that was made with a costume and a style.
+**Your own character on the cards.** Choose an archetype, a cosplay or a character in the Character panel, and a switch **Use my character** or **Use my outfit** appears above the cards. On, every card uses your choice and brings what you left open: the style, and a costume if you chose no clothes. Off, the cards decide everything. A RefMod always wears what the card brings.
+
+**A look you want to keep?** Right-click an image and choose **Play this card again**. Its costume and style are back on the table, picked and ready, and so is your own character if there was one. Then type what happens next: the look stays, and the scene is new. This works for every image from 0.29.0 on that was made with a style and a costume or character.
 
 **Deal** throws eight new cards. The menu beside "Pick one or more from" changes the deck: only archetypes, only cosplay, or one of your own lists. The styles come from what the Styles panel shows, so choose your favourites there to play with only those.
 
