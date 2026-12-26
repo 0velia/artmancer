@@ -9,6 +9,9 @@ use crate::app::{action, choices, icon_button, square};
 use crate::costume::Whom;
 use crate::gallery;
 use crate::icons;
+use crate::painter::Painter;
+use image::imageops::{resize, FilterType};
+
 use crate::refmods::{self, Album, Kind, Page, RefMod, Shelf, MOST};
 use crate::theme;
 
@@ -48,6 +51,8 @@ struct Form {
     start: bool,
     /// Open while the user draws a frame in the first picture.
     frame: Option<Frame>,
+    /// Open while the user paints what counts in the first picture.
+    painter: Option<Painter>,
 }
 
 /// The part of the first picture that is wanted.
@@ -64,7 +69,7 @@ impl Frame {
     const LEAST: f32 = 0.05;
 
     fn new(ctx: &Context, page: &Page) -> Self {
-        let picture = ctx.load_texture("refmod frame", gallery::at_most(page.picture.clone(), 900), egui::TextureOptions::LINEAR);
+        let picture = ctx.load_texture("refmod frame", gallery::at_most(page.shown(), 900), egui::TextureOptions::LINEAR);
         Self { picture, area: Rect::from_min_max(Pos2::new(0.25, 0.05), Pos2::new(0.75, 0.5)), from: Pos2::ZERO }
     }
 
@@ -102,7 +107,7 @@ impl Frame {
 
 impl Form {
     fn new() -> Self {
-        Self { old: None, name: String::new(), kind: Kind::Character, whom: None, pages: Vec::new(), coming: None, problem: None, start: true, frame: None }
+        Self { old: None, name: String::new(), kind: Kind::Character, whom: None, pages: Vec::new(), coming: None, problem: None, start: true, frame: None, painter: None }
     }
 
     fn of(ctx: &Context, r: &RefMod) -> Result<Self, String> {
@@ -115,7 +120,7 @@ impl Form {
     }
 
     fn push(&mut self, ctx: &Context, page: Page, small: bool) {
-        let texture = ctx.load_texture("refmod page", gallery::at_most(page.picture.clone(), 256), egui::TextureOptions::LINEAR);
+        let texture = thumbnail(ctx, &page);
         self.pages.push((page, small, texture));
     }
 
@@ -177,12 +182,46 @@ impl Form {
         self.pages.rotate_right(1);
     }
 
+    fn paint(&mut self, ctx: &Context) {
+        if let (Some(task), Some((page, ..))) = (task(self.kind), self.pages.first()) {
+            self.painter = Some(Painter::choosing(ctx, page.picture.clone(), page.mask.clone(), task));
+        }
+    }
+
+    fn tend_painter(&mut self, ctx: &Context) {
+        let Some(mut painter) = self.painter.take() else { return };
+        if painter.show(ctx) {
+            self.painter = Some(painter);
+            return;
+        }
+        let Some((page, _, texture)) = self.pages.first_mut() else { return };
+        let (w, h) = page.picture.dimensions();
+        let mask = painter.done().1.map(|p| p.mask.0);
+        let mask = mask.map(|m| if m.dimensions() == (w, h) { m } else { resize(&m, w, h, FilterType::Triangle) });
+        page.mask = mask.and_then(refmods::worth_it);
+        *texture = thumbnail(ctx, page);
+    }
+
     fn album(&self) -> Album {
         Album { name: self.name.trim().into(), kind: self.kind, whom: self.whom, pages: self.pages.iter().map(|p| p.0.clone()).collect() }
     }
 }
 
 /// What a click in the form means.
+fn thumbnail(ctx: &Context, page: &Page) -> egui::TextureHandle {
+    ctx.load_texture("refmod page", gallery::at_most(page.shown(), 256), egui::TextureOptions::LINEAR)
+}
+
+/// What the painter asks for.
+fn task(kind: Kind) -> Option<&'static str> {
+    match kind {
+        Kind::Character => Some("Paint over the face and hair, not the clothes. Only what you paint is taken."),
+        Kind::Hairstyle => Some("Paint over the hair. Only what you paint is taken."),
+        Kind::Clothing => Some("Paint over the clothes. Only what you paint is taken."),
+        Kind::Light | Kind::Style => None,
+    }
+}
+
 enum Done {
     Save,
     Cancel,
@@ -198,7 +237,12 @@ impl RefModPanel {
     /// RefMods into the collection.
     pub fn take(&mut self, ctx: &Context, files: Vec<PathBuf>) -> Vec<Act> {
         let (ready, pictures): (Vec<_>, Vec<_>) = files.into_iter().partition(|f| refmods::is_refmod_file(f));
+        // A mask comes along with its picture.
+        let (masks, pictures): (Vec<_>, Vec<_>) = pictures.into_iter().partition(|f| refmods::is_mask_file(f));
         let (mut acts, mut problems) = (Vec::new(), Vec::new());
+        if !masks.is_empty() && pictures.is_empty() {
+            problems.push("That is only a mask. Add its picture, and the mask beside it comes along.".into());
+        }
         for f in &ready {
             match self.shelf.add(f) {
                 // The only one that was added is most likely wanted now.
@@ -311,6 +355,7 @@ impl RefModPanel {
     fn show_form(&mut self, ui: &mut egui::Ui) -> Vec<Act> {
         let Some(form) = &mut self.form else { return Vec::new() };
         form.listen(ui.ctx());
+        form.tend_painter(ui.ctx());
         let (mut done, mut more) = (None, false);
         egui::ScrollArea::vertical().id_salt("refmod form").auto_shrink(false).show(ui, |ui| {
             ui.set_max_width(ui.available_width() - 14.0);
@@ -349,10 +394,31 @@ impl RefModPanel {
             }
             more = pages(ui, form);
             ui.add_space(4.0);
-            if form.kind == Kind::Character && !form.pages.is_empty() {
-                ui.label(theme::muted("Krea 2 copies everything in the first picture: clothes, signs, jewellery. Frame only the face, and the rest stays out."));
-                if ui.button("Frame the face").clicked() {
+            if let (Some(_), Some((first, ..))) = (task(form.kind), form.pages.first()) {
+                let masked = first.mask.is_some();
+                ui.label(theme::muted(if masked {
+                    "Krea 2 sees only the bright part of the first picture."
+                } else {
+                    "Krea 2 copies everything in the first picture, also what is around it. Paint what it should take, and the rest stays out."
+                }));
+                let (mut paint, mut frame, mut clear) = (false, false, false);
+                ui.horizontal_wrapped(|ui| {
+                    paint = ui.button(if masked { "Change the mask" } else { "Paint what to take" }).on_hover_text("If a mask such as photo-masklabel.png lies beside your photo, it comes along by itself").clicked();
+                    if masked {
+                        clear = ui.button("No mask").clicked();
+                    }
+                    if form.kind == Kind::Character {
+                        frame = ui.button("Frame the face").on_hover_text("Cuts the picture. Good when the face is small in it").clicked();
+                    }
+                });
+                if paint {
+                    form.paint(ui.ctx());
+                } else if frame {
                     form.frame = Some(Frame::new(ui.ctx(), &form.pages[0].0));
+                } else if clear {
+                    let (page, _, texture) = &mut form.pages[0];
+                    page.mask = None;
+                    *texture = thumbnail(ui.ctx(), page);
                 }
                 ui.add_space(4.0);
             }
@@ -429,6 +495,10 @@ impl RefModPanel {
             Ok("kept") => {
                 form.frame = Some(Frame::new(ctx, &form.pages[0].0));
                 form.keep_frame(ctx);
+            }
+            Ok("paint") => {
+                form.paint(ctx);
+                form.painter.iter_mut().for_each(Painter::demo);
             }
             _ => {}
         }

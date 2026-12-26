@@ -897,7 +897,7 @@ impl App {
             variety: self.variety(),
             seed: self.seed.into(),
             edit: if self.edits() { self.references.iter().map(|r| r.file.clone()).collect() } else { Vec::new() },
-            refmod: self.refmod().filter(|_| self.takes_refmods()).map(|r| refmods::Use { file: r.file.clone(), name: r.name.clone(), kind: r.kind, strength: self.settings.refmod_strength.unwrap_or(1.0) }),
+            refmod: self.refmod().filter(|_| self.takes_refmods()).map(|r| refmods::Use { file: r.file.clone(), name: r.name.clone(), kind: r.kind, strength: self.settings.refmod_strength.unwrap_or(1.0), likeness: self.settings.refmod_likeness.filter(|_| !self.zen()) }),
             over: self.references.first().filter(|_| self.remixes()).map(|r| (r.file.clone(), self.denoise())),
             painted: self.references.first().filter(|_| self.has_own_engine() && (self.edits() || self.remixes())).and_then(|r| Some(r.painted.as_ref()?.0.clone())),
             upscale: self.upscale(),
@@ -3325,6 +3325,9 @@ impl App {
                     if used > 0 && !krea {
                         self.refmod_strength(ui, r.kind);
                     }
+                    if used > 0 && krea && self.can_edit() && !self.zen() {
+                        self.refmod_likeness(ui, r.masked);
+                    }
                     if used == 0 && !self.takes_refmods() {
                         ui.label(theme::muted("This model can't use it").color(theme::WARN));
                         match self.better_family().filter(|_| self.has_own_engine()) {
@@ -3396,6 +3399,25 @@ impl App {
             let slider = rail(ui, egui::Slider::new(&mut strength, 0.1..=1.0).step_by(0.05).fixed_decimals(2)).on_hover_text(hint);
             if slider.changed() {
                 self.settings.refmod_strength = Some(strength);
+            }
+            if settled(&slider) {
+                self.save_settings();
+            }
+        });
+    }
+
+    fn refmod_likeness(&mut self, ui: &mut egui::Ui, masked: bool) {
+        let lora = self.loras().iter().filter_map(|l| models::edits_with(&l.0)).max().unwrap_or(1);
+        let usual = refmods::usual_likeness(lora, masked);
+        ui.horizontal(|ui| {
+            let mut likeness = self.settings.refmod_likeness.unwrap_or(usual);
+            ui.spacing_mut().slider_width = 100.0;
+            ui.spacing_mut().interact_size.y = 28.0;
+            ui.label("Likeness");
+            let hint = format!("How closely Krea 2 looks at the picture. Higher is more alike, but more of everything in the picture comes along, unless a mask leaves it out. {usual} is usual here.");
+            let slider = rail(ui, egui::Slider::new(&mut likeness, refmods::LIKENESS)).on_hover_text(hint);
+            if slider.changed() {
+                self.settings.refmod_likeness = (likeness != usual).then_some(likeness);
             }
             if settled(&slider) {
                 self.save_settings();

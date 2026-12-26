@@ -10,7 +10,7 @@ use std::time::Instant;
 use candle_core::quantized::GgmlDType;
 use candle_core::Device;
 use eframe::egui;
-use image::{RgbImage, RgbaImage};
+use image::{GrayImage, ImageBuffer, RgbImage, RgbaImage};
 use krea2::gpu;
 use krea2::moss_pipeline::MossImage;
 use krea2::klein_pipeline::KleinPipeline;
@@ -854,12 +854,75 @@ const VIEW: f64 = 768.0;
 
 /// For the editing LoRAs of Krea 2, as they learned it: cut to the shape of the new picture
 /// if it is nearly the same, or else small enough to lie inside it. The text encoder sees
-/// all of it, but smaller.
-fn beside(img: &RgbaImage, new: Size, pull: usize) -> Beside {
+/// all of it, but smaller. With a mask, both only get the white part of it.
+fn beside(img: &RgbaImage, mask: Option<&GrayImage>, new: Size, pull: usize) -> Beside {
+    use image::imageops::{crop_imm, resize, FilterType::CatmullRom};
+    let pixels = within(img, new);
+    let mask = mask.map(|m| squares(&within(m, new))).filter(|m| m.contains(&true)).zip(mask);
+    let (seen, most) = match mask.as_ref().and_then(|(_, m)| heart(m)) {
+        Some([x, y, w, h]) => (std::borrow::Cow::Owned(crop_imm(img, x, y, w, h).to_image()), 2.0),
+        None => (std::borrow::Cow::Borrowed(img), 1.0),
+    };
+    let (w, h) = (seen.width() as f64, seen.height() as f64);
+    let scale = (VIEW / w.max(h)).min(most);
+    let step = EDIT_STEP as f64;
+    let side = |v: f64| ((v * scale / step).round().max(1.0) * step) as u32;
+    let view = resize(seen.as_ref(), side(w), side(h), CatmullRom);
+    Beside { pixels: as_it_is(pixels), view: as_it_is(view), pull, mask: mask.map(|m| m.0) }
+}
+
+/// Which squares of 16 pixels are more white than black, row by row.
+fn squares(mask: &GrayImage) -> Vec<bool> {
+    const SIDE: u32 = 16;
+    let (across, down) = (mask.width() / SIDE, mask.height() / SIDE);
+    let white = |x: u32, y: u32| (0..SIDE * SIDE).map(|i| mask.get_pixel(x * SIDE + i % SIDE, y * SIDE + i / SIDE).0[0] as u32).sum::<u32>() >= 128 * SIDE * SIDE;
+    (0..down).flat_map(|y| (0..across).map(move |x| (x, y))).map(|(x, y)| white(x, y)).collect()
+}
+
+/// The largest rectangle of a mask with hardly any black in it, as x, y, width and height.
+/// The text encoder can't leave parts of a picture out, so it gets nothing but this one.
+fn heart(mask: &GrayImage) -> Option<[u32; 4]> {
+    const FINE: u32 = 64;
+    /// Black counts this many times as much as white.
+    const BLACK: i64 = 3;
+    let (w, h) = mask.dimensions();
+    let step = w.max(h).div_ceil(FINE).max(1);
+    let (across, down) = ((w / step) as usize, (h / step) as usize);
+    let worth = |x: usize, y: usize| {
+        let part = image::imageops::crop_imm(mask, x as u32 * step, y as u32 * step, step, step).to_image();
+        let white = part.iter().map(|v| *v as i64).sum::<i64>();
+        white - BLACK * (255 * (step * step) as i64 - white)
+    };
+    let worth: Vec<Vec<i64>> = (0..down).map(|y| (0..across).map(|x| worth(x, y)).collect()).collect();
+    let mut best = (0, [0; 4]);
+    for top in 0..down {
+        let mut columns = vec![0; across];
+        for (bottom, row) in worth.iter().enumerate().skip(top) {
+            let (mut sum, mut left) = (0, 0);
+            for x in 0..across {
+                columns[x] += row[x];
+                if sum <= 0 {
+                    (sum, left) = (0, x);
+                }
+                sum += columns[x];
+                if sum > best.0 {
+                    best = (sum, [left, top, x + 1 - left, bottom + 1 - top]);
+                }
+            }
+        }
+    }
+    (best.0 > 0).then(|| best.1.map(|v| v as u32 * step))
+}
+
+/// Cut to the shape of the new picture if it is nearly the same, or else inside it.
+fn within<P>(img: &ImageBuffer<P, Vec<u8>>, new: Size) -> ImageBuffer<P, Vec<u8>>
+where
+    P: image::Pixel<Subpixel = u8> + 'static,
+{
     use image::imageops::{crop_imm, resize, FilterType::CatmullRom};
     let (w, h) = (img.width() as f64, img.height() as f64);
     let (across, down) = (new.w as f64 / w, new.h as f64 / h);
-    let pixels = if (across / down - 1.0).abs() <= NEARLY {
+    if (across / down - 1.0).abs() <= NEARLY {
         let scale = across.max(down);
         let (cw, ch) = (((new.w as f64 / scale).round() as u32).clamp(1, img.width()), ((new.h as f64 / scale).round() as u32).clamp(1, img.height()));
         let part = crop_imm(img, (img.width() - cw) / 2, (img.height() - ch) / 2, cw, ch).to_image();
@@ -867,11 +930,7 @@ fn beside(img: &RgbaImage, new: Size, pull: usize) -> Beside {
     } else {
         let side = |v: f64, most: u32| ((v * across.min(down) / 16.0).round() as u32 * 16).clamp(16, most);
         resize(img, side(w, new.w), side(h, new.h), CatmullRom)
-    };
-    let scale = (VIEW / w.max(h)).min(1.0);
-    let step = EDIT_STEP as f64;
-    let side = |v: f64| ((v * scale / step).round().max(1.0) * step) as u32;
-    Beside { pixels: as_it_is(pixels), view: as_it_is(resize(img, side(w), side(h), CatmullRom)), pull, mask: None }
+    }
 }
 
 /// How many pixels of a RefMod's picture Krea 2 sees at most. As large as the new picture, it
@@ -880,14 +939,14 @@ const REFMOD_PIXELS: f64 = 1048576.0;
 
 /// The same, but small, in the middle of the new picture. Spread over all of it, the face became
 /// another one; in the middle it is as good as at full size.
-fn beside_small(img: &RgbaImage, new: Size, pull: usize) -> Beside {
+fn beside_small(img: &RgbaImage, mask: Option<&GrayImage>, new: Size, pull: usize) -> Beside {
     let scale = (REFMOD_PIXELS / (new.w as f64 * new.h as f64)).sqrt();
     if scale >= 1.0 {
-        return beside(img, new, pull);
+        return beside(img, mask, new, pull);
     }
     let side = |n: u32| ((n as f64 * scale / 16.0).round() as u32 * 16).max(16);
     let small = Size { w: side(new.w), h: side(new.h) };
-    beside(img, small, pull)
+    beside(img, mask, small, pull)
 }
 
 /// In its own shape, with about as many pixels as the new picture. Those after the first
@@ -1524,7 +1583,7 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
         let pictures: Vec<RgbaImage> = first.into_iter().chain(others.map(|f| to_open(f))).collect::<Result<_, _>>().map_err(BackendError::msg)?;
         // The last one has the things to take over.
         let pull = loras.iter().filter_map(|l| models::edits_with(&l.0)).max().unwrap_or(1);
-        besides = pictures.iter().enumerate().map(|(i, p)| beside(p, made, if i + 1 == pictures.len() { pull } else { 1 })).collect();
+        besides = pictures.iter().enumerate().map(|(i, p)| beside(p, None, made, if i + 1 == pictures.len() { pull } else { 1 })).collect();
     } else {
         let count = edit.len() - others.len();
         let others = others.enumerate().map(|(i, f)| to_edit(f, size, count + i));
@@ -1538,16 +1597,17 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
     if let Some(r) = refmod.as_ref().filter(|_| family.takes_refmods()) {
         let all = Album::open(&r.file).map_err(candle_core::Error::msg)?;
         let room = family.most_pictures().saturating_sub(loaded).min(family.most_of_refmod());
-        let pages = all.pages.iter().take(room).map(|p| image::DynamicImage::ImageRgb8(p.picture.clone()).into_rgba8());
+        let pages = all.pages.iter().take(room).map(|p| (image::DynamicImage::ImageRgb8(p.picture.clone()).into_rgba8(), p.mask.as_ref()));
         if family == Family::Krea2 {
             // Without a LoRA for it, only the text encoder looks at them.
-            let pull = loras.iter().filter(|l| l.1 > 0.0).filter_map(|l| models::edits_with(&l.0)).max().unwrap_or(0);
-            for page in pages {
+            let pull = loras.iter().filter(|l| l.1 > 0.0).filter_map(|l| models::edits_with(&l.0)).max();
+            for (page, mask) in pages {
+                let pull = pull.map_or(0, |p| r.likeness.unwrap_or(refmods::usual_likeness(p, mask.is_some())));
                 besides.iter_mut().for_each(|b| b.pull = b.pull.min(1));
-                besides.push(beside_small(&page, made, pull));
+                besides.push(beside_small(&page, mask, made, pull));
             }
         } else {
-            edited.extend(pages.map(as_it_is));
+            edited.extend(pages.map(|p| as_it_is(p.0)));
         }
         let strength = if family == Family::Krea2 { String::new() } else { format!(", strength {:.2}", r.strength) };
         log(&format!("RefMod {}, {} of {} pictures{strength}", r.name, edited.len() + besides.len() - loaded, all.pages.len()));
@@ -1555,7 +1615,8 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
     }
     for (i, b) in besides.iter().enumerate() {
         let (p, v) = (&b.pixels, &b.view);
-        log(&format!("editing, image {} at {} x {}, seen at {} x {}, looked at {} times", i + 1, p.width, p.height, v.width, v.height, b.pull));
+        let part = b.mask.as_ref().map_or(String::new(), |m| format!(", only {} of its {} squares", m.iter().filter(|m| **m).count(), m.len()));
+        log(&format!("editing, image {} at {} x {}, seen at {} x {}, looked at {} times{part}", i + 1, p.width, p.height, v.width, v.height, b.pull));
     }
     for (i, e) in edited.iter().enumerate() {
         log(&format!("editing, image {} seen at {} x {}", i + 1, e.width, e.height));
@@ -1731,10 +1792,30 @@ mod tests {
     #[test]
     fn a_refmod_stays_small() {
         let img = RgbaImage::new(1000, 1500);
-        let b = beside_small(&img, Size { w: 1664, h: 2496 }, 1);
+        let b = beside_small(&img, None, Size { w: 1664, h: 2496 }, 1);
         assert_eq!((b.pixels.width, b.pixels.height), (832, 1248));
-        let b = beside_small(&img, Size { w: 832, h: 1216 }, 1);
+        let b = beside_small(&img, None, Size { w: 832, h: 1216 }, 1);
         assert_eq!((b.pixels.width, b.pixels.height), (832, 1216));
+    }
+
+    #[test]
+    fn a_mask_leaves_the_rest_out() {
+        // A head in the upper half, and one white dot far from it.
+        let head = |x: u32, y: u32| (300..700).contains(&x) && (100..600).contains(&y) || (x < 20 && y > 1480);
+        let mask = GrayImage::from_fn(1000, 1500, |x, y| image::Luma([if head(x, y) { 255 } else { 0 }]));
+        let img = RgbaImage::from_fn(1000, 1500, |x, y| image::Rgba(if head(x, y) { [0, 0, 255, 255] } else { [255, 0, 0, 255] }));
+        let b = beside_small(&img, Some(&mask), Size { w: 1664, h: 2496 }, 4);
+        let squares = b.mask.expect("a mask");
+        assert_eq!(squares.len(), (832 / 16) * (1248 / 16));
+        let white = squares.iter().filter(|s| **s).count() as f64 / squares.len() as f64;
+        assert!((white - 0.133).abs() < 0.02, "{white}");
+        assert!(squares[10 * 52 + 26] && !squares[70 * 52 + 26]);
+        // The text encoder sees nothing red.
+        let red = b.view.rgba.chunks(4).filter(|p| p[0] > 200).count();
+        assert!(red * 20 < b.view.rgba.len() / 4, "{red} of {}", b.view.rgba.len() / 4);
+        assert_eq!(b.view.height.max(b.view.width), 768);
+        // Black everywhere is no mask.
+        assert!(beside(&img, Some(&GrayImage::new(1000, 1500)), Size { w: 832, h: 1248 }, 1).mask.is_none());
     }
 
     #[test]
@@ -2192,7 +2273,7 @@ mod tests {
     #[test]
     fn pictures_beside_a_new_one() {
         let sizes = |w, h, new| {
-            let b = beside(&RgbaImage::new(w, h), new, 1);
+            let b = beside(&RgbaImage::new(w, h), None, new, 1);
             ((b.pixels.width, b.pixels.height), (b.view.width, b.view.height))
         };
         let wide = Size { w: 1248, h: 832 };

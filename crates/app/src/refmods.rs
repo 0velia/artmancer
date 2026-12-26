@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{ColorImage, Context, TextureHandle, TextureOptions};
 use image::imageops::{resize, FilterType};
-use image::RgbImage;
+use image::{GrayImage, RgbImage};
 use safetensors::tensor::{Dtype, SafeTensors, TensorView};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -77,6 +77,8 @@ pub struct RefMod {
     /// A character's, so that Gambit deals matching outfits.
     pub whom: Option<Whom>,
     pub pictures: usize,
+    /// Whether only a part of its first picture counts.
+    pub masked: bool,
 }
 
 impl RefMod {
@@ -100,6 +102,28 @@ pub struct Page {
     pub latent: Option<Latent>,
     /// Where it came from, unless it was in a RefMod: a part of it is sharper from there.
     pub from: Option<PathBuf>,
+    /// White where it counts, in the size of the picture. For now, only Krea 2 goes by it.
+    pub mask: Option<GrayImage>,
+}
+
+/// How masks are called that lie beside a picture, as OneTrainer does it: `photo.jpg` has
+/// `photo-masklabel.png`.
+const MASK: &str = "-masklabel";
+
+pub fn is_mask_file(file: &Path) -> bool {
+    file.file_stem().is_some_and(|s| s.to_string_lossy().to_lowercase().ends_with(MASK))
+}
+
+/// The one that lies beside this picture, in its size.
+fn mask_beside(file: &Path, w: u32, h: u32) -> Option<GrayImage> {
+    let mask = file.with_file_name(format!("{}{MASK}.png", file.file_stem()?.to_string_lossy()));
+    let mask = resize(&gallery::open(&mask).ok()?.into_luma8(), w, h, FilterType::Triangle);
+    worth_it(mask)
+}
+
+/// Nothing or everything is no mask.
+pub fn worth_it(mask: GrayImage) -> Option<GrayImage> {
+    (mask.iter().any(|v| *v >= 128) && mask.iter().any(|v| *v < 128)).then_some(mask)
 }
 
 impl Page {
@@ -108,7 +132,9 @@ impl Page {
     pub fn open(file: &Path) -> Result<(Self, bool), String> {
         let img = solid(file)?;
         let small = img.width() * img.height() < SMALL;
-        Ok((Self { picture: fitted(img), latent: None, from: Some(file.into()) }, small))
+        let picture = fitted(img);
+        let mask = mask_beside(file, picture.width(), picture.height());
+        Ok((Self { picture, latent: None, from: Some(file.into()), mask }, small))
     }
 
     /// Only a part of it, given in shares of its sides: left, top, right and bottom. Also
@@ -120,7 +146,25 @@ impl Page {
         let (pw, ph) = ((((right - left) * w) as u32).max(1), (((bottom - top) * h) as u32).max(1));
         let part = image::imageops::crop_imm(&whole, x, y, pw, ph).to_image();
         let small = part.width() * part.height() < SMALL_PART;
-        (Self { picture: fitted(part), latent: None, from: None }, small)
+        let picture = fitted(part);
+        let mask = self.mask.as_ref().and_then(|m| {
+            let (w, h) = (m.width() as f32, m.height() as f32);
+            let (pw, ph) = ((((right - left) * w) as u32).max(1), (((bottom - top) * h) as u32).max(1));
+            let part = image::imageops::crop_imm(m, (left * w) as u32, (top * h) as u32, pw, ph).to_image();
+            worth_it(resize(&part, picture.width(), picture.height(), FilterType::Triangle))
+        });
+        (Self { picture, latent: None, from: None, mask }, small)
+    }
+
+    /// For looking at: what doesn't count is dark.
+    pub fn shown(&self) -> RgbImage {
+        let mut img = self.picture.clone();
+        if let Some(mask) = &self.mask {
+            for (p, m) in img.pixels_mut().zip(mask.iter()) {
+                p.0 = p.0.map(|v| (v as u32 * (64 + *m as u32 * 3 / 4) / 255) as u8);
+            }
+        }
+        img
     }
 }
 
@@ -175,7 +219,9 @@ impl Album {
             let latent = all.tensor(&format!("lat_{}", pages.len())).ok();
             // Only if it belongs to exactly this picture.
             let latent = latent.filter(|l| notes.contains_key(QWEN) && l.dtype() == Dtype::F32 && l.shape() == [1, 64, picture.height() as usize / 16, picture.width() as usize / 16]);
-            pages.push(Page { latent: latent.map(|l| Latent { shape: l.shape().to_vec(), bytes: l.data().to_vec() }), picture, from: None });
+            let mask = all.tensor(&format!("mask_{}", pages.len())).ok().filter(|t| t.dtype() == Dtype::U8 && t.shape() == [1, picture.height() as usize, picture.width() as usize]);
+            let mask = mask.and_then(|t| GrayImage::from_raw(picture.width(), picture.height(), t.data().to_vec()));
+            pages.push(Page { mask, latent: latent.map(|l| Latent { shape: l.shape().to_vec(), bytes: l.data().to_vec() }), picture, from: None });
             if pages.len() == MOST {
                 break;
             }
@@ -204,6 +250,10 @@ impl Album {
         for (i, p) in self.pages.iter().enumerate() {
             let shape = vec![1, p.picture.height() as usize, p.picture.width() as usize, 3];
             tensors.insert(format!("img_{i}"), TensorView::new(Dtype::U8, shape, p.picture.as_raw()).expect("the size is right"));
+            if let Some(m) = &p.mask {
+                let shape = vec![1, m.height() as usize, m.width() as usize];
+                tensors.insert(format!("mask_{i}"), TensorView::new(Dtype::U8, shape, m.as_raw()).expect("the size is right"));
+            }
             if let Some(l) = &p.latent {
                 tensors.insert(format!("lat_{i}"), TensorView::new(Dtype::F32, l.shape.clone(), &l.bytes).map_err(|e| e.to_string())?);
             }
@@ -258,7 +308,8 @@ fn look_at(file: PathBuf) -> Option<RefMod> {
     let notes = header.get("__metadata__").and_then(|m| serde_json::from_value(m.clone()).ok()).unwrap_or_default();
     let (name, kind, whom) = named(&notes, &file);
     let pictures = (0..MOST).take_while(|i| header.get(format!("img_{i}")).is_some()).count();
-    (pictures > 0).then_some(RefMod { file, name, kind, whom, pictures })
+    let masked = header.get("mask_0").is_some();
+    (pictures > 0).then_some(RefMod { file, name, kind, whom, pictures, masked })
 }
 
 /// The first picture, small, without reading the others.
@@ -383,6 +434,17 @@ pub struct Use {
     pub kind: Kind,
     /// How much of the way to the image it is seen, from 0 to 1. For light, how much of it.
     pub strength: f64,
+    /// How many times Krea 2 looks at it, if the user chose that.
+    pub likeness: Option<usize>,
+}
+
+/// How many times Krea 2 can look at a picture.
+pub const LIKENESS: std::ops::RangeInclusive<usize> = 1..=6;
+
+/// The usual number, where `lora` is the LoRA's own. With a mask nothing else comes along,
+/// so a closer look only brings the face closer.
+pub fn usual_likeness(lora: usize, masked: bool) -> usize {
+    if masked { lora.max(4) } else { lora }
 }
 
 /// The prompt with a line in front that says what the pictures of a RefMod are for. They
@@ -474,7 +536,7 @@ mod tests {
     fn page(w: u32, h: u32, latent: bool) -> Page {
         let shape = vec![1, 64, h as usize / 16, w as usize / 16];
         let bytes = 0.5f32.to_le_bytes().repeat(shape.iter().product());
-        Page { picture: RgbImage::from_pixel(w, h, image::Rgb([200, 100, 50])), latent: latent.then_some(Latent { shape, bytes }), from: None }
+        Page { picture: RgbImage::from_pixel(w, h, image::Rgb([200, 100, 50])), latent: latent.then_some(Latent { shape, bytes }), from: None, mask: None }
     }
 
     #[test]
@@ -488,6 +550,35 @@ mod tests {
         assert!(part.latent.is_none() && !small);
         assert!(part.picture.pixels().all(|p| p.0[0] > 200 && p.0[2] < 50));
         assert!(whole.part([0.4, 0.4, 0.5, 0.5]).1);
+    }
+
+    #[test]
+    fn takes_the_mask_beside_a_picture() {
+        let dir = folder("mask");
+        let photo = dir.join("Old Knight.jpg");
+        page(1024, 1536, false).picture.save(&photo).unwrap();
+        assert!(Page::open(&photo).unwrap().0.mask.is_none());
+        let mask = dir.join("Old Knight-masklabel.png");
+        assert!(is_mask_file(&mask) && !is_mask_file(&photo));
+        // Half as large, as some tools write them.
+        let white = |x: u32, y: u32| (128..384).contains(&x) && y < 256;
+        GrayImage::from_fn(512, 768, |x, y| image::Luma([if white(x, y) { 255 } else { 0 }])).save(&mask).unwrap();
+        let first = Page::open(&photo).unwrap().0;
+        assert_eq!(first.mask.as_ref().unwrap().dimensions(), first.picture.dimensions());
+        let (dark, bright) = (first.shown(), &first.picture);
+        assert!(dark.get_pixel(5, 1000).0[0] < 60 && dark.get_pixel(400, 100) == bright.get_pixel(400, 100));
+
+        // It survives being saved, and being cut.
+        let file = dir.join("knight.safetensors");
+        let album = Album { name: "Old Knight".into(), kind: Kind::Character, whom: None, pages: vec![first, page(832, 1248, false)] };
+        album.save(&file).unwrap();
+        let back = Album::open(&file).unwrap();
+        assert!(back.pages[0].mask == album.pages[0].mask && back.pages[1].mask.is_none());
+        assert!(look_at(file).unwrap().masked);
+        let (part, _) = back.pages[0].part([0.0, 0.0, 1.0, 0.5]);
+        assert_eq!(part.mask.unwrap().dimensions(), part.picture.dimensions());
+        assert!(back.pages[0].part([0.3, 0.05, 0.6, 0.3]).0.mask.is_none());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// As Nougan's nodes write it.

@@ -14,7 +14,7 @@ Every version that is sent out for testing gets its own number. It is in the win
 - VSF is in Zen mode too, a small switch below the prompt
 - Zen mode shows the LoRA line too, for those who have LoRAs for their model
 - Play this card again, in the right-click menu of an image: its costume and style are back on Gambit's table, so the next scene keeps the look of a happy accident
-- RefMods work with Krea 2 too, with the first picture of each. With an editing LoRA such as Identity Edit by conradlocke they keep the face, without one they are roughly alike. **Frame the face** keeps clothes, signs and jewellery of that picture out of your images
+- RefMods work with Krea 2 too, with the first picture of each. With an editing LoRA such as Identity Edit by conradlocke they keep the face, without one they are roughly alike. **Paint what to take**, such as the face and hair, and the clothes, signs and background of that picture stay out of your images. Masks from training tools (`photo-masklabel.png` beside the photo) come along by themselves. **Likeness** sets how closely Krea 2 looks
 - When the prompt names a child, a costume that shows a lot of skin stays off
 - With a RefMod of a character, the Character panel leaves out the age and the face, which come from there. Hair, clothes and everything else can still be changed
 - A RefMod with one of Gambit's cards: with Krea 2 the app writes the name, and the card brings the costume, the style, a new pose for every image and often the place. Enhance prompt rests then, because its words take the likeness away. A few words of your own say what happens, and a long text waits

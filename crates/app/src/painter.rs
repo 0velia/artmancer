@@ -5,7 +5,7 @@ use std::sync::mpsc::{channel, Receiver};
 
 use eframe::egui::{self, Align, Align2, Color32, ColorImage, CursorIcon, FontId, Key, Layout, Modifiers, PointerButton, Pos2, Rect, Sense, Stroke, TextureHandle, TextureOptions, Vec2};
 
-use image::GrayImage;
+use image::{GrayImage, RgbImage};
 
 use crate::app::{action, icon_button, rail, switch};
 use crate::gallery;
@@ -59,6 +59,8 @@ pub struct Painter {
     /// `None` fits it to the window.
     zoom: Option<f32>,
     offset: Vec2,
+    /// For a mask: what to paint. There is nothing to choose for the edges then.
+    task: Option<&'static str>,
 }
 
 /// Stripes, because one colour alone is hard to see on a picture that has it, too. `corner`
@@ -102,7 +104,17 @@ impl Painter {
         });
         let work = old.unwrap_or_else(|| Painted { mask: Mask::new(size), soft: SOFT, close: true });
         let paint = overlay(ctx, &work.mask);
-        Painter { file, size, texture, sharp: Some(sharp), work, paint, before: Vec::new(), after: Vec::new(), tool: Tool::Brush, width: 5.0, stroke: None, zoom: None, offset: Vec2::ZERO }
+        Painter { file, size, texture, sharp: Some(sharp), work, paint, before: Vec::new(), after: Vec::new(), tool: Tool::Brush, width: 5.0, stroke: None, zoom: None, offset: Vec2::ZERO, task: None }
+    }
+
+    /// To choose a part of a picture that is not a file: `task` says which.
+    pub fn choosing(ctx: &egui::Context, picture: RgbImage, old: Option<GrayImage>, task: &'static str) -> Self {
+        ctx.memory_mut(|m| m.stop_text_input());
+        let size = Size { w: picture.width(), h: picture.height() };
+        let texture = ctx.load_texture("picture to choose from", gallery::at_most(picture, ctx.input(|i| i.max_texture_side) as u32), TextureOptions::LINEAR);
+        let work = Painted { mask: old.map_or_else(|| Mask::new(size), Mask), soft: 0.0, close: false };
+        let paint = overlay(ctx, &work.mask);
+        Painter { file: PathBuf::new(), size, texture, sharp: None, work, paint, before: Vec::new(), after: Vec::new(), tool: Tool::Brush, width: 12.0, stroke: None, zoom: None, offset: Vec2::ZERO, task: Some(task) }
     }
 
     /// The picture it is for, and what is painted on it, if anything is.
@@ -220,7 +232,7 @@ impl Painter {
                     if back { self.back() } else { self.forth() }
                 }
             }
-            if icon_button(ui, "Invert: what is painted stays, and the rest changes", &icons::INVERT).clicked() {
+            if icon_button(ui, if self.task.is_some() { "Invert: everything but the painted part" } else { "Invert: what is painted stays, and the rest changes" }, &icons::INVERT).clicked() {
                 self.remember();
                 self.work.mask.invert();
                 self.redraw();
@@ -239,6 +251,10 @@ impl Painter {
             });
         });
         ui.scope_builder(egui::UiBuilder::new().max_rect(foot).layout(Layout::left_to_right(Align::Center)), |ui| {
+            if let Some(task) = self.task {
+                ui.add(egui::Label::new(theme::muted(task)).truncate());
+                return;
+            }
             let hint = "On: the model looks at the painted part and what is around it, so small things like text, hands and faces get more detail. Off: it always sees the whole image, for changes that depend on something far away.";
             switch(ui, &mut self.work.close, true, "Close-up", "Close-up").on_hover_text(hint);
             ui.add_space(14.0);

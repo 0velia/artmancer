@@ -216,6 +216,8 @@ pub struct Settings {
     pub refmod: Option<String>,
     /// How much of the way to an image it is seen, from 0 to 1.
     pub refmod_strength: Option<f64>,
+    /// How many times Krea 2 looks at it.
+    pub refmod_likeness: Option<usize>,
     /// Who is in the images.
     pub character: Character,
     /// These two are not remembered: every start shows both panels.
