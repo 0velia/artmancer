@@ -303,7 +303,7 @@ To save time, look for a good image with Upscale off, then upscale only that one
 
 ## Several images at once
 
-**Images** sets how many images one press of Generate makes: 1, 2, 4, 8 or 20. They are made one after another, so they need no more graphics memory than one. All of them use the prompt and settings from when you pressed the button, and each gets its own seed. With a **Fixed** seed, the number goes up by one each time. If the Character panel makes someone new for every image, that happens here too. **Stop** ends them all, and finished images are kept.
+**Batch** sets how many images one press of Generate makes: click 1, 2, 4, 8 or 20, or type any number up to 100 below. They are made one after another, so they need no more graphics memory than one. All of them use the prompt and settings from when you pressed the button, and each gets its own seed. With a **Fixed** seed, the number goes up by one each time. If the Character panel makes someone new for every image, that happens here too. **Stop** ends them all, and finished images are kept.
 
 ## Gallery and saved images
 

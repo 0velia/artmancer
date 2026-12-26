@@ -37,6 +37,8 @@ use crate::worker::{
 /// What Krea 2 Turbo was made for.
 /// The strength that Pixaroma's node starts with.
 const USUAL_BOOST: f64 = 1.0;
+/// In one go.
+const MOST_IMAGES: u32 = 100;
 /// Of VSF. Tried with Qwen Image 2.1: 1 does little, 12 keeps nearly everything out, 3 is enough for most things and leaves the rest alone.
 const USUAL_VSF: f64 = 3.0;
 const VSF: &str = "VSF (Value Sign Flip) keeps the things you name out of the image, like a negative prompt. It turns their meaning around inside the model, so it works with turbo models and takes no extra time.";
@@ -270,7 +272,7 @@ impl App {
             show_reference: false,
             pace: None,
             then_generate: false,
-            images: 1,
+            images: if cfg!(debug_assertions) { std::env::var("APP_DEMO_IMAGES").ok().and_then(|n| n.parse().ok()).unwrap_or(1) } else { 1 },
             turn: (1, 1),
             order: None,
             worker: Worker::start(cc.egui_ctx.clone()),
@@ -1815,16 +1817,25 @@ impl App {
         let caps = self.capabilities();
         let can_stop = working && caps.cancel;
         let ready = if working { can_stop } else { self.has_words() };
-        let label = if working { "STOP" } else { "GENERATE" };
+        let label = match self.images {
+            _ if working => "STOP".to_string(),
+            1 => "GENERATE".into(),
+            n => format!("GENERATE {n}"),
+        };
         let r = ui.interact(area, egui::Id::unique("generate"), if ready { Sense::click() } else { Sense::hover() });
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ready, label));
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ready, &label));
         let (fill, ink) = if ready { (theme::YELLOW, theme::INK) } else { (theme::RAISED, theme::MUTED) };
         let fill = if ready && (r.hovered() || r.has_focus()) { Color32::from_rgb(0xff, 0xd7, 0x4f) } else { fill };
         let p = ui.painter();
         p.rect_filled(area, 0.0, fill);
         // The longer word is smaller and higher, so that both have stripes below them.
-        let (size, up) = if working { (25.0, 0.0) } else { (22.0, 14.0) };
-        let text = theme::heavy(p, label, size, ink);
+        let (size, up) = match self.images {
+            _ if working => (25.0, 0.0),
+            1 => (22.0, 14.0),
+            2..=9 => (18.0, 16.0),
+            _ => (16.0, 14.0),
+        };
+        let text = theme::heavy(p, &label, size, ink);
         // It reads from the bottom to the top.
         let place = Rect::from_center_size(area.center() - Vec2::new(0.0, up), Vec2::new(text.size().y, text.size().x));
         if ready {
@@ -2122,12 +2133,20 @@ impl App {
 
     fn images_line(&mut self, ui: &mut egui::Ui) {
         ui.add_space(4.0);
-        line(ui, "Images", |ui| {
-            let hint = "How many images one press of Generate makes, one after another. Each has its own seed";
+        line(ui, "Batch", |ui| {
+            let hint = "How many images one press of Generate makes, one after another, all with the same prompt";
             let kinds = [(1, "1", hint), (2, "2", hint), (4, "4", hint), (8, "8", hint), (20, "20", hint)];
             if let Some(images) = choices(ui, self.images, &kinds) {
                 self.images = images;
             }
+            ui.horizontal(|ui| {
+                ui.add_sized([44.0, 28.0], egui::DragValue::new(&mut self.images).range(1..=MOST_IMAGES).speed(0.1)).on_hover_text("Click to type any number, up to 100");
+                ui.label(theme::muted(match (self.images, self.keeps_seed()) {
+                    (1, _) => "image for each press of Generate",
+                    (_, false) => "images, each with a new random seed",
+                    (_, true) => "images, counting up from your seed",
+                }));
+            });
             if self.turn.1 > 1 && !matches!(self.stage, Stage::Idle) {
                 ui.label(theme::muted(format!("Making {} of {}. Stop ends them all", self.turn.0, self.turn.1)));
             }
