@@ -217,6 +217,9 @@ const HOLE: f32 = 0.012;
 const SHOT: u32 = 1536;
 /// What the grey shapes are for.
 const SHAPES: &str = "The grey shapes only stand in, too: turn each into the real thing that it stands for, with its real material, at the same place, as large, and in the same perspective. Nothing grey is left of them.";
+/// The place for buttons at the lower edge of the stage.
+pub const STRIP: f32 = 50.0;
+
 /// How wide a seamless texture or a photo of a floor is at first, in metres.
 const TILE: f32 = 2.0;
 
@@ -523,6 +526,17 @@ type Opened = (Option<PathBuf>, Result<Scene, String>);
 /// Paints how far a new image is.
 type Making<'a> = Option<&'a dyn Fn(&egui::Painter, Rect)>;
 
+/// The mannequin that a card from a drawer is for.
+pub struct Target {
+    id: u64,
+    pub name: String,
+    /// Its shape in words, to dress.
+    pub shape: &'static str,
+    pub whom: Option<Whom>,
+    pub cast: Option<String>,
+    pub wears: Option<String>,
+}
+
 /// How the camera follows the pointer.
 #[derive(Clone, Copy, Default, PartialEq)]
 enum Way {
@@ -578,6 +592,11 @@ pub struct Studio {
     /// `None` fits the scene to its place.
     zoom: Option<f32>,
     offset: Vec2,
+    /// How much of the stage a drawer takes from below, and how wide its tabs are.
+    pub drawn: f32,
+    pub tabs: f32,
+    /// Where the stage was the last time.
+    pub place: Option<Rect>,
     /// How large it was painted the last time, for a size like this.
     painted: (f32, Size),
     reading: Vec<Receiver<Read>>,
@@ -802,6 +821,44 @@ impl Studio {
     fn grey(&self) -> Vec<u64> {
         let scene = self.scene.as_shot();
         scene.layers.iter().filter(|l| l.shown && (l.plane().is_some() || l.solid.is_some()) && !scene.is_finished(l) && !l.who.trim().is_empty() && !matches!(l.ground, Some(Ground::Lines | Ground::Shadows))).map(|l| l.id).collect()
+    }
+
+    /// The mannequin that is picked, or the only one.
+    pub fn target(&self) -> Option<Target> {
+        let mut all = self.scene.layers.iter().filter(|l| l.figure.is_some());
+        let l = match self.picked.and_then(|id| self.scene.layer(id)).filter(|l| l.figure.is_some()) {
+            Some(l) => l,
+            None => all.next().filter(|_| all.next().is_none())?,
+        };
+        let f = l.figure?;
+        let (shape, whom) = match f.shape {
+            _ if f.age < 0.5 => ("a child", None),
+            s if s > 0.6 => ("a woman", Some(Whom::Woman)),
+            s if s < 0.25 => ("a man", Some(Whom::Man)),
+            _ => ("a person", None),
+        };
+        Some(Target { id: l.id, name: l.name.clone(), shape, whom, cast: l.cast.clone(), wears: l.wears.clone() })
+    }
+
+    /// Who a mannequin becomes, in words.
+    pub fn describe(&mut self, target: &Target, words: String) {
+        if let Some(l) = self.scene.layer_mut(target.id) {
+            l.who = words;
+            (self.picked, self.made) = (Some(target.id), None);
+        }
+    }
+
+    /// Gives a RefMod to a mannequin, or takes it off if it has that one. Says why if it can't.
+    pub fn give(&mut self, target: &Target, file: &str, kind: Kind) -> Result<(), String> {
+        let Some(l) = self.scene.layer_mut(target.id) else { return Ok(()) };
+        let place = match kind {
+            Kind::Character => &mut l.cast,
+            Kind::Clothing => &mut l.wears,
+            _ => return Err(format!("A RefMod for {} works in Canvas. A mannequin takes characters and clothes.", kind.name().to_lowercase())),
+        };
+        *place = if place.as_deref() == Some(file) { None } else { Some(file.into()) };
+        (self.picked, self.made) = (Some(target.id), None);
+        Ok(())
     }
 
     fn is_waiting(&self, id: u64) -> bool {
@@ -2193,6 +2250,7 @@ impl Studio {
         }
         let long = |sides: bool| if looks { 262.0 } else { 0.0 } + if sides { 190.0 } else { 0.0 } + if on { 246.0 } else { 0.0 };
         // The ball above has the sides, too.
+        let area = area.with_min_x(area.left() + self.tabs);
         let sides = !on || long(true) < area.width() - 18.0;
         let size = Vec2::new(long(sides) + 18.0, 42.0);
         let bar = Rect::from_center_size(Pos2::new(area.center().x, area.bottom() - 25.0), size);
@@ -2239,11 +2297,11 @@ impl Studio {
         self.follow_looks(&ui.ctx().clone());
         ui.painter().rect_filled(area, 0.0, Color32::from_black_alpha(150));
         let size = Vec2::new(self.scene.size.w as f32, self.scene.size.h as f32);
-        // The buttons of the camera stand below the canvas, not on it.
+        // The drawers and the buttons of the camera stand below the canvas, not on it.
+        self.place = Some(area);
         let mut room = area.shrink(18.0);
-        if making.is_none() && self.made.is_none() && (self.camera.is_some() || self.scene.shot.is_some()) {
-            room.max.y -= 34.0;
-        }
+        room.max.y -= STRIP - 16.0 + self.drawn;
+        room.max.y = room.max.y.max(room.min.y + 60.0);
         let whole = fit(size, room);
         let least = whole.width() / size.x;
         let r = ui.interact(area, egui::Id::unique("stage"), Sense::click_and_drag());
@@ -2329,7 +2387,10 @@ impl Studio {
         }
 
         self.show_shot(&inside, to_screen);
-        self.gizmo(ui, canvas.intersect(area), zoom);
+        // On a small canvas it would hide the scene.
+        if canvas.width() > 360.0 && canvas.height() > 260.0 {
+            self.gizmo(ui, canvas.intersect(area), zoom);
+        }
         if self.camera.is_some() {
             if let Some(at) = ui.ctx().pointer_latest_pos() {
                 self.move_camera(ui, &r, to_scene(at), zoom);
@@ -2613,11 +2674,10 @@ impl Studio {
     /// The new image, in the place of the scene.
     fn show_made(&mut self, ui: &mut egui::Ui, area: Rect, canvas: Rect) {
         let Some(made) = &self.made else { return };
-        let p = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
+        let p = ui.painter().with_clip_rect(area.with_max_y(area.bottom() - STRIP - self.drawn).intersect(ui.clip_rect()));
         let place = fit(made.texture.resolution_vec2(), canvas);
         p.image(made.texture.id(), place, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
-        let bar = Rect::from_min_max(Pos2::new(place.left().max(area.left()), place.bottom().min(area.bottom()) - 44.0), Pos2::new(place.right().min(area.right()), place.bottom().min(area.bottom())));
-        p.rect_filled(bar, 0.0, Color32::from_black_alpha(200));
+        let bar = Rect::from_min_max(Pos2::new(area.left() + self.tabs + 8.0, area.bottom() - STRIP + 3.0), Pos2::new(area.right(), area.bottom() - 3.0));
         let (mut back, mut join) = (false, None);
         ui.scope_builder(UiBuilder::new().id_salt("studio made").max_rect(bar.shrink2(Vec2::new(8.0, 7.0))), |ui| {
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -3588,7 +3648,9 @@ mod tests {
         frame(&mut s, vec![]);
         // The stage of this window, worked out as `show` and `stage` do.
         let stage = Rect::from_min_max(Pos2::new(24.0 + TOOLS + 16.0, 76.0), Pos2::new(1576.0 - LAYERS - 20.0, 976.0 - WORDS - 16.0));
-        let canvas = fit(Vec2::new(1664.0, 1248.0), stage.shrink(18.0));
+        let mut room = stage.shrink(18.0);
+        room.max.y -= STRIP - 16.0;
+        let canvas = fit(Vec2::new(1664.0, 1248.0), room);
         let zoom = canvas.width() / 1664.0;
         let on = |p: [f32; 2]| canvas.min + Vec2::new(p[0], p[1]) * zoom;
         let button = |pos, pressed| egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
@@ -3634,6 +3696,12 @@ mod tests {
         assert!((now[0] - to[0]).hypot(now[1] - to[1]) < 8.0, "{now:?} is not {to:?}");
         assert!((still[0] - hips[0]).hypot(still[1] - hips[1]) < 1.0);
         assert_eq!((s.before.len(), s.rough), (steps + 1, None));
+        // A card from a drawer is for it, and the same one again takes it off.
+        let t = s.target().unwrap();
+        s.give(&t, "ann.safetensors", Kind::Character).unwrap();
+        assert_eq!(s.target().unwrap().cast.as_deref(), Some("ann.safetensors"));
+        s.give(&t, "ann.safetensors", Kind::Character).unwrap();
+        assert!(s.target().unwrap().cast.is_none() && s.give(&t, "sun.safetensors", Kind::Light).is_err());
         // The camera goes around it, which is no step to go back, and the shot stays.
         s.camera = Some(s.start_camera());
         frame(&mut s, vec![]);
@@ -3651,11 +3719,7 @@ mod tests {
         assert!(s.scene.layers.iter().zip(&all).all(|(l, a)| l.stand == a.1));
         // From there it can still be put elsewhere, and that is a step.
         // The ball in the corner turns the view, too, and one of its ends is the top.
-        // The canvas makes room for the buttons of the camera.
-        let mut room = stage.shrink(18.0);
-        room.max.y -= 34.0;
-        let smaller = fit(Vec2::new(1664.0, 1248.0), room);
-        let ball = Pos2::new(smaller.right() - 64.0, smaller.top() + 64.0);
+        let ball = Pos2::new(canvas.right() - 64.0, canvas.top() + 64.0);
         let back = |at: Pos2| [(at.x - canvas.min.x) / zoom, (at.y - canvas.min.y) / zoom];
         let before = s.scene.eye;
         drag(&mut s, back(ball + Vec2::new(0.0, 42.0)), back(ball + Vec2::new(30.0, 42.0)));

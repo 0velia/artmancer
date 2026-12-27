@@ -397,6 +397,8 @@ Everything keeps its place, its size and its pose. **New scene**, beside Blend, 
 
 **Render** then finishes that one part. Not the wall you wanted? Change the words and press **Render again**, and nothing else changes. Finished parts are saved with the scene. The mannequins stay grey until you blend, so that everybody is painted into the finished scene.
 
+**STYLES**, **CHARACTER** and **REFMODS** below the canvas are drawers. Click a mannequin, open one, and choose a card for it. In CHARACTER, **Give to** puts the person or the outfit on the mannequin. Styles are for the whole image. Click the button again, or press **Esc**, and the drawer slides back.
+
 **Model** below the canvas is the file that makes the whole image. **Model** beside a wall, the ground or an object is the one for Render.
 
 **Image…** lays your own picture on a wall or the ground, such as a ready-made texture. **Tile** sets how wide one copy of it is, so stones and bricks get their real size. **Repeat** is for seamless textures, and **Mirror** hides the edges of a photo.

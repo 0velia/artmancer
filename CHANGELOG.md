@@ -13,6 +13,7 @@ Every version that is sent out for testing gets its own number. It is in the win
 - Your own textures on walls and the ground, with a tile size, repeated or mirrored
 - A camera to go around the scene by dragging it, styles with a strength each, mixed or one image each, and scenes as files, also as JSON
 - Studio shows which model file makes the image, and Render can use another model for walls, floors and objects
+- Drawers for styles, characters and RefMods in Studio. They slide up below the canvas, and a card goes to the mannequin you picked
 - Fit and 100% for the canvas in Studio (Ctrl+0 and Ctrl+1)
 - Enhance, beside Studio's words: turns a few words into a full description of the scene. It knows what you wrote about each layer, and one click brings your own words back
 - Recipes: cards that bring back a whole scene with its styles, light and model

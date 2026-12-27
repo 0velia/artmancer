@@ -33,6 +33,8 @@ pub enum Act {
 
 pub struct RefModPanel {
     pub shelf: Shelf,
+    /// In Studio: the mannequin that gets the next card.
+    pub whom: Option<String>,
     form: Option<Form>,
 }
 
@@ -274,7 +276,7 @@ enum Done {
 
 impl RefModPanel {
     pub fn new(folder: PathBuf) -> Self {
-        Self { shelf: Shelf::new(folder), form: None }
+        Self { shelf: Shelf::new(folder), whom: None, form: None }
     }
 
     /// Files that were picked or dropped: pictures go into the open form or a new one, and
@@ -332,6 +334,10 @@ impl RefModPanel {
             ui.label(theme::muted("No RefMod like that"));
         } else if !matching.is_empty() {
             ui.label(match used.and_then(|u| self.shelf.called(u)) {
+                now if self.whom.is_some() => {
+                    let whom = self.whom.as_deref().unwrap_or_default();
+                    theme::muted(now.map_or(format!("Click a card for {whom}"), |r| format!("{whom} has {}. A second click takes it off.", r.name))).color(theme::YELLOW)
+                }
                 Some(r) => theme::muted(format!("{} is in use. Its slider is on the left", r.name)),
                 None => theme::muted("Click a card to use it").color(theme::YELLOW),
             });

@@ -202,7 +202,9 @@ pub struct App {
     /// The style of the image that Studio is making.
     studio_look: Option<&'static str>,
     /// The styles are shown over Studio.
-    studio_styles: bool,
+    /// The drawer that is out in Studio, and the one that was the last time.
+    studio_drawer: Option<Drawer>,
+    last_studio_drawer: Drawer,
     /// The styles in their panel, once it was open.
     styles: Option<Picker>,
     library: Library,
@@ -317,7 +319,8 @@ impl App {
             tasks,
             naming: None,
             studio_look: None,
-            studio_styles: false,
+            studio_drawer: None,
+            last_studio_drawer: Drawer::Styles,
             styles: None,
             library,
             drawer: None,
@@ -558,9 +561,10 @@ impl App {
             let mode = mode.replace("studio-cast", "studio-figure");
             self.studio.demo(ctx, &files, &mode, self.refmods.shelf.all.first());
             self.gallery.shown = None;
+            self.studio_drawer = std::env::var("APP_DEMO_DRAWER").ok().and_then(|d| [Drawer::Styles, Drawer::Character, Drawer::RefMods].into_iter().zip(["styles", "character", "refmods"]).find(|n| n.1 == d).map(|n| n.0));
             if mode == "studio-styles" {
                 self.settings.studio_styles = self.library.styles.iter().zip([1.0, 2.5, 3.0]).map(|(s, n)| (s.id.clone(), n)).collect();
-                self.studio_styles = true;
+                self.studio_drawer = Some(Drawer::Styles);
             }
             if mode == "studio-making" {
                 (self.blending, self.stage) = (true, Stage::Working(Progress::Step(3)));
@@ -1196,7 +1200,7 @@ impl App {
             light: self.settings.studio_light,
             styles: self.settings.studio_styles.iter().filter_map(|(id, strength)| self.library.called(id).map(|s| studio::Styled { name: &s.name, words: s.look().trim_end_matches(['.', ',', ' ']).into(), strength: *strength })).collect(),
             mix: self.settings.studio_mix,
-            styling: self.studio_styles,
+            styling: self.studio_drawer == Some(Drawer::Styles),
             refmods: self.refmods.shelf.all.clone(),
             loras: Vec::new(),
             flavour: studio::Flavour {
@@ -1206,7 +1210,7 @@ impl App {
                 model: self.settings.studio_family,
                 new_scene: false,
             },
-            person: Character { on: true, outfit: None, ..self.settings.character.clone() }.words("", true, None, true),
+            person: self.words_for(self.studio.target().as_ref()),
             ready,
         };
         if let Some(family) = with.family.filter(|f| family_supports_lora(self.active_backend_kind(), *f)) {
@@ -4033,14 +4037,145 @@ impl App {
         });
     }
 
+    /// The person and the outfit from the Character panel, for a mannequin. A RefMod brings the
+    /// person itself.
+    fn words_for(&self, target: Option<&studio::Target>) -> String {
+        let shape = target.map_or("a person", |t| t.shape);
+        let known = target.is_some_and(|t| t.cast.is_some());
+        // The lists only know adults.
+        let child = shape == "a child";
+        let who = self.settings.character.person_only();
+        let who = Character { on: !known && !child && (who.on || who.outfit.is_none()), ..who };
+        if (known || child) && who.outfit.is_none() {
+            return String::new();
+        }
+        // A child stays one, whatever it wears.
+        let base = match shape {
+            _ if child => shape,
+            _ if known => "someone",
+            _ if who.on => "",
+            _ => shape,
+        };
+        let words = who.words(base, true, who.outfit.as_ref(), false);
+        let words = words.trim_start_matches("someone").trim_start_matches([',', ' ']);
+        words.strip_prefix("portrait of ").unwrap_or(words).to_string()
+    }
+
+    /// The drawers of Studio, which slide up from the lower edge of the stage.
+    fn studio_drawers(&mut self, ui: &mut egui::Ui, out: f32, high: f32) {
+        let Some(stage) = self.studio.place else { return };
+        let strip = stage.with_min_y(stage.bottom() - studio::STRIP);
+        let words = stage.width() > 1000.0;
+        let mut left = strip.left() + 12.0;
+        for (drawer, name, _, key, what) in TABS {
+            let icon = match drawer {
+                Drawer::Styles => &icons::BRUSH,
+                Drawer::Character => &icons::HUMAN,
+                Drawer::RefMods => &icons::IMAGE,
+            };
+            let text = words.then(|| theme::heavy(ui.painter(), name, 13.0, theme::YELLOW));
+            let area = Rect::from_min_size(Pos2::new(left, strip.top() + 8.0), Vec2::new(text.as_ref().map_or(40.0, |t| t.size().x + 50.0), 34.0));
+            left = area.right() + 6.0;
+            let open = self.studio_drawer == Some(drawer);
+            let r = ui.interact(area, egui::Id::unique(("studio", name)), Sense::click());
+            r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, name));
+            let bright = open || r.hovered() || r.has_focus();
+            let (fill, ink) = if bright { (theme::YELLOW, theme::INK) } else { (theme::RAISED, theme::YELLOW) };
+            ui.painter().rect_filled(area, 0.0, fill);
+            theme::icon(ui.painter(), icon, Pos2::new(area.left() + 20.0, area.center().y), theme::ICON, ink);
+            if let Some(t) = text {
+                ui.painter().galley_with_override_text_color(Pos2::new(area.left() + 38.0, area.center().y - t.size().y / 2.0), t, ink);
+            }
+            let keys = ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, key));
+            if r.on_hover_text(if open { "Close it (Esc)" } else { what }).clicked() || keys {
+                self.studio_drawer = (!open).then_some(drawer);
+            }
+        }
+        self.studio.tabs = left - strip.left();
+        if out == 0.0 {
+            if let Some(picker) = &mut self.styles {
+                picker.rest();
+            }
+            return;
+        }
+        // All of it is there from the start, and comes out from behind the strip.
+        let seen = Rect::from_min_max(Pos2::new(stage.left(), strip.top() - high * out), strip.right_top());
+        let panel = Rect::from_min_size(seen.min, Vec2::new(seen.width(), high));
+        ui.interact(seen, egui::Id::unique("studio drawer"), Sense::click_and_drag());
+        ui.painter().rect_filled(seen, 0.0, theme::PANEL);
+        let drawer = self.last_studio_drawer;
+        let inside = panel.shrink2(Vec2::new(16.0, 12.0));
+        let name = ["studio styles", "studio character", "studio refmods"][drawer as usize];
+        ui.scope_builder(UiBuilder::new().id_salt(name).max_rect(inside), |ui| {
+            ui.shrink_clip_rect(seen);
+            match drawer {
+                Drawer::Styles => self.beside(ui, 360.0, Self::studio_looks, Self::styles_panel),
+                Drawer::Character => self.beside(ui, 250.0, Self::studio_person, Self::character_panel),
+                Drawer::RefMods => self.studio_refmods(ui),
+            }
+        });
+    }
+
+    /// A narrow part on the left, and the large one beside it.
+    fn beside(&mut self, ui: &mut egui::Ui, wide: f32, left: fn(&mut Self, &mut egui::Ui), right: fn(&mut Self, &mut egui::Ui)) {
+        let all = ui.available_rect_before_wrap();
+        let line = all.left() + wide.min(all.width() * 0.4);
+        ui.scope_builder(UiBuilder::new().id_salt("left").max_rect(all.with_max_x(line)), |ui| left(self, ui));
+        ui.scope_builder(UiBuilder::new().id_salt("right").max_rect(all.with_min_x(line + 24.0)), |ui| right(self, ui));
+    }
+
+    /// What the Character panel gives to a mannequin.
+    fn studio_person(&mut self, ui: &mut egui::Ui) {
+        let Some(target) = self.studio.target() else {
+            ui.label(theme::muted("Click a mannequin in the scene. Then choose an outfit or a person here, and give it to them.").color(theme::YELLOW));
+            return;
+        };
+        let words = self.words_for(Some(&target));
+        let clicked = action(ui, &icons::CHECK, &format!("Give to {}", target.name), !words.is_empty()).on_hover_text("These words take the place of what is under Who. Ctrl+Z brings the old ones back.").clicked();
+        ui.add_space(6.0);
+        let empty = if target.cast.is_some() { "The RefMod brings the person. Choose an outfit for them." } else { "Choose an outfit." };
+        let text = if words.is_empty() { empty } else { words.as_str() };
+        egui::ScrollArea::vertical().id_salt("words for a mannequin").show(ui, |ui| ui.label(theme::muted(text)));
+        if clicked {
+            self.studio.describe(&target, words);
+        }
+    }
+
+    fn studio_refmods(&mut self, ui: &mut egui::Ui) {
+        let target = self.studio.target();
+        let clothes = self.refmods.shelf.only == Some(refmods::Kind::Clothing);
+        let used = target.as_ref().and_then(|t| if clothes { t.wears.clone() } else { t.cast.clone() });
+        self.refmods.whom = Some(target.as_ref().map_or("the mannequin you pick".into(), |t| t.name.clone()));
+        let open = !self.writing();
+        let acts = self.refmods.show(ui, used.as_deref(), open);
+        self.refmods.whom = None;
+        for act in acts {
+            let file = match act {
+                Act::Tell(problem) => {
+                    self.notice = Some(problem);
+                    continue;
+                }
+                Act::Use(file) => file.or(used.clone()),
+            };
+            let Some(file) = file else { continue };
+            let kind = self.refmods.shelf.called(&file).map(|r| r.kind);
+            self.notice = match (&target, kind) {
+                (Some(t), Some(kind)) => self.studio.give(t, &file, kind).err(),
+                (None, _) => Some("Click a mannequin in the scene first, and then the card for it.".into()),
+                _ => None,
+            };
+        }
+    }
+
     fn character_panel(&mut self, ui: &mut egui::Ui) {
-        let text = self.dressed(&self.prompt);
+        let target = self.studio.target().filter(|_| self.settings.studio);
+        let text = if self.settings.studio { self.words_for(target.as_ref()) } else { self.dressed(&self.prompt) };
         let mut who = self.settings.character.clone();
         let open = !self.writing();
-        self.character.known = self.refmod_name().is_some();
-        self.character.whom = self.whom();
+        self.character.known = if self.settings.studio { target.as_ref().is_some_and(|t| t.cast.is_some()) } else { self.refmod_name().is_some() };
+        self.character.whom = if self.settings.studio { target.as_ref().and_then(|t| t.whom) } else { self.whom() };
         if self.character.known {
-            let masked = self.family() == Family::Krea2 && self.refmod().is_some_and(|r| r.masked);
+            let masked = !self.settings.studio && self.family() == Family::Krea2 && self.refmod().is_some_and(|r| r.masked);
             ui.label(theme::muted(if masked {
                 "Your RefMod brings the face and the age. For other hair, change it with the pencil on its card and click Face only."
             } else {
@@ -4048,11 +4183,14 @@ impl App {
             }));
             ui.add_space(6.0);
         }
-        ui.add_enabled_ui(open, |ui| self.character.show(ui, &mut who, &text));
+        let low = self.settings.studio;
+        ui.add_enabled_ui(open, |ui| if low { self.character.show_low(ui, &mut who) } else { self.character.show(ui, &mut who, &text) });
         if who != self.settings.character {
             // A choice is for the images, so it also turns the character on.
             who.on |= who.order != self.settings.character.order;
-            self.forget_enhanced();
+            if !self.settings.studio {
+                self.forget_enhanced();
+            }
             self.settings.character = who;
             self.save_settings();
         }
@@ -5490,6 +5628,14 @@ impl App {
         let before = (by.family, by.light);
         let file = by.file.clone();
         self.studio.renders = self.settings.studio_surface;
+        let free = !self.studio.covers() && !self.show_settings && !egui::Popup::is_any_open(ui.ctx()) && !ui.ctx().egui_wants_keyboard_input();
+        if self.studio_drawer.is_some() && free && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.studio_drawer = None;
+        }
+        self.last_studio_drawer = self.studio_drawer.unwrap_or(self.last_studio_drawer);
+        let out = egui::emath::easing::cubic_in_out(ui.ctx().animate_bool_with_time(egui::Id::unique("studio drawer slide"), self.studio_drawer.is_some(), 0.22));
+        let high = self.studio.place.map_or(300.0, |p| (p.height() * 0.52).clamp(230.0, 460.0));
+        self.studio.drawn = high * out;
         let mut notice = self.notice.take();
         let mut studio = std::mem::take(&mut self.studio);
         let making = |p: &egui::Painter, place: Rect| {
@@ -5519,29 +5665,10 @@ impl App {
             self.save_settings();
         }
         self.go_button(ui, go);
-        let was = std::mem::replace(&mut self.studio_styles, by.styling);
-        if self.studio_styles {
-            // Above the words, over the stage.
-            let size = Vec2::new(420.0, (area.height() - 190.0).clamp(240.0, 620.0));
-            let corner = Pos2::new(area.left() + 112.0, area.bottom() - 146.0 - size.y);
-            let shown = egui::Area::new(egui::Id::unique("studio styles")).order(egui::Order::Foreground).fixed_pos(corner).show(ui.ctx(), |ui| {
-                let panel = Rect::from_min_size(corner, size);
-                ui.allocate_rect(panel, Sense::click_and_drag());
-                ui.painter().rect_filled(panel, 0.0, theme::PANEL);
-                ui.painter().rect_stroke(panel, 0.0, Stroke::new(1.0, theme::RAISED), StrokeKind::Inside);
-                ui.scope_builder(UiBuilder::new().id_salt("studio styles inside").max_rect(panel.shrink(14.0)), |ui| {
-                    ui.shrink_clip_rect(panel);
-                    self.studio_looks(ui);
-                    self.styles_panel(ui);
-                });
-            });
-            let outside = ui.input(|i| i.pointer.primary_pressed() && i.pointer.latest_pos().is_some_and(|p| !shown.response.rect.contains(p)));
-            // The list of shelves opens over it.
-            let other = egui::Popup::is_any_open(ui.ctx());
-            if was && (outside && !other || !other && ui.input(|i| i.key_pressed(egui::Key::Escape)) || self.show_settings) {
-                self.studio_styles = false;
-            }
+        if by.styling != (self.studio_drawer == Some(Drawer::Styles)) {
+            self.studio_drawer = by.styling.then_some(Drawer::Styles);
         }
+        self.studio_drawers(ui, out, high);
         if let Some(f) = self.studio.flavour.take() {
             (self.settings.studio_styles, self.settings.studio_mix, self.settings.studio_light) = (f.styles, f.mix, f.light);
             (self.settings.studio_family, self.studio.fresh) = (f.model, f.new_scene);

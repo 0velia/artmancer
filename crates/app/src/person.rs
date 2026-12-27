@@ -242,6 +242,17 @@ impl Character {
         if styled { order.subject(&words) } else { order.prompt(&words) }
     }
 
+    /// Only who it is and what they wear, for a mannequin: that has its pose and its place.
+    pub fn person_only(&self) -> Self {
+        let mut who = self.clone();
+        for (key, _) in SECTIONS.iter().filter(|s| SCENE.contains(&s.0)).flat_map(|s| s.1) {
+            who.order.picks.remove(*key);
+        }
+        // Where the eyes go turns the head.
+        who.order.picks.retain(|key, _| ![EYES, "eye_expression"].contains(&key.as_str()));
+        who
+    }
+
     /// Whether the user chose what is worn. Leaving everything to chance is no choice.
     fn has_own_outfit(&self) -> bool {
         self.outfit.as_ref().is_some_and(|o| o.wish != Wish::Any(None))
@@ -391,6 +402,44 @@ impl Panel {
     /// Changes `who`. `text` is what the image will be made from.
     pub fn show(&mut self, ui: &mut egui::Ui, who: &mut Character, text: &str) {
         const TEXT: f32 = 128.0;
+        self.controls(ui, who, true);
+        ui.add_space(8.0);
+        let lists = Vec2::new(ui.available_width(), (ui.available_height() - TEXT - 8.0).max(60.0));
+        ui.allocate_ui(lists, |ui| self.sections(ui, who, true));
+        ui.add_space(8.0);
+        egui::ScrollArea::vertical().id_salt("the text").auto_shrink(false).show(ui, |ui| {
+            ui.set_max_width(ui.available_width() - 14.0);
+            let text = RichText::new(text).size(13.5).color(if who.counts() { theme::TEXT } else { theme::MUTED });
+            ui.add(egui::Label::new(text).wrap().selectable(true));
+        });
+    }
+
+    /// The same side by side, for a drawer that is wide and low. There is one image at a time.
+    pub fn show_low(&mut self, ui: &mut egui::Ui, who: &mut Character) {
+        let all = ui.available_rect_before_wrap();
+        let line = all.left() + (all.width() * 0.5).min(420.0);
+        ui.scope_builder(egui::UiBuilder::new().id_salt("controls").max_rect(all.with_max_x(line)), |ui| {
+            egui::ScrollArea::vertical().id_salt("controls").auto_shrink(false).show(ui, |ui| {
+                ui.set_max_width(ui.available_width() - 14.0);
+                self.controls(ui, who, false);
+            });
+        });
+        ui.scope_builder(egui::UiBuilder::new().id_salt("lists").max_rect(all.with_min_x(line + 16.0)), |ui| self.sections(ui, who, false));
+    }
+
+    /// `scene`: also the pose, the place and the camera.
+    fn sections(&mut self, ui: &mut egui::Ui, who: &mut Character, scene: bool) {
+        let person = who.order.person();
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            ui.set_max_width(ui.available_width() - 14.0);
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for (i, section) in SECTIONS.iter().enumerate().filter(|(_, s)| scene || !SCENE.contains(&s.0)) {
+                self.section(ui, i, section, who, &person);
+            }
+        });
+    }
+
+    fn controls(&mut self, ui: &mut egui::Ui, who: &mut Character, many: bool) {
         self.outfits(ui, who);
         if who.outfit.as_ref().is_some_and(Outfit::is_any) {
             ui.horizontal(|ui| {
@@ -418,10 +467,12 @@ impl Panel {
                 self.back(who);
             }
         });
-        ui.horizontal(|ui| {
-            let hint = "Off: the same person in all your images, until you ask for a new one";
-            switch(ui, &mut who.every, true, "A new one for every image", "A new one for every image").on_hover_text(hint);
-        });
+        if many {
+            ui.horizontal(|ui| {
+                let hint = "Off: the same person in all your images, until you ask for a new one";
+                switch(ui, &mut who.every, true, "A new one for every image", "A new one for every image").on_hover_text(hint);
+            });
+        }
         ui.horizontal(|ui| {
             if action(ui, &icons::SHUFFLE, "All random", true).on_hover_text("Someone new with every line at random, also what you picked").clicked() {
                 self.all(who, true);
@@ -431,24 +482,6 @@ impl Panel {
             if action(ui, &icons::CLOSE, "All none", some).on_hover_text("Leaves every line out and turns the character off").clicked() {
                 self.all(who, false);
             }
-        });
-        ui.add_space(8.0);
-        let person = who.order.person();
-        let lists = Vec2::new(ui.available_width(), ui.available_height() - TEXT - 8.0);
-        ui.allocate_ui(lists, |ui| {
-            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                ui.set_max_width(ui.available_width() - 14.0);
-                ui.spacing_mut().item_spacing.y = 2.0;
-                for (i, section) in SECTIONS.iter().enumerate() {
-                    self.section(ui, i, section, who, &person);
-                }
-            });
-        });
-        ui.add_space(8.0);
-        egui::ScrollArea::vertical().id_salt("the text").auto_shrink(false).show(ui, |ui| {
-            ui.set_max_width(ui.available_width() - 14.0);
-            let text = RichText::new(text).size(13.5).color(if who.counts() { theme::TEXT } else { theme::MUTED });
-            ui.add(egui::Label::new(text).wrap().selectable(true));
         });
     }
 
@@ -747,6 +780,15 @@ mod tests {
         all.sort_unstable();
         assert_eq!(shown, all);
         assert!(FIRST.iter().all(|k| all.contains(k)));
+    }
+
+    #[test]
+    fn a_mannequin_has_its_own_pose_and_place() {
+        let (mut panel, mut who) = (Panel::default(), Character::default());
+        panel.all(&mut who, true);
+        let only = who.person_only();
+        assert!(only.order.picks.contains_key("hair_color") && only.order.picks.contains_key("top_type"));
+        assert!(["pose", "setting", "camera_angle", "lighting_style", EYES].iter().all(|k| !only.order.picks.contains_key(*k) && who.order.picks.contains_key(*k)));
     }
 
     #[test]
