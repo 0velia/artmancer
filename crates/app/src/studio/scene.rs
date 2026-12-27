@@ -232,6 +232,28 @@ impl Default for Scene {
     }
 }
 
+/// What is white in a mask reaches so many pixels further, as with a round brush.
+fn grown(mask: &GrayImage, far: i64) -> GrayImage {
+    let (w, h) = (mask.width() as i64, mask.height() as i64);
+    let mut out = GrayImage::new(mask.width(), mask.height());
+    // How far a line reaches at each height of the brush.
+    let brush: Vec<(i64, i64)> = (-far..=far).map(|y| (y, ((far * far - y * y) as f32).sqrt() as i64)).collect();
+    for from in 0..h {
+        let white: Vec<i64> = (0..w).filter(|x| mask.get_pixel(*x as u32, from as u32).0[0] > 0).collect();
+        for (dy, reach) in brush.iter().filter(|b| !white.is_empty() && (0..h).contains(&(from + b.0))) {
+            // Up to where this line is white already.
+            let mut done = 0;
+            for x in &white {
+                for x in (x - reach).max(done)..=(x + reach).min(w - 1) {
+                    out.put_pixel(x as u32, (from + dy) as u32, Luma([255]));
+                    done = x + 1;
+                }
+            }
+        }
+    }
+    out
+}
+
 impl Scene {
     pub fn layer(&self, id: u64) -> Option<&Layer> {
         self.layers.iter().find(|l| l.id == id)
@@ -376,27 +398,13 @@ impl Scene {
             }
         }
         let [across, down] = l.sides();
-        let far = (across.max(down) * l.place.scale * 0.055 / step).round() as i64;
-        let mut out = mask.clone();
-        // How far a line reaches at each height of a round brush.
-        let brush: Vec<(i64, i64)> = (-far..=far).map(|y| (y, ((far * far - y * y) as f32).sqrt() as i64)).collect();
-        for y in 0..h as i64 {
-            for (dy, reach) in &brush {
-                let from = y + dy;
-                if !(0..h as i64).contains(&from) {
-                    continue;
-                }
-                // Up to where the last white one on this line still counts.
-                let mut until = -1;
-                let mut ahead = (0..w as i64).filter(|x| mask.get_pixel(*x as u32, from as u32).0[0] > 0).peekable();
-                for x in 0..w as i64 {
-                    while ahead.next_if(|a| *a <= x + reach).map(|a| until = a + reach).is_some() {}
-                    if x <= until {
-                        out.put_pixel(x as u32, y as u32, Luma([255]));
-                    }
-                }
-            }
-        }
+        let long = across.max(down) * l.place.scale / step;
+        // Between the legs and below the arms, too, or a long coat would have a bite in its hem.
+        let gap = (long * 0.06).round() as i64;
+        let mut out = grown(&mask, (long * 0.055).round() as i64 + gap);
+        image::imageops::invert(&mut out);
+        out = grown(&out, gap);
+        image::imageops::invert(&mut out);
         out
     }
 
@@ -748,6 +756,19 @@ mod tests {
     fn flat_of_a_scene() {
         let file = std::path::PathBuf::from(std::env::var("SCENE").expect("the file in SCENE"));
         Scene::open(&file).unwrap().flat().save(file.with_extension("png")).unwrap();
+    }
+
+    #[test]
+    fn a_coat_has_room_between_the_legs() {
+        let mut s = Scene { size: Size { w: 1000, h: 1000 }, ..Default::default() };
+        // Two legs, 60 apart, below a body.
+        let legs = RgbaImage::from_fn(200, 800, |x, y| Rgba([90, 90, 90, if y < 400 || !(70..130).contains(&x) { 255 } else { 0 }]));
+        let id = s.add("M".into(), legs);
+        s.layer_mut(id).unwrap().place = Place { at: [500.0, 500.0], scale: 1.0, turn: 0.0, flip: false };
+        let mask = s.around(s.layer(id).unwrap());
+        let at = |x: u32, y: u32| mask.get_pixel(x, y).0[0];
+        assert_eq!((at(500, 700), at(500, 300), at(370, 500), at(630, 500)), (255, 255, 255, 255));
+        assert_eq!((at(340, 500), at(660, 500), at(500, 40), at(500, 960)), (0, 0, 0, 0));
     }
 
     #[test]
