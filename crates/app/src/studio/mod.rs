@@ -410,7 +410,7 @@ fn people(scene: &Scene, refmods: &[RefMod]) -> String {
             None => "",
         };
         // Small in the image, and hard to make out in grey.
-        let points = match figure.pose.hands.iter().filter(|h| **h == Grip::Pointing).count() {
+        let points = match (0..2).filter(|i| figure.pose.is_pointing(*i)).count() {
             0 => "",
             1 => " One hand points with a straight index finger, and its other fingers are closed.",
             _ => " Both hands point with a straight index finger, and the other fingers are closed.",
@@ -1363,11 +1363,11 @@ impl Studio {
     fn take_poses(&mut self, id: u64, people: &[Person]) {
         let Some(l) = self.scene.layer_mut(id) else { return };
         if let Some(old) = l.figure {
-            return l.set_figure(Figure { pose: figure::copied(&people[0].body(), &people[0].seen), around: 0.0, above: 0.0, ..old }, true);
+            return l.set_figure(Figure { pose: posed(&people[0]), around: 0.0, above: 0.0, ..old }, true);
         }
         // The largest is in front.
         for p in people.iter().rev() {
-            let f = Figure { around: 0.0, ..Figure::new(figure::copied(&p.body(), &p.seen)) };
+            let f = Figure { around: 0.0, ..Figure::new(posed(p)) };
             let name = self.next_mannequin();
             self.picked = self.scene.cover(id, name, f, &same_places(&f, p)).or(self.picked);
         }
@@ -2181,7 +2181,7 @@ impl Studio {
             layer_choices(ui, l);
             if l.is_picture() {
                 ui.add_space(6.0);
-                let more = if finder::poses_ready() { "" } else { " The first time, it fetches a small model by Google (31 MB), free for any use." };
+                let more = if finder::poses_ready() { "" } else { " The first time, it fetches a small model by Google (38 MB), free for any use." };
                 people = ui.add_enabled(free, egui::Button::new("Turn its people into mannequins")).on_hover_text(format!("Puts a mannequin over each person, in the same pose.{more}")).clicked();
             }
         });
@@ -3481,12 +3481,14 @@ fn figure_choices(ui: &mut egui::Ui, l: &mut Layer, by: &Blend, cards: &mut Card
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let turn = egui::DragValue::new(&mut f.pose.palms[i]).range(-180.0..=180.0).suffix("°").max_decimals(0);
                 ui.add_sized([58.0, 30.0], turn).on_hover_text("Turns the palm. Drag to the left or right, or click to type.");
-                let button = dropdown(ui, f.pose.hands[i].name(), theme::TEXT).on_hover_text("What the fingers do. Left and right are the mannequin's own.");
+                let photo = f.pose.fingers[i].is_some();
+                let button = dropdown(ui, if photo { "From the photo" } else { f.pose.hands[i].name() }, theme::TEXT).on_hover_text("What the fingers do. Left and right are the mannequin's own.");
                 Popup::menu(&button).align(egui::RectAlign::BOTTOM_START).gap(6.0).show(|ui| {
                     ui.set_width(200.0);
                     for grip in Grip::ALL {
-                        if choice_row(ui, grip.name(), "", f.pose.hands[i] == grip).clicked() {
+                        if choice_row(ui, grip.name(), "", !photo && f.pose.hands[i] == grip).clicked() {
                             f.pose.hands[i] = grip;
+                            f.pose.fingers[i] = None;
                         }
                     }
                 });
@@ -3515,6 +3517,11 @@ fn figure_choices(ui: &mut egui::Ui, l: &mut Layer, by: &Blend, cards: &mut Card
     }
     l.set_figure(f, false);
     (true, photo)
+}
+
+/// The pose of somebody in a picture, with their hands.
+fn posed(p: &Person) -> figure::Pose {
+    figure::copied(&p.body(), &p.seen, std::array::from_fn(|i| p.hands[i].as_ref().map(cutout::Hand::shape)))
 }
 
 /// Places of the body that both have, on the figure and in the picture. Only what can be seen.
@@ -4163,5 +4170,51 @@ mod tests {
         assert!(s.scene.shot.is_some() && s.scene.layer(who).unwrap().stand == stand);
         s.shot();
         assert!(s.scene.shot.is_none() && s.scene.eye == eye);
+    }
+
+    /// `MODELS=dir PHOTOS=a.jpg,b.jpg cargo test -p app hands_from_photos -- --ignored` puts each
+    /// photo, with what was found, beside its mannequin.
+    #[test]
+    #[ignore = "needs models and photos"]
+    fn hands_from_photos() {
+        let models = std::path::PathBuf::from(std::env::var("MODELS").unwrap());
+        let open = |f: &str| models.join(f);
+        let people = cutout::People::open(&open("pose_landmarker_heavy.task")).unwrap().with(cutout::Hands::open(&open("hand_landmarker.task")).unwrap());
+        for file in std::env::var("PHOTOS").unwrap().split(',') {
+            let mut img = image::open(file).unwrap().into_rgb8();
+            for (n, p) in people.find(&img).unwrap().iter().enumerate() {
+                let pose = posed(p);
+                println!("{file} {n}: palms {:?}, wrists {:?}, left {:?}", pose.palms, pose.wrists, p.hands.each_ref().map(|h| h.as_ref().map(|h| h.left)));
+                let ends = |k: usize| p.points.iter().map(|q| q[k]).fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(v), b.max(v)));
+                let ((l, r), (t, b)) = (ends(0), ends(1));
+                let side = (r - l).max(b - t) * 1.25;
+                let (x, y) = (((l + r - side) / 2.0).max(0.0), ((t + b - side) / 2.0).max(0.0));
+                for (hand, color) in p.hands.iter().zip([[255, 60, 60], [60, 160, 255]]) {
+                    for q in hand.iter().flat_map(|h| h.points) {
+                        dot_at(&mut img, q, side / 400.0, color);
+                    }
+                }
+                let one = image::imageops::crop_imm(&img, x as u32, y as u32, side as u32, side as u32).to_image();
+                let k = 1000.0 / side;
+                let one = image::imageops::thumbnail(&one, (one.width() as f32 * k) as u32, (one.height() as f32 * k) as u32);
+                let mut out = image::RgbImage::from_pixel(2000, 1000, image::Rgb([60, 60, 66]));
+                image::imageops::replace(&mut out, &one, 0, 0);
+                let f = Figure { around: 0.0, ..Figure::new(pose) }.draw(true);
+                for (x, y, c) in image::imageops::thumbnail(&f, 1000, 1000).enumerate_pixels().filter(|(_, _, c)| c.0[3] > 127) {
+                    out.put_pixel(1000 + x, y, image::Rgb([c.0[0], c.0[1], c.0[2]]));
+                }
+                out.save(format!("/tmp/hands/{}-{n}.png", std::path::Path::new(file).file_stem().unwrap().to_string_lossy())).unwrap();
+            }
+        }
+    }
+
+    fn dot_at(img: &mut image::RgbImage, [x, y]: [f32; 2], r: f32, color: [u8; 3]) {
+        let r = r.max(1.0) as i64;
+        for (dx, dy) in (-r..=r).flat_map(|a| (-r..=r).map(move |b| (a, b))) {
+            let (x, y) = (x as i64 + dx, y as i64 + dy);
+            if x >= 0 && y >= 0 && x < img.width() as i64 && y < img.height() as i64 {
+                img.put_pixel(x as u32, y as u32, image::Rgb(color));
+            }
+        }
     }
 }

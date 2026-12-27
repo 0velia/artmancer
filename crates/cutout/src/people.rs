@@ -8,6 +8,7 @@ use std::path::Path;
 use candle_core::{bail, Error, Result};
 use image::RgbImage;
 
+use crate::hand::{Hand, Hands};
 use crate::layers::Array;
 use crate::net::Net;
 
@@ -23,6 +24,7 @@ const HEAT: usize = 64;
 pub struct People {
     find: Net,
     look: Net,
+    hands: Option<Hands>,
 }
 
 /// The points are in Google's order: 0 nose, 2 and 5 eyes, 7 and 8 ears, 9 and 10 mouth, 11
@@ -36,6 +38,8 @@ pub struct Person {
     pub world: [[f32; 3]; 33],
     /// How sure it is that each can be seen, from 0 to 1.
     pub seen: [f32; 33],
+    /// The left and the right hand, if they were looked for and found.
+    pub hands: [Option<Hand>; 2],
 }
 
 impl Person {
@@ -58,6 +62,32 @@ impl Person {
             return self.world;
         }
         std::array::from_fn(|i| [self.points[i][0] * both / own, self.points[i][1] * both / own, self.world[i][2]])
+    }
+}
+
+impl Person {
+    fn with_hands(&self, picture: &RgbImage, hands: &Hands) -> Result<[Option<Hand>; 2]> {
+        let p = &self.points;
+        let far = |a: usize, b: usize| (p[a][0] - p[b][0]).hypot(p[a][1] - p[b][1]);
+        let body = self.body();
+        let long = |a: usize, b: usize| (0..3).map(|k| (body[a][k] - body[b][k]).powi(2)).sum::<f32>().sqrt();
+        // How many pixels a metre is, from the trunk or from the longest of the limbs.
+        let metre = [(11, 12), (23, 24), (11, 23), (12, 24), (11, 13), (12, 14)].iter().map(|(a, b)| far(*a, *b) / long(*a, *b).max(0.05)).fold(0.0, f32::max);
+        let mut found = [None, None];
+        for (i, hand) in found.iter_mut().enumerate() {
+            let knuckles = [0, 1].map(|k| (2.0 * p[19 + i][k] + p[17 + i][k]) / 3.0);
+            *hand = hands.find(picture, p[15 + i], knuckles, 0.25 * metre, i == 0)?;
+        }
+        // One hand in front of the other can be taken for both.
+        if let [Some(l), Some(r)] = &found {
+            let apart = l.points.iter().zip(&r.points).map(|(a, b)| (a[0] - b[0]).hypot(a[1] - b[1])).sum::<f32>() / 21.0;
+            if apart < 0.03 * metre {
+                let off = |i: usize, h: &Hand| (h.points[0][0] - p[15 + i][0]).hypot(h.points[0][1] - p[15 + i][1]);
+                let wrong = if off(0, l) < off(1, r) { 1 } else { 0 };
+                found[wrong] = None;
+            }
+        }
+        Ok(found)
     }
 }
 
@@ -163,7 +193,12 @@ impl People {
             zip.by_name(name).map_err(Error::wrap)?.take(1 << 27).read_to_end(&mut data)?;
             Net::read(&data)
         };
-        Ok(Self { find: net("pose_detector.tflite")?, look: net("pose_landmarks_detector.tflite")? })
+        Ok(Self { find: net("pose_detector.tflite")?, look: net("pose_landmarks_detector.tflite")?, hands: None })
+    }
+
+    /// Looks at everyone's hands, too.
+    pub fn with(self, hands: Hands) -> Self {
+        Self { hands: Some(hands), ..self }
     }
 
     /// Everyone in the picture, the largest first.
@@ -185,6 +220,11 @@ impl People {
             };
             if !all.iter().any(same) {
                 all.push(new);
+            }
+        }
+        if let Some(hands) = &self.hands {
+            for p in &mut all {
+                p.hands = p.with_hands(picture, hands)?;
             }
         }
         Ok(all)
@@ -249,6 +289,7 @@ impl People {
                 [x * cos - y * sin, x * sin + y * cos, z]
             }),
             seen: std::array::from_fn(|i| sure(flat.data[i * 5 + 3])),
+            hands: [None, None],
         }))
     }
 }
@@ -279,7 +320,7 @@ mod tests {
         let world: [[f32; 3]; 33] = std::array::from_fn(|i| [(i % 5) as f32 * 0.1, i as f32 * 0.05, 0.02 * i as f32]);
         let mut points = world.map(|[x, y, _]| [x * 200.0 + 70.0, y * 200.0 + 30.0]);
         points[0] = [70.0, 50.0];
-        let body = Person { points, world, seen: [1.0; 33] }.body();
+        let body = Person { points, world, seen: [1.0; 33], hands: [None, None] }.body();
         let from = |a: usize, b: usize, k: usize| body[a][k] - body[b][k];
         assert!((from(30, 11, 1) - 0.95).abs() < 1e-3 && (from(0, 5, 1) + 0.15).abs() < 1e-3 && body[9][2] == world[9][2]);
     }

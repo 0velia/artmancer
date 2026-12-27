@@ -1530,6 +1530,7 @@ version = "0.30.0"
 dependencies = [
  "image",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

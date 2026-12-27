@@ -22,6 +22,7 @@ const CREDITS: [(&str, &[Credit]); 5] = [
             ("Kandinsky ImageSR 2.0", "Kandinsky Lab", "Upscale", "MIT", "https://github.com/kandinskylab/kandinsky-image-sr"),
             ("MediaPipe Selfie Multiclass", "Google", "Finds people, faces, hair and clothes", "Apache 2.0", "https://ai.google.dev/edge/mediapipe/solutions/vision/image_segmenter"),
             ("MediaPipe Pose Landmarker", "Google", "Finds how people stand, for mannequins", "Apache 2.0", "https://ai.google.dev/edge/mediapipe/solutions/vision/pose_landmarker"),
+            ("MediaPipe Hand Landmarker", "Google", "Finds how hands and fingers are held, for mannequins", "Apache 2.0", "https://ai.google.dev/edge/mediapipe/solutions/vision/hand_landmarker"),
             ("MediaPipe Face Landmarker", "Google", "Finds eyes, nose, lips and jaw, for a new face in the Splicer", "Apache 2.0", "https://ai.google.dev/edge/mediapipe/solutions/vision/face_landmarker"),
             ("BiRefNet", "Peng Zheng and others", "Takes the background away", "MIT", "https://github.com/ZhengPeng7/BiRefNet"),
             ("LaMa", "Roman Suvorov and others", "Paints what was behind something that is taken out", "Apache 2.0", "https://github.com/advimman/lama"),

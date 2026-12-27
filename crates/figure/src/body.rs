@@ -249,12 +249,174 @@ impl Grip {
     }
 }
 
+/// Fingers as they were in a photo, in whole degrees, from the thumb to the little finger. All
+/// are measured from the open hand of the figure.
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Fingers {
+    /// How far each is bent towards the palm, at its three joints.
+    pub bent: [[f32; 3]; 5],
+    /// How far each goes to the side of the thumb.
+    pub aside: [f32; 5],
+    /// The same for the thumb's second bone, which moves more freely than those of the fingers.
+    #[serde(default)]
+    pub thumb: f32,
+}
+
+/// The hand's own directions: along it, to the side of the thumb, and out of the palm.
+#[derive(Clone, Copy)]
+struct Palm {
+    along: V,
+    thumb: V,
+    out: V,
+}
+
+impl Palm {
+    /// From the wrist and the first joints of the fingers.
+    fn of(i: usize, wrist: V, index: V, middle: V, little: V) -> Self {
+        let along = unit(sub(middle, wrist));
+        let thumb = unit(beside(sub(index, little), along));
+        Self { along, thumb, out: mul(cross(along, thumb), if i == 0 { 1.0 } else { -1.0 }) }
+    }
+    /// The two angles of a direction, in degrees: towards the palm, and to the thumb's side.
+    fn angles(&self, v: V) -> [f32; 2] {
+        [dot(v, self.out).atan2(dot(v, self.along)), dot(v, self.thumb).clamp(-1.0, 1.0).asin()].map(f32::to_degrees)
+    }
+    fn way(&self, [bent, aside]: [f32; 2]) -> V {
+        let ((s, c), (up, flat)) = (bent.to_radians().sin_cos(), aside.to_radians().sin_cos());
+        add(mul(add(mul(self.along, c), mul(self.out, s)), flat), mul(self.thumb, up))
+    }
+    /// What a finger that points there bends about.
+    fn hinge(&self, finger: usize, way: V) -> V {
+        // The thumb closes over the others.
+        let inwards = if finger == 0 { sub(mul(self.out, 0.6), self.thumb) } else { self.out };
+        unit(cross(way, inwards))
+    }
+}
+
+/// How a hand is held, from 21 points in the order of Google's Hand Landmarker: its fingers, and
+/// where it points and where its thumb's side is.
+pub(crate) fn held(f: &Figure, i: usize, at: &[V; 21]) -> (Fingers, V, V) {
+    let rest = Rest::of(f);
+    let own = Palm::of(i, rest.wrist(i), rest.finger(i, 1, 0), rest.finger(i, 2, 0), rest.finger(i, 4, 0));
+    let new = Palm::of(i, at[0], at[5], at[9], at[17]);
+    let mut all = Fingers::default();
+    for finger in 0..5 {
+        let p = |n: usize| at[1 + finger * 4 + n];
+        let part = [0, 1, 2].map(|n| unit(sub(p(n + 1), p(n))));
+        let first = unit(sub(rest.finger(i, finger, 1), rest.finger(i, finger, 0)));
+        let second = unit(sub(rest.finger(i, finger, 2), rest.finger(i, finger, 1)));
+        // The hinge goes along when the finger bends at its base, just as in the figure.
+        let hinge = own.hinge(finger, first);
+        let over = |v: V| add(add(mul(new.along, dot(v, own.along)), mul(new.thumb, dot(v, own.thumb))), mul(new.out, dot(v, own.out)));
+        let now = turned(swing(over(first), part[0]), over(hinge));
+        let bend = |h: V, a: V, b: V| dot(cross(a, b), h).atan2(dot(a, b)).to_degrees();
+        if finger == 0 {
+            // Its base is another place in Google's model than in the figure. So the figure's thumb
+            // reaches for the same knuckle, and goes on from there as in the photo.
+            let base = rest.wrist(i);
+            let back = |v: V| add(add(mul(own.along, dot(v, new.along)), mul(own.thumb, dot(v, new.thumb))), mul(own.out, dot(v, new.out)));
+            let large = len(sub(rest.finger(i, 2, 0), base)) / len(sub(at[9], at[0])).max(1e-6);
+            let knuckle = add(base, mul(back(sub(at[2], at[0])), large));
+            let off = |to: V, from: V| {
+                let (a, b) = (own.angles(to), own.angles(from));
+                [(a[0] - b[0]).clamp(-90.0, 90.0).round(), (a[1] - b[1]).clamp(-70.0, 70.0).round()]
+            };
+            let (one, two) = (off(unit(sub(knuckle, rest.finger(i, 0, 0))), first), off(back(part[1]), second));
+            let h = new.hinge(0, part[1]);
+            all.bent[0] = [one[0], two[0], dot(cross(part[1], part[2]), h).atan2(dot(part[1], part[2])).to_degrees().clamp(-15.0, 80.0).round()];
+            (all.aside[0], all.thumb) = (one[1], two[1]);
+            continue;
+        }
+        let (a, b) = (new.angles(part[0]), own.angles(first));
+        // As far as a hand can.
+        all.bent[finger] = [
+            (a[0] - b[0]).clamp(-30.0, 95.0).round(),
+            (bend(now, part[0], part[1]) - bend(hinge, first, second)).clamp(-8.0, 110.0).round(),
+            bend(now, part[1], part[2]).clamp(-8.0, 80.0).round(),
+        ];
+        // A finger that is folded in can't go aside.
+        let free = (1.0 - all.bent[finger][0].max(0.0) / 90.0).max(0.0);
+        all.aside[finger] = ((a[1] - b[1]) * free).clamp(-25.0, 25.0).round();
+    }
+    (all, new.along, new.thumb)
+}
+
+/// How far the wrist gives way: towards the palm and back, and to the thumb's side and away.
+pub(crate) const WRIST: [f32; 2] = [80.0, 35.0];
+
 /// Which way the hinge of a limb points: across the bend, or where it would be if it was straight.
 fn hinge(upper: V, lower: V, straight: V) -> V {
     let across = cross(upper, lower);
     let bent = ((len(across) - 0.08) / 0.3).clamp(0.0, 1.0);
     let both = add(mul(unit(across), bent), mul(straight, 1.0 - bent));
     if len(both) > 0.05 { unit(both) } else { straight }
+}
+
+/// The hand that goes on along the arm, with the thumb in front or on top.
+fn straight(f: &Figure, i: usize, own: &Palm) -> Q {
+    let front = add(turned(f.trunk().1, [0.0, 0.0, 1.0]), mul(f.pose.back, 0.45));
+    turn((own.along, own.thumb), (f.pose.arms[i][1], front))
+}
+
+/// First towards the palm, then to the thumb's side.
+fn bent(own: &Palm, [palm, side]: [f32; 2]) -> Q {
+    times(about(unit(cross(own.along, own.thumb)), side), about(unit(cross(own.along, own.out)), palm))
+}
+
+impl Figure {
+    fn palm(&self, i: usize) -> Palm {
+        let r = Rest::of(self);
+        Palm::of(i, r.wrist(i), r.finger(i, 1, 0), r.finger(i, 2, 0), r.finger(i, 4, 0))
+    }
+
+    /// Where the hand points, and how long it is up to the knuckles.
+    pub(crate) fn hand(&self, i: usize) -> (V, f32) {
+        let (own, r) = (self.palm(i), Rest::of(self));
+        let twist = times(about(self.pose.arms[i][1], self.pose.palms[i] * if i == 0 { 1.0 } else { -1.0 }), straight(self, i, &own));
+        (turned(times(twist, bent(&own, self.pose.wrists[i])), own.along), len(sub(r.finger(i, 2, 0), r.wrist(i))))
+    }
+
+    /// Bends the wrist until the hand points there, as far as it can. The arm stays.
+    pub(crate) fn point(&mut self, i: usize, to: V) {
+        let own = self.palm(i);
+        let twist = times(about(self.pose.arms[i][1], self.pose.palms[i] * if i == 0 { 1.0 } else { -1.0 }), straight(self, i, &own));
+        let [x, y, z, w] = twist;
+        let v = turned([-x, -y, -z, w], to);
+        let palm = dot(v, own.out).clamp(-1.0, 1.0).asin();
+        let side = dot(v, own.thumb).atan2(dot(v, own.along));
+        self.pose.wrists[i] = limited([palm, side].map(f32::to_degrees));
+    }
+
+    /// Turns the forearm and bends the wrist until the hand points along `to`, with its thumb's
+    /// side at `thumb`.
+    pub(crate) fn hold(&mut self, i: usize, to: V, thumb: V) {
+        let own = self.palm(i);
+        let (l, base) = (self.pose.arms[i][1], straight(self, i, &own));
+        let thumb = unit(beside(thumb, to));
+        // Both, as the hand sees them before the forearm turns.
+        let [x, y, z, w] = base;
+        let own_way = |v: V| {
+            let v = turned([-x, -y, -z, w], v);
+            [dot(v, own.along), dot(v, own.thumb), dot(v, own.out)]
+        };
+        let (a, t) = (own_way(to), own_way(thumb));
+        // The bends leave the thumb's side at (-sin, cos, 0), so its part along the arm says how
+        // far the hand goes aside, and the rest how far the forearm is turned.
+        let side = (-t[0]).clamp(-1.0, 1.0).asin();
+        let turn = t[2].atan2(t[1]);
+        let (sin, cos) = turn.sin_cos();
+        // Where the hand points once the forearm is turned back.
+        let out = a[2] * cos - a[1] * sin;
+        let flat = (a[0] * side.cos() + (a[1] * cos + a[2] * sin) * side.sin()).clamp(-1.0, 1.0);
+        let palm = out.atan2(flat);
+        debug_assert!((len(l) - 1.0).abs() < 1e-2);
+        self.pose.palms[i] = turn.to_degrees().round();
+        self.pose.wrists[i] = limited([palm, side].map(f32::to_degrees));
+    }
+}
+
+fn limited(wrist: [f32; 2]) -> [f32; 2] {
+    std::array::from_fn(|k| wrist[k].clamp(-WRIST[k], WRIST[k]).round())
 }
 
 fn moves(f: &Figure) -> Vec<Move> {
@@ -295,19 +457,45 @@ fn moves(f: &Figure) -> Vec<Move> {
         let h = hinge(u, l, turned(free, h0));
         let (upper, lower) = (turn((u0, h0), (u, h)), turn((l0, h0), (l, h)));
         // The hand goes on along the arm, with the thumb in front or on top.
-        let thumb = unit(sub(rest.finger(i, 1, 0), rest.finger(i, 4, 0)));
-        let along = unit(sub(rest.finger(i, 2, 0), w0));
-        let front = add(turned(chest, FRONT), mul(pose.back, 0.45));
-        let hand = times(about(l, pose.palms[i] * if i == 0 { 1.0 } else { -1.0 }), turn((along, thumb), (l, front)));
+        let own_palm = Palm::of(i, w0, rest.finger(i, 1, 0), rest.finger(i, 2, 0), rest.finger(i, 4, 0));
+        let Palm { along, thumb, out: palm } = own_palm;
+        // Turned with the forearm, and then bent at the wrist.
+        let twist = times(about(l, pose.palms[i] * if i == 0 { 1.0 } else { -1.0 }), straight(f, i, &own_palm));
+        let hand = times(twist, bent(&own_palm, pose.wrists[i]));
         all[own + SHOULDER] = Move::new(between(chest, free, 0.35), s0, p.shoulders[i]);
         all[own + ARM] = Move::new(between(free, upper, 0.5), s0, p.shoulders[i]);
         all[own + ARM + 1] = Move::new(upper, s0, p.shoulders[i]);
-        all[own + FORE] = Move::new(between(lower, hand, 0.3), e0, p.elbows[i]);
-        all[own + FORE + 1] = Move::new(between(lower, hand, 0.7), e0, p.elbows[i]);
+        all[own + FORE] = Move::new(between(lower, twist, 0.3), e0, p.elbows[i]);
+        all[own + FORE + 1] = Move::new(between(lower, twist, 0.7), e0, p.elbows[i]);
         // As the forearm's bones only turn about it, it still ends at the wrist.
         all[own + HAND] = Move::new(hand, w0, p.hands[i]);
-        let palm = mul(unit(cross(along, thumb)), if i == 0 { 1.0 } else { -1.0 });
-        for (finger, bends) in pose.hands[i].bends().into_iter().enumerate().rev() {
+        if let Some(fingers) = &pose.fingers[i] {
+            for finger in 0..5 {
+                let bone = |part: usize| unit(sub(rest.finger(i, finger, part + 1), rest.finger(i, finger, part)));
+                // A bone that is turned by itself, and not only at a hinge.
+                let free = |part: usize, aside: f32| {
+                    let [a, b] = own_palm.angles(bone(part));
+                    times(hand, swing(bone(part), own_palm.way([a + fingers.bent[finger][part], b + aside])))
+                };
+                let at = rest.finger(i, finger, 0);
+                let mut before = Move::new(free(0, fingers.aside[finger]), at, all[own + HAND].place(at));
+                all[own + FINGERS + finger * 3] = before;
+                let mut next = 1;
+                if finger == 0 {
+                    let at = rest.finger(i, 0, 1);
+                    before = Move::new(free(1, fingers.thumb), at, before.place(at));
+                    all[own + FINGERS + 1] = before;
+                    next = 2;
+                }
+                let axis = own_palm.hinge(finger, bone(next - 1));
+                for part in next..3 {
+                    let at = rest.finger(i, finger, part);
+                    before = Move::new(times(before.q, about(axis, fingers.bent[finger][part])), at, before.place(at));
+                    all[own + FINGERS + finger * 3 + part] = before;
+                }
+            }
+        }
+        for (finger, bends) in pose.hands[i].bends().into_iter().enumerate().rev().filter(|_| pose.fingers[i].is_none()) {
             let to = unit(sub(rest.finger(i, finger, 2), rest.finger(i, finger, 0)));
             // The thumb closes over the others.
             let inwards = if finger == 0 { unit(sub(mul(palm, 0.6), thumb)) } else { palm };
@@ -400,4 +588,20 @@ impl Figure {
     pub(crate) fn turned(q: Q, v: V) -> V {
         turned(q, v)
     }
+}
+
+/// The 21 points that Google's Hand Landmarker would give for this hand. The tips go straight on.
+#[cfg(test)]
+pub(crate) fn seen_hand(f: &Figure, i: usize) -> [V; 21] {
+    let (all, rest) = (moves(f), Rest::of(f));
+    let own = side(i);
+    let mut at = [all[own + HAND].place(rest.wrist(i)); 21];
+    for finger in 0..5 {
+        for part in 0..3 {
+            at[1 + finger * 4 + part] = all[own + FINGERS + finger * 3 + part].place(rest.finger(i, finger, part));
+        }
+        let [a, b] = [1, 2].map(|part| rest.finger(i, finger, part));
+        at[4 + finger * 4] = all[own + FINGERS + finger * 3 + 2].place(add(b, sub(b, a)));
+    }
+    at
 }

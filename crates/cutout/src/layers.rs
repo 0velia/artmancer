@@ -113,6 +113,10 @@ pub enum Layer {
     Reshape(Vec<f32>),
     Transpose,
     Sum,
+    /// The mean of each channel over the whole picture.
+    Mean { keep: bool },
+    /// Every number of the result comes from all numbers.
+    Full(After),
     Softmax(f32),
     /// `half` measures from the middle of each place.
     Smooth { corners: bool, half: bool },
@@ -129,7 +133,9 @@ impl Layer {
             2 => Layer::Join(need()?.int(0, 0)?),
             5 => Layer::Unfold(need()?.int(0, 0)?.max(1) as usize),
             6 | 124 => Layer::Same,
+            9 if need()?.byte(1)? == 0 => Layer::Full(ending(0)?),
             14 => Layer::Logistic,
+            40 => Layer::Mean { keep: need()?.byte(0)? != 0 },
             17 => {
                 let t = need()?;
                 Layer::Most(Moves::read(&t)?, [t.int(4, 0)?.max(1) as usize, t.int(3, 0)?.max(1) as usize], ending(5)?)
@@ -175,6 +181,8 @@ impl Layer {
             }
             (Layer::Transpose, [x, order]) => transpose(x, &order.numbers()),
             (Layer::Sum, [x, axis]) => sum(x, &axis.data),
+            (Layer::Mean { keep }, [x, axes]) => mean(x, &axes.data, *keep),
+            (Layer::Full(after), [x, w, rest @ ..]) => Ok(after.done(full(x, w, rest.first())?)),
             (Layer::Softmax(beta), [x]) => softmax(x, *beta),
             (Layer::Smooth { corners, half }, [x, size]) => smooth(x, &size.numbers(), *corners, *half),
             (Layer::Nearest { corners, half }, [x, size]) => nearest(x, &size.numbers(), *corners, *half),
@@ -406,6 +414,29 @@ fn sum(x: &Array, axis: &[f32]) -> Result<Array> {
         data.extend(all);
     }
     Array::new(shape, data)
+}
+
+fn mean(x: &Array, axes: &[f32], keep: bool) -> Result<Array> {
+    let [1, h, w, c] = x.four()? else { bail!("only one picture at once") };
+    let mut axes: Vec<f32> = axes.iter().map(|a| if *a < 0.0 { a + 4.0 } else { *a }).collect();
+    axes.sort_by(f32::total_cmp);
+    if axes != [1.0, 2.0] || h * w == 0 {
+        bail!("a mean along other axes: {axes:?}")
+    }
+    let mut data = vec![0.0; c];
+    x.data.chunks_exact(c).for_each(|p| data.iter_mut().zip(p).for_each(|(a, p)| *a += p));
+    data.iter_mut().for_each(|v| *v /= (h * w) as f32);
+    Array::new(if keep { vec![1, 1, 1, c] } else { vec![1, c] }, data)
+}
+
+fn full(x: &Array, w: &Array, bias: Option<&&Array>) -> Result<Array> {
+    let [new, old] = w.shape[..] else { bail!("weights of the shape {:?}", w.shape) };
+    if old == 0 || new == 0 || !x.data.len().is_multiple_of(old) {
+        bail!("weights for {old} numbers, but there are {}", x.data.len())
+    }
+    let mut data: Vec<f32> = x.data.chunks_exact(old).flat_map(|x| w.data.chunks_exact(old).map(move |w| x.iter().zip(w).map(|(a, b)| a * b).sum())).collect();
+    add_each(&mut data, bias, new)?;
+    Array::new(vec![x.data.len() / old, new], data)
 }
 
 fn softmax(x: &Array, beta: f32) -> Result<Array> {

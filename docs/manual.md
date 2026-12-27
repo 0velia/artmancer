@@ -394,7 +394,8 @@ A **style** comes last: the scene is put together first, everybody becomes who t
 
 ### Mannequins
 
-- **Pose** has cards with poses. Keep your own there, or take a pose from a photo. **Turn its people into mannequins**, on a picture, puts one over each person.
+- **Pose** has cards with poses. Keep your own there, or take a pose from a photo. **Turn its people into mannequins**, on a picture, puts one over each person. The hands come along: how the wrist is bent and what each finger does. Hands that can't be seen well stay relaxed.
+- **Left hand** and **Right hand** set the fingers and turn the palm. To bend a wrist, pull the dot at the knuckles.
 - **RefMod**, **Wears** and **LoRA** make it one of your own characters. That takes one more step after the blend. FLUX.2 Klein keeps the pose best.
 
 ### Ground, walls and objects

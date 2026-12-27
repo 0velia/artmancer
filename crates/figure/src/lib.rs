@@ -5,7 +5,7 @@ mod body;
 mod draw;
 pub mod set;
 
-pub use body::Grip;
+pub use body::{Fingers, Grip};
 use body::Rest;
 use serde::{Deserialize, Serialize};
 
@@ -81,6 +81,29 @@ pub struct Pose {
     /// How far each hand is turned about its arm, in degrees. At 0 the thumb is in front or on top.
     #[serde(default)]
     pub palms: [f32; 2],
+    /// How far each wrist is bent, in degrees: towards the palm, and to the thumb's side.
+    #[serde(default)]
+    pub wrists: [[f32; 2]; 2],
+    /// Fingers from a photo. They count instead of `hands`.
+    #[serde(default, skip_serializing_if = "nothing")]
+    pub fingers: [Option<Fingers>; 2],
+}
+
+fn nothing(fingers: &[Option<Fingers>; 2]) -> bool {
+    fingers.iter().all(Option::is_none)
+}
+
+impl Pose {
+    /// Whether this hand points with its index finger.
+    pub fn is_pointing(&self, i: usize) -> bool {
+        match &self.fingers[i] {
+            Some(f) => {
+                let much = |n: usize| f.bent[n][0].max(0.0) + f.bent[n][1];
+                much(1) < 50.0 && (2..5).all(|n| much(n) > 100.0)
+            }
+            None => self.hands[i] == Grip::Pointing,
+        }
+    }
 }
 
 /// So many pixels of the picture has one metre at the figure.
@@ -123,14 +146,18 @@ pub enum Joint {
     Shoulder(usize),
     Elbow(usize),
     Hand(usize),
+    /// The knuckles: they bend the wrist.
+    Palm(usize),
     Knee(usize),
     Foot(usize),
     Toes(usize),
 }
 
 impl Joint {
-    pub const ALL: [Joint; 16] = [
+    pub const ALL: [Joint; 18] = [
         Joint::Face,
+        Joint::Palm(0),
+        Joint::Palm(1),
         Joint::Hand(0),
         Joint::Hand(1),
         Joint::Foot(0),
@@ -157,6 +184,7 @@ impl Joint {
             Joint::Shoulder(_) => "Turn the chest",
             Joint::Elbow(_) => "Elbow",
             Joint::Hand(_) => "Hand: the arm follows",
+            Joint::Palm(_) => "Knuckles: they bend the wrist",
             Joint::Knee(_) => "Knee",
             Joint::Foot(_) => "Foot: the leg follows",
             Joint::Toes(_) => "Where the foot points",
@@ -283,6 +311,10 @@ impl Figure {
             Joint::Shoulder(i) => p.shoulders[i],
             Joint::Elbow(i) => p.elbows[i],
             Joint::Hand(i) => p.hands[i],
+            Joint::Palm(i) => {
+                let (to, long) = self.hand(i);
+                add(p.hands[i], mul(to, long))
+            }
             Joint::Knee(i) => p.knees[i],
             Joint::Foot(i) => p.feet[i],
             Joint::Toes(i) => p.toes[i],
@@ -359,6 +391,11 @@ impl Figure {
             }
             Joint::Elbow(i) => pose.arms[i][0] = aim(p.shoulders[i], b.arm[0], pose.arms[i][0]),
             Joint::Hand(i) => pose.arms[i] = bend(p.shoulders[i], target, b.arm, pose.arms[i][0], mul(pose.chest_to, -1.0)),
+            Joint::Palm(i) => {
+                let (old, long) = self.hand(i);
+                let to = aim(p.hands[i], long, old);
+                self.point(i, to);
+            }
             Joint::Knee(i) => pose.legs[i][0] = aim(p.hip[i], b.leg[0], pose.legs[i][0]),
             Joint::Foot(i) => {
                 let old = pose.legs[i][1];
@@ -594,13 +631,16 @@ pub fn pose(n: usize) -> (Pose, f32) {
     let (_, around, m) = ready().swap_remove(n);
     let two = |v: [[V; 2]; 2]| v.map(|a| a.map(unit));
     let (hips_to, chest_to) = (unit(m.hips), unit(m.chest));
-    (Pose { hips: [0.0, m.high, 0.0], hips_to, chest_to, back: unit(m.back), head: unit(m.head), face: unit(m.face), arms: two(m.arms), legs: two(m.legs), feet: m.feet.map(unit), hands: m.hands, palms: m.palms }, around)
+    (Pose { hips: [0.0, m.high, 0.0], hips_to, chest_to, back: unit(m.back), head: unit(m.head), face: unit(m.face), arms: two(m.arms), legs: two(m.legs), feet: m.feet.map(unit), hands: m.hands, palms: m.palms, wrists: [[0.0; 2]; 2], fingers: [None; 2] }, around)
 }
 
 /// The pose of a person of whom these points are known, seen from the front: 33 in the order
 /// of Google's Pose Landmarker, in metres to the right, down, and away from the viewer. `seen`
 /// says from 0 to 1 how well each was visible.
-pub fn copied(points: &[V; 33], seen: &[f32; 33]) -> Pose {
+///
+/// `hands` are the left and the right one, if they were found: 21 points each in the order of
+/// Google's Hand Landmarker, in the same directions.
+pub fn copied(points: &[V; 33], seen: &[f32; 33], hands: [Option<[V; 21]>; 2]) -> Pose {
     let at = |i: usize| {
         let [x, y, z] = points[i];
         [x, -y, -z]
@@ -635,9 +675,26 @@ pub fn copied(points: &[V; 33], seen: &[f32; 33]) -> Pose {
             feet[i] = unit(add(hips_to, mul(side, 0.25)));
         }
     }
-    let mut pose = Pose { hips: [0.0; 3], hips_to, chest_to: across(11, 12, back), back, head, face, arms, legs, feet, hands: [Grip::default(); 2], palms: [0.0; 2] };
+    let mut pose = Pose { hips: [0.0; 3], hips_to, chest_to: across(11, 12, back), back, head, face, arms, legs, feet, hands: [Grip::default(); 2], palms: [0.0; 2], wrists: [[0.0; 2]; 2], fingers: [None; 2] };
+    let mut f = Figure::new(pose);
+    for (i, hand) in hands.iter().enumerate() {
+        if let Some(hand) = hand {
+            let (fingers, to, thumb) = body::held(&f, i, &hand.map(|[x, y, z]| [x, -y, -z]));
+            f.pose.fingers[i] = Some(fingers);
+            f.hold(i, to, thumb);
+        } else if seen[15 + i] > 0.5 {
+            // About how it is turned, from the knuckles that belong to the body.
+            let (index, little) = (at(19 + i), at(17 + i));
+            let to = sub(mul(add(index, little), 0.5), at(15 + i));
+            let thumb = beside(sub(index, little), unit(to));
+            if len(to) > 0.02 && len(thumb) > 0.01 {
+                f.hold(i, unit(to), thumb);
+            }
+        }
+    }
+    pose = f.pose;
     // Its middle comes to the middle of the picture.
-    let p = Figure::new(pose).points();
+    let p = f.points();
     let all: Vec<V> = [p.head, p.hips].into_iter().chain([p.hands, p.elbows, p.knees, p.feet, p.toes].into_iter().flatten()).collect();
     for (i, v) in pose.hips.iter_mut().enumerate() {
         let ends = all.iter().fold((f32::MAX, f32::MIN), |(a, b), q| (a.min(q[i]), b.max(q[i])));
@@ -735,7 +792,7 @@ mod tests {
     fn a_pose_can_be_copied() {
         for n in 0..poses().len() {
             let old = figure(n);
-            let new = copied(&seen_from_the_front(&old), &[1.0; 33]);
+            let new = copied(&seen_from_the_front(&old), &[1.0; 33], [None; 2]);
             let list = |p: &Pose| -> Vec<V> { [p.back, p.head, p.chest_to, p.hips_to].into_iter().chain(p.arms.into_iter().chain(p.legs).flatten()).chain(p.feet).collect() };
             for (i, (a, b)) in list(&old.pose).into_iter().zip(list(&new)).enumerate() {
                 // Chest and hips count only across the back.
@@ -743,8 +800,41 @@ mod tests {
                 assert!(dot(a, b) > 0.96, "{}, direction {i}: {a:?} became {b:?}", poses()[n]);
             }
         }
-        let unseen = copied(&seen_from_the_front(&figure(3)), &[0.0; 33]);
+        let unseen = copied(&seen_from_the_front(&figure(3)), &[0.0; 33], [None; 2]);
         assert!(unseen.legs.iter().flatten().all(|v| v[1] < -0.95));
+    }
+
+    #[test]
+    fn hands_are_copied_too() {
+        // The hands of a figure, as Google's model would see them.
+        let mut old = figure(0);
+        old.pose.arms = [[[0.5, -0.8, 0.1], [0.3, 0.4, 0.8]], [[-0.4, -0.9, 0.1], [0.7, -0.2, 0.6]]].map(|a| a.map(unit));
+        old.pose.palms = [40.0, -70.0];
+        old.pose.wrists = [[45.0, -15.0], [-50.0, 10.0]];
+        let mut fist = Fingers { bent: [[70.0, 80.0, 40.0]; 5], aside: [0.0; 5], thumb: 12.0 };
+        fist.bent[0] = [30.0, 20.0, 25.0];
+        fist.bent[1] = [5.0, 10.0, 5.0];
+        let open = Fingers { bent: [[-5.0, 5.0, 10.0]; 5], aside: [-10.0, 8.0, 2.0, -4.0, -9.0], thumb: -10.0 };
+        old.pose.fingers = [Some(fist), Some(open)];
+        let hands = [0, 1].map(|i| Some(body::seen_hand(&old, i).map(|[x, y, z]| [x, -y, -z])));
+        let new = copied(&seen_from_the_front(&old), &[1.0; 33], hands);
+        assert!(new.is_pointing(0) && !new.is_pointing(1));
+        for i in 0..2 {
+            let ((a, _), (b, _)) = (old.hand(i), Figure::new(new).hand(i));
+            assert!(dot(a, b) > 0.99, "{a:?} {b:?}");
+            let (f, g) = (old.pose.fingers[i].unwrap(), new.fingers[i].unwrap());
+            for n in 0..5 {
+                assert!((0..3).all(|k| (f.bent[n][k] - g.bent[n][k]).abs() < 6.0), "hand {i}, finger {n}: {:?} {:?}", f.bent[n], g.bent[n]);
+                assert!(f.bent[n][0] > 50.0 || (f.aside[n] - g.aside[n]).abs() < 4.0, "hand {i}, finger {n}: {} {}", f.aside[n], g.aside[n]);
+            }
+            let of = |p: &Pose| [p.palms[i], p.wrists[i][0], p.wrists[i][1]];
+            assert!(of(&old.pose).iter().zip(of(&new)).all(|(a, b)| (a - b).abs() < 6.0), "{:?} {:?}", of(&old.pose), of(&new));
+        }
+        // Poses from before that still open, and say nothing new about fingers.
+        let mut text = serde_json::to_value(pose(0).0).unwrap();
+        assert!(text.get("fingers").is_none());
+        text.as_object_mut().unwrap().remove("wrists");
+        assert_eq!(serde_json::from_value::<Pose>(text).unwrap(), pose(0).0);
     }
 
     #[test]
