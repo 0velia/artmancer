@@ -1008,6 +1008,10 @@ impl Scene {
             image::imageops::invert(&mut out);
             out
         };
+        // New hair is often higher or fuller than the old, and would fade away at the edge.
+        if let Some(head) = self.head(l).filter(|_| bare) {
+            out.iter_mut().zip(head.iter()).for_each(|(o, h)| *o = (*o).max(*h));
+        }
         self.uncover(&mut out, l);
         out
     }

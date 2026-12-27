@@ -4119,6 +4119,18 @@ mod tests {
             mask.get_pixel((x * k) as u32, (y * k) as u32).0[0]
         };
         assert_eq!((at([300.0, 350.0]), at([300.0, 550.0])), (255, 0));
+        // New hair has room around the old head, but not beside the hands.
+        let spot = |x: u32, y: u32| (200..400).contains(&x) && (200..400).contains(&y);
+        let l = s.scene.layer_mut(id).unwrap();
+        l.bare = Some(Arc::new(GrayImage::from_fn(600, 900, |x, y| image::Luma([if spot(x, y) || y > 560 { 255 } else { 0 }]))));
+        l.absent = Some((Arc::new(RgbaImage::from_fn(600, 900, |x, y| image::Rgba([255, 255, 120, if spot(x, y) { 255 } else { 0 }]))), String::new()));
+        let mask = s.scene.around(s.scene.layer(id).unwrap());
+        let at = |p: [f32; 2]| {
+            let [x, y] = s.scene.layer(id).unwrap().of_picture(p);
+            let k = mask.width() as f32 / s.scene.size.w as f32;
+            mask.get_pixel((x * k) as u32, (y * k) as u32).0[0]
+        };
+        assert_eq!((at([155.0, 300.0]), at([120.0, 300.0]), at([300.0, 520.0])), (255, 0, 0));
     }
 
     #[test]
@@ -4656,6 +4668,7 @@ mod tests {
             let l = s.scene.layer(id).unwrap();
             let painted = Painted { mask: Mask(s.scene.around(l)), soft: 6.0, close: true, alone: true, stand: s.scene.absent(l).map(Arc::new) };
             let (w, h) = photo.dimensions();
+            painted.mask.0.save(get("OUT").join(format!("{}-mask.png", std::path::Path::new(file).file_stem().unwrap().to_string_lossy()))).unwrap();
             let seen = crate::mask::Patch::new(&painted, Size { w, h }, 1 << 20).unwrap().seen(&photo);
             seen.save(get("OUT").join(format!("{}-stand.png", std::path::Path::new(file).file_stem().unwrap().to_string_lossy()))).unwrap();
         }
