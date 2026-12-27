@@ -16,6 +16,7 @@ cuda = ["krea2/cuda", "seedvr2/cuda", "kandinsky/cuda"]
 vulkan = []
 
 [dependencies]
+arboard = "3.7"
 candle-core = "0.11"
 character = { path = "../character" }
 cutout = { path = "../cutout" }

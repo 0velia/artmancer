@@ -26,6 +26,7 @@ Artmancer makes and edits images on your own Windows PC. It's a native program w
 
 - **Images from words** with Krea 2, FLUX.2 Klein, Z-Image, Qwen Image 2.1 and MOSS-Image, up to 4 megapixels, also with your own LoRAs and their trigger words
 - **Edits images**: say what should change, combine several images, or paint over the part to change (Qwen Image 2.1, FLUX.2 Klein, and Krea 2 with an editing LoRA)
+- **Reference images, one at a time**: right-click one to replace it from a file or the clipboard, move it or leave it out. Drop a file on it to replace it, or drag it onto another to swap them. Right-click **Load image** or the plus to paste a copied image
 - **Studio**: put a scene together from pictures, 3D mannequins you can pose, walls and objects, and blend it into one image. Render each part on its own until it's right, and keep the whole scene as a recipe (FLUX.2 Klein and Qwen Image 2.1)
 - **Splicer** (beta): the eyes of one, the jaw of another, and you have a new face for your RefMods
 - **Upscales** to 2 or more times the size, with SeedVR2 or Kandinsky ImageSR 2.0

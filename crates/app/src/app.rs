@@ -140,6 +140,72 @@ struct Reference {
     painted: Option<(Painted, egui::TextureHandle)>,
 }
 
+/// What can be done with one reference picture.
+enum Slot {
+    Replace(usize),
+    Paste(usize),
+    /// A picture from the clipboard as one more.
+    PasteNew,
+    Swap(usize, usize),
+    Remove(usize),
+    Paint,
+}
+
+/// The menu of a right click on a reference picture.
+fn slot_menu(r: &egui::Response, i: usize, count: usize, paint: bool, act: &mut Option<Slot>) {
+    r.context_menu(|ui| {
+        let mut item = |ui: &mut egui::Ui, words: &str, what: Slot| {
+            if ui.button(words).clicked() {
+                *act = Some(what);
+                ui.close();
+            }
+        };
+        item(ui, "Replace from a file…", Slot::Replace(i));
+        item(ui, "Replace with the copied image", Slot::Paste(i));
+        if paint && i == 0 {
+            item(ui, "Paint what changes", Slot::Paint);
+        }
+        if i > 0 {
+            item(ui, "Move left", Slot::Swap(i, i - 1));
+        }
+        if i + 1 < count {
+            item(ui, "Move right", Slot::Swap(i, i + 1));
+        }
+        item(ui, "Leave this image out", Slot::Remove(i));
+    });
+}
+
+/// Saves the image in the clipboard, so that it can be used like a file.
+fn pasted_picture() -> Result<PathBuf, String> {
+    let copied = arboard::Clipboard::new().and_then(|mut c| c.get_image()).map_err(|_| "There is no image in the clipboard".to_string())?;
+    let folder = store::home().join("user").join("references");
+    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.as_millis());
+    let file = folder.join(format!("pasted-{time}.png"));
+    let picture = image::RgbaImage::from_raw(copied.width as u32, copied.height as u32, copied.bytes.into_owned()).ok_or("The copied image is incomplete")?;
+    picture.save(&file).map_err(|e| e.to_string())?;
+    Ok(file)
+}
+
+/// Where a file is being dragged. Windows sends no pointer events meanwhile, so it is asked.
+fn drag_position(ctx: &egui::Context) -> Option<Pos2> {
+    #[cfg(windows)]
+    {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetCursorPos(point: *mut [i32; 2]) -> i32;
+        }
+        let mut at = [0i32; 2];
+        // SAFETY: a POINT is two 32 bit numbers, and this one lives through the call.
+        if unsafe { GetCursorPos(&mut at) } != 0 {
+            let window = ctx.input(|i| i.viewport().inner_rect)?;
+            let scale = ctx.pixels_per_point();
+            return Some(Pos2::new(at[0] as f32 / scale, at[1] as f32 / scale) - window.min.to_vec2());
+        }
+    }
+    ctx.input(|i| i.pointer.latest_pos())
+}
+
 /// Pixels that an edited picture starts with, as in Qwen's own script.
 const EDITED: u32 = 1 << 20;
 
@@ -243,6 +309,10 @@ pub struct App {
     idea: Option<String>,
     /// Pictures to edit, in the order of their numbers. The prompt is only written from the first.
     references: Vec<Reference>,
+    /// Where each reference picture was last drawn, for files dropped on it.
+    slots: Vec<(usize, Rect)>,
+    /// Where a file is being dragged over the window.
+    drag_at: Option<Pos2>,
     /// The size before it followed the picture to edit, and the one since.
     followed: Option<(Size, Size)>,
     /// The same for a size that the model can't make.
@@ -355,6 +425,8 @@ impl App {
             idea: None,
             enhanced: None,
             references: Vec::new(),
+            slots: Vec::new(),
+            drag_at: None,
             followed: None,
             shrunk: None,
             show_reference: false,
@@ -1648,6 +1720,54 @@ impl App {
                 self.notice = Some(format!("This image can't be read: {e}"));
                 false
             }
+        }
+    }
+
+    /// Puts another picture in the place of one. Its name in the prompt stays.
+    fn replace_reference(&mut self, ctx: &egui::Context, i: usize, file: PathBuf) {
+        if i >= self.references.len() || !self.add_reference(ctx, file) {
+            return;
+        }
+        self.references.swap_remove(i);
+        if i == 0 {
+            self.unfollow();
+        }
+    }
+
+    /// Two pictures change places, and their names in the prompt go with them.
+    fn swap_references(&mut self, a: usize, b: usize) {
+        if a == b || a.max(b) >= self.references.len() {
+            return;
+        }
+        self.references.swap(a, b);
+        self.prompt = rename(&self.prompt, |n| {
+            name_of(if n == a + 1 { b + 1 } else if n == b + 1 { a + 1 } else { n })
+        });
+        self.enhanced = None;
+        if a == 0 || b == 0 {
+            self.unfollow();
+        }
+    }
+
+    fn slot_act(&mut self, ctx: &egui::Context, act: Slot) {
+        match act {
+            Slot::Replace(i) => {
+                let dialog = rfd::FileDialog::new().set_title("Replace the reference image").add_filter("Image", &["png", "jpg", "jpeg"]);
+                if let Some(file) = dialog.pick_file() {
+                    self.replace_reference(ctx, i, file);
+                }
+            }
+            Slot::Paste(i) => match pasted_picture() {
+                Ok(file) => self.replace_reference(ctx, i, file),
+                Err(e) => self.notice = Some(e),
+            },
+            Slot::PasteNew => match pasted_picture() {
+                Ok(file) => self.add_references(ctx, vec![file]),
+                Err(e) => self.notice = Some(e),
+            },
+            Slot::Swap(a, b) => self.swap_references(a, b),
+            Slot::Remove(i) => self.drop_reference(i),
+            Slot::Paint => self.paint(ctx),
         }
     }
 
@@ -3747,9 +3867,12 @@ impl App {
                 ui.add_space(6.0);
                 return;
             }
+            let mut act = None;
             ui.horizontal(|ui| {
-                let (area, r) = ui.allocate_exact_size(Vec2::splat(SIDE), Sense::hover());
+                let (area, r) = ui.allocate_exact_size(Vec2::splat(SIDE), Sense::click());
                 square(ui, &texture, area);
+                self.slots.push((0, area.intersect(ui.clip_rect())));
+                slot_menu(&r, 0, 1, false, &mut act);
                 r.on_hover_ui(|ui| drop(ui.add(egui::Image::from_texture(&texture).max_size(Vec2::splat(256.0)))));
                 ui.add_space(6.0);
                 let mut picture = self.settings.picture_first;
@@ -3759,6 +3882,9 @@ impl App {
                     self.save_settings();
                 }
             });
+            if let Some(act) = act {
+                self.slot_act(&ui.ctx().clone(), act);
+            }
             ui.add_space(6.0);
         });
         // A new picture may land below what is in view.
@@ -3771,9 +3897,13 @@ impl App {
     fn remix_line(&mut self, ui: &mut egui::Ui, side: f32) {
         let Some((picture, painted)) = self.references.first().map(|r| (r.texture.clone(), r.painted.as_ref().map(|p| p.1.clone()))) else { return };
         ui.add_space(4.0);
+        let mut act = None;
+        let paint = self.has_own_engine();
         ui.horizontal(|ui| {
-            let (area, r) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
+            let (area, r) = ui.allocate_exact_size(Vec2::splat(side), Sense::click());
             square(ui, &picture, area);
+            self.slots.push((0, area.intersect(ui.clip_rect())));
+            slot_menu(&r, 0, 1, paint, &mut act);
             if let Some(painted) = &painted {
                 square(ui, painted, area);
             }
@@ -3805,6 +3935,9 @@ impl App {
         });
         self.paint_line(ui);
         ui.add_space(6.0);
+        if let Some(act) = act {
+            self.slot_act(&ui.ctx().clone(), act);
+        }
     }
 
     /// The best one of those that take pictures along, if the user has any.
@@ -3904,11 +4037,23 @@ impl App {
         let several = self.references.len() > 1;
         let room = self.references.len() < self.family().most_pictures();
         let mut add = false;
+        let mut act = None;
+        let mut slots = Vec::new();
+        let (count, paint, drag_at) = (self.references.len(), self.has_own_engine(), self.drag_at);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::splat(6.0);
             for (i, r) in self.references.iter().enumerate() {
-                let (area, picture) = ui.allocate_exact_size(Vec2::splat(side), Sense::click());
+                let (area, picture) = ui.allocate_exact_size(Vec2::splat(side), Sense::click_and_drag());
                 square(ui, &r.texture, area);
+                slots.push((i, area.intersect(ui.clip_rect())));
+                slot_menu(&picture, i, count, paint, &mut act);
+                picture.dnd_set_drag_payload(i);
+                if let Some(from) = picture.dnd_release_payload::<usize>() {
+                    act = Some(Slot::Swap(*from, i));
+                }
+                if drag_at.is_some_and(|at| area.contains(at)) || picture.dnd_hover_payload::<usize>().is_some() {
+                    ui.painter().rect_stroke(area, 0.0, Stroke::new(3.0, theme::YELLOW), egui::StrokeKind::Inside);
+                }
                 if let Some((_, painted)) = &r.painted {
                     square(ui, painted, area);
                 }
@@ -3949,9 +4094,20 @@ impl App {
                 let below = area.center_bottom() - Vec2::new(0.0, 17.0);
                 ui.painter().text(below, Align2::CENTER_CENTER, format!("Image {next}"), FontId::proportional(13.0), theme::TEXT);
                 tile.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Add image {next}")));
+                tile.context_menu(|ui| {
+                    if ui.button("Paste the copied image").clicked() {
+                        act = Some(Slot::PasteNew);
+                        ui.close();
+                    }
+                });
                 add = tile.on_hover_text(format!("Add another image to combine, as {}. You can also drop it on the window.", name_of(next))).clicked();
             }
         });
+        self.slots = slots;
+        if let Some(act) = act {
+            self.slot_act(&ui.ctx().clone(), act);
+            return;
+        }
         if add {
             self.pick_images(&ui.ctx().clone());
             return;
@@ -4497,8 +4653,19 @@ impl App {
         } else {
             "An image to start from, or to write a prompt from. You can also drop one on the window."
         };
-        if action(ui, &icons::LOAD, "Load image", true).on_hover_text(hint).clicked() {
+        let button = action(ui, &icons::LOAD, "Load image", true).on_hover_text(hint);
+        if button.clicked() {
             self.pick_images(ui.ctx());
+        }
+        let mut paste = false;
+        button.context_menu(|ui| {
+            if ui.button("Paste the copied image").clicked() {
+                paste = true;
+                ui.close();
+            }
+        });
+        if paste {
+            self.slot_act(&ui.ctx().clone(), Slot::PasteNew);
         }
     }
 
@@ -5716,7 +5883,20 @@ impl eframe::App for App {
         } else if !dropped.is_empty() && !self.writing() {
             let (refmods, pictures) = dropped.into_iter().partition(|f| self.drawer == Some(Drawer::RefMods) || refmods::is_refmod_file(f));
             self.drop_on_refmods(ui.ctx(), refmods);
-            self.add_references(&ui.ctx().clone(), pictures);
+            let ctx = ui.ctx().clone();
+            let covered = self.show_settings || self.big_prompt || self.viewer.is_some() || self.painter.is_some() || self.info.is_some();
+            let at = drag_position(&ctx).filter(|_| !covered);
+            match at.and_then(|at| self.slots.iter().find(|s| s.1.contains(at))).map(|s| s.0) {
+                Some(i) if pictures.len() == 1 => self.replace_reference(&ctx, i, pictures[0].clone()),
+                _ => self.add_references(&ctx, pictures),
+            }
+        }
+        // Drawn anew below. A file held over a picture marks it.
+        self.slots.clear();
+        self.drag_at = None;
+        if ui.input(|i| !i.raw.hovered_files.is_empty()) {
+            self.drag_at = drag_position(ui.ctx());
+            ui.ctx().request_repaint();
         }
         // Ctrl+Enter still works behind it.
         let idle = matches!(self.stage, Stage::Idle);

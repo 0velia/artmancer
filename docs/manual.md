@@ -284,6 +284,12 @@ This works with **Qwen Image 2.1** and **FLUX.2 Klein**. **Krea 2** can edit too
 
 The original is never changed. The result is a new image. Saying what should stay helps.
 
+**Changing one of several images.** You don't need to start over:
+
+- **Replace:** drop a file onto its small picture, or right-click it and choose **Replace from a file…** or **Replace with the copied image**. Its name in the prompt stays.
+- **Swap:** drag one small picture onto another, or right-click and choose **Move left** or **Move right**. The names in your prompt move with their pictures.
+- **Paste a new one:** right-click **Load image** or the plus and choose **Paste the copied image**.
+
 **Moving someone to another place?** Describe the pose too: `The same person sitting upright on a chair in a cafe, both hands around a cup`. What you don't mention stays as it was, so a hand that leaned on a fence may end up in the middle of a table.
 
 Three rules help most of the time:
