@@ -5777,11 +5777,25 @@ impl eframe::App for App {
             ui.painter().rect_filled(Rect::from_min_size(area.left_bottom() + Vec2::new(0.0, 12.0), Vec2::new(4.0, text.size().y)), 0.0, theme::YELLOW);
             ui.painter().galley(place, text, theme::YELLOW);
         }
-        // In a small window a drawer leaves no room for it.
+        // Keep the activity feed directly below the generation preview. The
+        // preview gets the remaining height, so the feed never covers the image.
         if area.width() > 160.0 {
-            ui.scope_builder(part_of("picture", area), |ui| self.picture(ui));
+            let feed_height = activity::embedded_height().min((area.height() - 220.0).max(34.0));
+            let feed_top = (area.bottom() - feed_height).max(area.top() + 1.0);
+            let preview = Rect::from_min_max(
+                area.min,
+                Pos2::new(area.right(), (feed_top - 8.0).max(area.top())),
+            );
+            let feed = Rect::from_min_max(
+                Pos2::new(area.left(), feed_top),
+                area.max,
+            );
+            if preview.height() > 1.0 {
+                ui.scope_builder(part_of("picture", preview), |ui| self.picture(ui));
+            }
+            ui.scope_builder(part_of("activity embedded", feed), activity::embedded);
             if !self.gallery.open {
-                self.latest(ui, Pos2::new(egui::lerp(go.right()..=end - 44.0, side.max(prompt)), area.center().y - 26.0));
+                self.latest(ui, Pos2::new(egui::lerp(go.right()..=end - 44.0, side.max(prompt)), preview.center().y - 26.0));
             }
         }
         self.go_button(ui, go);
