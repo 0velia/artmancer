@@ -14,6 +14,7 @@ use cutout::Wanted;
 use eframe::egui::{
     self, Align, Align2, Color32, ColorImage, Context, CursorIcon, FontId, Key, Layout, Modifiers, PointerButton, Popup, Pos2, Rect, RichText, Sense, Stroke, TextureHandle, TextureOptions, UiBuilder, Vec2,
 };
+use figure::{Figure, Joint};
 use image::{GrayImage, RgbImage, RgbaImage};
 use serde::{Deserialize, Serialize};
 
@@ -81,10 +82,41 @@ pub struct Blend {
 }
 
 /// What is asked of the model that blends.
-pub fn wish(words: &str, family: Family, light: Light) -> String {
+fn wish(words: &str, people: &str, family: Family, light: Light) -> String {
     let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
     let light = if family.is_klein() { light.words() } else { "" };
-    [BLEND, light, &words].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
+    [BLEND, people, light, &words].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+/// Says who the mannequins are, from left to right.
+fn people(scene: &Scene) -> String {
+    let mut all: Vec<_> = scene.layers.iter().filter(|l| l.shown && l.opacity > 0.0).filter_map(|l| Some((l.place.at[0], l.who.trim(), l.figure?))).collect();
+    all.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if all.is_empty() {
+        return String::new();
+    }
+    let count = all.len();
+    let one = count == 1;
+    let mut text = format!("The grey mannequin{} only {} in: turn {} into a real person with skin, hair, a face and clothes, in exactly the same pose, at the same place and as large. Nothing of the mannequin{} is left.", if one { "" } else { "s" }, if one { "stands" } else { "stand" }, if one { "it" } else { "each of them" }, if one { "" } else { "s" });
+    for (i, (_, who, figure)) in all.into_iter().enumerate() {
+        // The shape says something, too.
+        let who = match who {
+            "" if figure.age < 0.5 => "a child",
+            "" if figure.shape > 0.6 => "a woman",
+            "" if figure.shape < 0.25 => "a man",
+            "" => continue,
+            who => who.trim_end_matches('.'),
+        };
+        let place = match (i, count) {
+            (_, 1) => "The mannequin".to_string(),
+            (0, _) => "The mannequin on the left".into(),
+            (i, n) if i + 1 == n => "The mannequin on the right".into(),
+            (_, 3) => "The mannequin in the middle".into(),
+            (i, _) => format!("Mannequin number {} from the left", i + 1),
+        };
+        text += &format!(" {place} is {who}.");
+    }
+    text
 }
 
 const CUTS: [(Wanted, &str); 5] = [(Wanted::People, "The person"), (Wanted::Head, "Face and hair"), (Wanted::Face, "Only the face"), (Wanted::Hair, "Only the hair"), (Wanted::Clothes, "Only the clothes")];
@@ -102,6 +134,8 @@ enum Part {
     Inside,
     Corner,
     Turn,
+    /// Of a mannequin.
+    Joint(Joint),
 }
 
 /// What the pointer holds: the layer as it was, and where it was taken.
@@ -136,6 +170,10 @@ pub struct Studio {
     picked: Option<u64>,
     looks: BTreeMap<u64, Look>,
     grab: Option<Grab>,
+    /// The joint under the pointer.
+    over: Option<Joint>,
+    /// This mannequin was only drawn quickly while it moved.
+    rough: Option<u64>,
     /// The new name of a layer, while it is typed.
     naming: Option<(u64, String)>,
     /// `None` fits the scene to its place.
@@ -207,6 +245,11 @@ impl Studio {
     /// While this is open, it lies over everything.
     pub fn covers(&self) -> bool {
         self.painter.is_some()
+    }
+
+    /// What is asked of the model that blends.
+    pub fn wish(&self, family: Family, light: Light) -> String {
+        wish(&self.words, &people(&self.scene), family, light)
     }
 
     /// The scene as a file, for the model.
@@ -356,6 +399,13 @@ impl Studio {
 
     /// Once nothing is held or typed, what has changed can be undone, and is kept.
     fn settle(&mut self, ctx: &Context) {
+        if let Some(id) = self.rough.take_if(|_| !ctx.input(|i| i.pointer.any_down())) {
+            if let Some(l) = self.scene.layer_mut(id) {
+                if let Some(f) = l.figure {
+                    l.set_figure(f, true);
+                }
+            }
+        }
         if !ctx.input(|i| i.pointer.any_down()) && self.naming.is_none() && !self.scene.same(&self.settled) {
             self.before.push(std::mem::replace(&mut self.settled, self.scene.clone()));
             if self.before.len() > BACK {
@@ -638,9 +688,16 @@ impl Studio {
         if tool(ui, &icons::LOAD, "Add image", "Pictures from your computer, each as a layer. You can also drop them on the window.", true).clicked() {
             self.ask_for_files(&ctx);
         }
+        if tool(ui, &icons::HUMAN, "Mannequin", "A figure that you can pose. In the image it becomes a person.", self.made.is_none()).clicked() {
+            let count = self.scene.layers.iter().filter(|l| l.figure.is_some()).count();
+            let name = if count == 0 { "Mannequin".into() } else { format!("Mannequin {}", count + 1) };
+            let (pose, around) = figure::pose(0);
+            self.picked = Some(self.scene.add_figure(name, Figure { around, ..Figure::new(pose) }));
+        }
         let ready = self.picked.is_some() && self.made.is_none();
-        let cut = tool(ui, &icons::SCISSORS, "Cut out", "Keeps a part of the layer and hides the rest", ready && self.finder.is_none());
-        if ready {
+        let picture = self.picked.and_then(|id| self.scene.layer(id)).is_some_and(|l| l.figure.is_none());
+        let cut = tool(ui, &icons::SCISSORS, "Cut out", "Keeps a part of the layer and hides the rest", ready && picture && self.finder.is_none());
+        if ready && picture {
             let mut wanted = None;
             let mut hand = false;
             let whole = self.picked.and_then(|id| self.scene.layer(id)).is_some_and(|l| l.cut.is_some());
@@ -704,39 +761,25 @@ impl Studio {
             });
         });
         // The choices for one layer stay in sight below the list.
-        let below = if self.picked.is_some() { 200.0 } else { 0.0 };
-        let high = (ui.available_height() - below).max(ROW);
+        let below = match self.picked.and_then(|id| self.scene.layer(id)) {
+            Some(l) if l.figure.is_some() => 420.0,
+            Some(_) => 200.0,
+            None => 0.0,
+        };
+        let all = ui.available_height();
+        let high = (all - below).max(all * 0.3).max(ROW);
         egui::ScrollArea::vertical().max_height(high).auto_shrink([false, true]).show(ui, |ui| self.list(ui));
         ui.add_space(6.0);
-        if let Some(l) = self.picked.and_then(|id| self.scene.layer_mut(id)) {
-            let name = l.name.chars().take(18).collect::<String>().to_uppercase();
-            head(ui, &name);
-            let line = |ui: &mut egui::Ui, name: &str, slider: egui::Slider, hint: &str| {
-                ui.horizontal(|ui| {
-                    let (rect, _) = ui.allocate_exact_size(Vec2::new(66.0, 30.0), Sense::hover());
-                    ui.painter().text(rect.left_center(), Align2::LEFT_CENTER, name, FontId::proportional(14.5), theme::MUTED);
-                    ui.spacing_mut().slider_width = ui.available_width() - 66.0;
-                    rail(ui, slider).on_hover_text(hint);
-                });
-            };
-            let mut size = l.place.scale * 100.0;
-            line(ui, "Size", egui::Slider::new(&mut size, 2.0..=400.0).logarithmic(true).suffix("%").max_decimals(0), "100% is one pixel of the picture for one of the scene. Above that it gets blurry.");
-            if size != l.place.scale * 100.0 {
-                l.resize(size / 100.0);
-            }
-            let round = |v: f32| (v + 180.0).rem_euclid(360.0) - 180.0;
-            let before = round(l.place.turn.to_degrees());
-            let mut turn = before;
-            line(ui, "Turn", egui::Slider::new(&mut turn, -180.0..=180.0).suffix("°").max_decimals(0), "You can also pull the handle above it. Hold Shift for steps of 15°.");
-            if turn != before {
-                l.place.turn = turn.to_radians();
-            }
-            let mut solid = l.opacity * 100.0;
-            line(ui, "Opacity", egui::Slider::new(&mut solid, 0.0..=100.0).suffix("%").max_decimals(0), "How solid it is");
-            if solid != l.opacity * 100.0 {
-                l.opacity = solid / 100.0;
-            }
-            line(ui, "Soft edge", egui::Slider::new(&mut l.soft, 0.0..=100.0).max_decimals(0), "Lets its edge fade into what is below");
+        let Some(l) = self.picked.and_then(|id| self.scene.layer_mut(id)) else { return };
+        let name = l.name.chars().take(18).collect::<String>().to_uppercase();
+        head(ui, &name);
+        let mut rough = false;
+        egui::ScrollArea::vertical().id_salt("choices for a layer").auto_shrink([false, true]).show(ui, |ui| {
+            rough = figure_choices(ui, l);
+            layer_choices(ui, l);
+        });
+        if rough {
+            self.rough = self.picked;
         }
     }
 
@@ -818,7 +861,7 @@ impl Studio {
             } else {
                 let p = ui.painter().with_clip_rect(text.intersect(ui.clip_rect()));
                 p.text(Pos2::new(text.left(), text.center().y - 9.0), Align2::LEFT_CENTER, &l.name, FontId::proportional(15.0), if l.shown { theme::TEXT } else { theme::MUTED });
-                let what = if l.cut.is_some() { "Cut out" } else { "Image" };
+                let what = if l.figure.is_some() { "Mannequin" } else if l.cut.is_some() { "Cut out" } else { "Image" };
                 p.text(Pos2::new(text.left(), text.center().y + 10.0), Align2::LEFT_CENTER, what, FontId::proportional(13.0), theme::MUTED);
             }
             row.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &self.scene.layers[n].name));
@@ -920,7 +963,7 @@ impl Studio {
             inside.rect_filled(canvas, 0.0, Color32::from_black_alpha(130));
             return making(&inside, canvas);
         }
-        let words = self.finder.as_ref().map(|f| f.1.words()).or((!self.reading.is_empty()).then(|| "Reading…".into())).or(self.opening.is_some().then(|| "Opening…".into()));
+        let words = self.finder.as_ref().map(|f| f.1.words()).or((!self.reading.is_empty()).then(|| "Reading…".into())).or(self.opening.is_some().then(|| "Opening…".into())).or(self.over.map(|j| j.hint().into()));
         if let Some(text) = words {
             let text = p.layout_no_wrap(text, FontId::proportional(14.0), theme::TEXT);
             let around = Rect::from_min_size(canvas.min.max(area.min), text.size() + Vec2::new(20.0, 10.0));
@@ -935,6 +978,17 @@ impl Studio {
             let line = Stroke::new(1.5, theme::YELLOW);
             p.add(egui::Shape::closed_line(corners.to_vec(), line));
             p.line_segment([(corners[0] + corners[1].to_vec2()) / 2.0, handle], line);
+            // Those of a mannequin, the first ones on top.
+            let held = self.grab.as_ref().and_then(|g| if let Part::Joint(j) = g.part { Some(j) } else { None }).or(self.over);
+            for j in l.figure.iter().flat_map(|_| Joint::ALL.iter().rev()) {
+                let c = to_screen(l.of_picture(l.figure.expect("it is one").joint(*j)));
+                if held == Some(*j) {
+                    p.circle_stroke(c, 13.0, Stroke::new(1.5, theme::YELLOW));
+                }
+                let spot = Rect::from_center_size(c, Vec2::splat(9.0));
+                p.rect_filled(spot, 0.0, theme::INK);
+                p.rect_filled(spot.shrink(1.5), 0.0, if held == Some(*j) { theme::TEXT } else { theme::YELLOW });
+            }
             for c in corners.into_iter().chain([handle]) {
                 let spot = Rect::from_center_size(c, Vec2::splat(11.0));
                 p.rect_filled(spot, 0.0, theme::INK);
@@ -949,6 +1003,7 @@ impl Studio {
         let (pressed, down, shift) = ctx.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down(), i.modifiers.shift));
         if !down {
             self.grab = None;
+            self.over = None;
         }
         let Some(at) = ctx.pointer_latest_pos() else { return };
         let point = to_scene(at);
@@ -958,15 +1013,24 @@ impl Studio {
             let part = picked.and_then(|l| {
                 let corners = l.corners();
                 let handle = turn_handle(&corners.map(|c| Pos2::new(c[0], c[1]) * zoom), l.place.flip) / zoom;
-                if near([handle.x, handle.y]) {
+                let gap = |j: &Joint| {
+                    let c = l.of_picture(l.figure?.joint(*j));
+                    Some(((c[0] - point[0]).hypot(c[1] - point[1]) * zoom, *j))
+                };
+                let joint = Joint::ALL.iter().filter_map(gap).filter(|g| g.0 < NEAR).min_by(|a, b| a.0.total_cmp(&b.0));
+                if let Some((_, j)) = joint {
+                    Some(Part::Joint(j))
+                } else if near([handle.x, handle.y]) {
                     Some(Part::Turn)
                 } else {
                     corners.into_iter().any(near).then_some(Part::Corner)
                 }
             });
             let under = self.scene.at(point);
+            self.over = part.and_then(|p| if let Part::Joint(j) = p { Some(j) } else { None });
             ctx.set_cursor_icon(match (part, under) {
                 (Some(Part::Turn), _) => CursorIcon::Alias,
+                (Some(Part::Joint(_)), _) => CursorIcon::Grab,
                 (Some(_), _) => CursorIcon::ResizeNwSe,
                 (None, Some(_)) => CursorIcon::Move,
                 _ => CursorIcon::Default,
@@ -978,6 +1042,12 @@ impl Studio {
                 }
                 let layer = self.picked.and_then(|id| self.scene.layer(id)).cloned();
                 self.grab = layer.map(|layer| Grab { layer, part: part.unwrap_or(Part::Inside), from: point });
+            }
+        }
+        if let (true, Some(j), Some(l)) = (r.double_clicked(), self.over, self.picked.and_then(|id| self.scene.layer_mut(id))) {
+            if let Some(mut f) = l.figure {
+                f.through(j);
+                l.set_figure(f, true);
             }
         }
         let Some(g) = &self.grab else { return };
@@ -994,6 +1064,19 @@ impl Studio {
                 // A click alone moves nothing.
                 if by.length() * zoom > 2.0 || l.place.at != old.at {
                     l.place.at = [old.at[0] + by.x, old.at[1] + by.y];
+                }
+            }
+            Part::Joint(j) => {
+                let Some(mut f) = g.layer.figure else { return };
+                let (from, to) = (g.layer.to_picture(g.from), g.layer.to_picture(point));
+                if (to[0] - from[0]).hypot(to[1] - from[1]) * old.scale * zoom > 2.0 || l.figure != g.layer.figure {
+                    let start = f.joint(j);
+                    // Twice, because what is nearer looks larger.
+                    (0..2).for_each(|_| f.pull(j, [start[0] + to[0] - from[0], start[1] + to[1] - from[1]]));
+                    if l.figure != Some(f) {
+                        l.set_figure(f, false);
+                        self.rough = Some(g.layer.id);
+                    }
                 }
             }
             Part::Corner => l.resize(old.scale * from_middle(point).length() / from_middle(g.from).length().max(1.0)),
@@ -1064,8 +1147,26 @@ impl Studio {
                 self.picked = Some(id);
             }
         }
+        if mode == "studio-figure" {
+            let one = |n: usize, shape: f32| {
+                let (pose, around) = figure::pose(n);
+                Figure { shape, around, ..Figure::new(pose) }
+            };
+            for (n, shape, x, who) in [(7, 1.0, 0.3, "a woman in a football jersey"), (3, 0.0, 0.68, "a man in a denim jacket")] {
+                let id = self.scene.add_figure(if n == 3 { "Runner".into() } else { "Chaser".into() }, one(n, shape));
+                let Size { w, h } = self.scene.size;
+                let l = self.scene.layer_mut(id).expect("just added");
+                (l.place.at, l.who) = ([w as f32 * x, h as f32 * 0.56], who.into());
+                l.resize(l.place.scale * 0.85);
+                self.picked = Some(id);
+            }
+        }
         self.scene.name = if files.is_empty() { String::new() } else { "Rainy night".into() };
         self.words = if files.is_empty() { String::new() } else { "a woman in a green raincoat on a rainy neon street at night, a photograph".into() };
+        if mode == "studio-figure" {
+            self.words = "a chase through a rainy neon street at night, a photograph".into();
+            println!("{}", self.wish(Family::Klein9, Light::Natural));
+        }
         if let (Some(id), "studio-cut") = (self.picked, mode) {
             // Beside the middle, on the ground.
             let Size { w, h } = self.scene.size;
@@ -1074,7 +1175,98 @@ impl Studio {
             self.cut_out(ctx, Wanted::People);
         }
         self.settled = self.scene.clone();
+        self.changed = Some(Instant::now());
     }
+}
+
+fn choice(ui: &mut egui::Ui, name: &str, inside: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(66.0, 30.0), Sense::hover());
+        ui.painter().text(rect.left_center(), Align2::LEFT_CENTER, name, FontId::proportional(14.5), theme::MUTED);
+        inside(ui);
+    });
+}
+
+fn slide(ui: &mut egui::Ui, name: &str, slider: egui::Slider, hint: &str) {
+    choice(ui, name, |ui| {
+        ui.spacing_mut().slider_width = ui.available_width() - 66.0;
+        rail(ui, slider).on_hover_text(hint);
+    });
+}
+
+/// Where a layer is, and how it looks.
+fn layer_choices(ui: &mut egui::Ui, l: &mut Layer) {
+    let mut size = l.place.scale * 100.0;
+    slide(ui, "Size", egui::Slider::new(&mut size, 2.0..=400.0).logarithmic(true).suffix("%").max_decimals(0), "100% is one pixel of the picture for one of the scene. Above that it gets blurry.");
+    if size != l.place.scale * 100.0 {
+        l.resize(size / 100.0);
+    }
+    let round = |v: f32| (v + 180.0).rem_euclid(360.0) - 180.0;
+    let before = round(l.place.turn.to_degrees());
+    let mut turn = before;
+    slide(ui, if l.figure.is_some() { "Tilt" } else { "Turn" }, egui::Slider::new(&mut turn, -180.0..=180.0).suffix("°").max_decimals(0), "You can also pull the handle above it. Hold Shift for steps of 15°.");
+    if turn != before {
+        l.place.turn = turn.to_radians();
+    }
+    if l.figure.is_some() {
+        return;
+    }
+    let mut solid = l.opacity * 100.0;
+    slide(ui, "Opacity", egui::Slider::new(&mut solid, 0.0..=100.0).suffix("%").max_decimals(0), "How solid it is");
+    if solid != l.opacity * 100.0 {
+        l.opacity = solid / 100.0;
+    }
+    slide(ui, "Soft edge", egui::Slider::new(&mut l.soft, 0.0..=100.0).max_decimals(0), "Lets its edge fade into what is below");
+}
+
+/// Who a mannequin is and what it does. Says whether it was drawn again, quickly.
+fn figure_choices(ui: &mut egui::Ui, l: &mut Layer) -> bool {
+    let Some(old) = l.figure else { return false };
+    let mut f = old;
+    choice(ui, "Who", |ui| {
+        let edit = egui::TextEdit::singleline(&mut l.who).hint_text("a man in a red jacket").desired_width(f32::INFINITY).margin(egui::Margin::symmetric(8, 6));
+        ui.add(edit).on_hover_text("Who it becomes in the image. Clothes and hair, too.");
+    });
+    choice(ui, "Pose", |ui| {
+        let names = figure::poses();
+        let now = (0..names.len()).find(|n| figure::pose(*n).0 == f.pose);
+        let mut new = None;
+        let button = ui.scope(|ui| {
+            ui.set_max_width(170.0);
+            dropdown(ui, now.map_or("Your own", |n| names[n]), theme::TEXT)
+        });
+        Popup::menu(&button.inner).align(egui::RectAlign::BOTTOM_START).gap(6.0).show(|ui| {
+            ui.set_width(180.0);
+            for (n, name) in names.iter().enumerate() {
+                if choice_row(ui, name, "", now == Some(n)).clicked() {
+                    new = Some(n);
+                }
+            }
+        });
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if icon_button(ui, "Another pose", &icons::DICE).clicked() {
+                let n = crate::app::new_seed() as usize % (names.len() - 1);
+                new = Some(if Some(n) == now { names.len() - 1 } else { n });
+            }
+        });
+        if let Some(n) = new {
+            (f.pose, f.around) = figure::pose(n);
+        }
+    });
+    slide(ui, "Turn", egui::Slider::new(&mut f.around, -180.0..=180.0).suffix("°").max_decimals(0), "Turns the figure around");
+    slide(ui, "Above", egui::Slider::new(&mut f.above, -80.0..=80.0).suffix("°").max_decimals(0), "Seen from above, or from below");
+    for (name, value, hint) in [("Shape", &mut f.shape, "From a man's shape to a woman's"), ("Build", &mut f.build, "From slim to heavy"), ("Age", &mut f.age, "From a small child to a grown-up")] {
+        let mut v = *value * 100.0;
+        slide(ui, name, egui::Slider::new(&mut v, 0.0..=100.0).max_decimals(0), hint);
+        if (v - *value * 100.0).abs() > 0.01 {
+            *value = v / 100.0;
+        }
+    }
+    if f == old {
+        return false;
+    }
+    l.set_figure(f, false);
+    true
 }
 
 /// On a thread of its own: large pictures take a while.
@@ -1128,9 +1320,28 @@ mod tests {
 
     #[test]
     fn the_wish_ends_with_the_words() {
-        assert_eq!(wish(" \n", Family::Klein9, Light::Own), BLEND);
-        assert!(wish("a rainy\n night", Family::Qwen21, Light::Strong).ends_with("pasted. a rainy night"));
-        assert!(wish("a rainy\n night", Family::Klein9, Light::Strong).ends_with("clothes. a rainy night"));
+        assert_eq!(wish(" \n", "", Family::Klein9, Light::Own), BLEND);
+        assert!(wish("a rainy\n night", "", Family::Qwen21, Light::Strong).ends_with("pasted. a rainy night"));
+        assert!(wish("a rainy\n night", "", Family::Klein9, Light::Strong).ends_with("clothes. a rainy night"));
+    }
+
+    #[test]
+    fn the_model_hears_who_the_mannequins_are() {
+        let mut s = Scene::default();
+        assert_eq!(people(&s), "");
+        let new = |s: &mut Scene, x: f32, who: &str| {
+            let id = s.add_figure("M".into(), Figure::new(figure::pose(0).0));
+            let l = s.layer_mut(id).unwrap();
+            (l.place.at[0], l.who) = (x, who.into());
+            id
+        };
+        let right = new(&mut s, 900.0, "a man in a red jacket.");
+        assert!(people(&s).ends_with("of the mannequin is left. The mannequin is a man in a red jacket."), "{}", people(&s));
+        let left = new(&mut s, 100.0, "");
+        s.layer_mut(left).unwrap().figure.as_mut().unwrap().shape = 1.0;
+        assert!(people(&s).ends_with("The mannequin on the left is a woman. The mannequin on the right is a man in a red jacket."));
+        s.layer_mut(right).unwrap().shown = false;
+        assert!(people(&s).ends_with("The mannequin is a woman."));
     }
 
     #[test]
@@ -1166,10 +1377,10 @@ mod tests {
         s.scene.layer_mut(id).unwrap().resize(1.0);
         s.settled = s.scene.clone();
         let window = Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 1000.0));
-        let mut time = 0.0;
-        let mut frame = |s: &mut Studio, events: Vec<egui::Event>| {
-            time += 0.1;
-            let input = egui::RawInput { screen_rect: Some(window), time: Some(time), focused: true, events, ..Default::default() };
+        let time = std::cell::Cell::new(0.0);
+        let frame = |s: &mut Studio, events: Vec<egui::Event>| {
+            time.set(time.get() + 0.1);
+            let input = egui::RawInput { screen_rect: Some(window), time: Some(time.get()), focused: true, events, ..Default::default() };
             let mut out = ctx.run_ui(input, |ui| {
                 let go = Rect::from_min_size(Pos2::new(1484.0, 740.0), Vec2::new(92.0, 236.0));
                 s.show(ui, window.shrink(24.0).with_min_y(76.0), go, &mut Blend { ready: vec![], missing: "", family: None, light: Light::Natural }, &mut None, None);
@@ -1185,7 +1396,7 @@ mod tests {
         let zoom = canvas.width() / 1664.0;
         let on = |p: [f32; 2]| canvas.min + Vec2::new(p[0], p[1]) * zoom;
         let button = |pos, pressed| egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
-        let mut drag = |s: &mut Studio, from: [f32; 2], to: [f32; 2]| {
+        let drag = |s: &mut Studio, from: [f32; 2], to: [f32; 2]| {
             let (a, b) = (on(from), on(to));
             frame(s, vec![egui::Event::PointerMoved(a)]);
             frame(s, vec![button(a, true)]);
@@ -1212,5 +1423,20 @@ mod tests {
         // Beside it is the background, which goes along when it is taken.
         drag(&mut s, [1500.0, 100.0], [1500.0, 100.0]);
         assert_eq!((s.picked, s.before.len()), (Some(back), 3));
+        // A mannequin's hand follows, the rest of it stays, and it's one step back.
+        let who = s.scene.add_figure("M".into(), Figure::new(figure::pose(0).0));
+        s.picked = Some(who);
+        frame(&mut s, vec![]);
+        let place = |s: &Studio, j| {
+            let l = s.scene.layer(who).unwrap();
+            l.of_picture(l.figure.unwrap().joint(j))
+        };
+        let (hand, hips, steps) = (place(&s, Joint::Hand(0)), place(&s, Joint::Hips), s.before.len());
+        let to = [hand[0] + 120.0, hand[1] - 150.0];
+        drag(&mut s, hand, to);
+        let (now, still) = (place(&s, Joint::Hand(0)), place(&s, Joint::Hips));
+        assert!((now[0] - to[0]).hypot(now[1] - to[1]) < 8.0, "{now:?} is not {to:?}");
+        assert!((still[0] - hips[0]).hypot(still[1] - hips[1]) < 1.0);
+        assert_eq!((s.before.len(), s.rough), (steps + 1, None));
     }
 }

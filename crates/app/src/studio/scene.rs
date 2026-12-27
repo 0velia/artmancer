@@ -4,6 +4,7 @@ use std::io::{Cursor, Read, Seek, Write};
 use std::path::Path;
 use std::sync::Arc;
 
+use figure::Figure;
 use image::{GrayImage, ImageFormat, Rgba, RgbaImage};
 use serde::{Deserialize, Serialize};
 
@@ -28,6 +29,9 @@ pub struct Layer {
     /// is outside of it was cut away, too.
     pub frame: [u32; 4],
     pub place: Place,
+    /// A mannequin, of which the picture is only a drawing, and who it stands for.
+    pub figure: Option<Figure>,
+    pub who: String,
     pub shown: bool,
     pub opacity: f32,
     /// How far its edge fades, in hundredths of the shorter side.
@@ -117,6 +121,25 @@ impl Layer {
         self.frame = new;
     }
 
+    /// Draws the mannequin in another way. It keeps its place on the stage.
+    pub fn set_figure(&mut self, new: Figure, fine: bool) {
+        self.figure = Some(new);
+        self.picture = Arc::new(new.draw(fine));
+        self.trim();
+    }
+
+    /// From a pixel of the whole picture to the scene.
+    pub fn of_picture(&self, [x, y]: [f32; 2]) -> [f32; 2] {
+        let [l, t, r, b] = self.frame.map(|v| v as f32);
+        self.place.out([x - (l + r) / 2.0, y - (t + b) / 2.0])
+    }
+
+    /// The way back.
+    pub fn to_picture(&self, point: [f32; 2]) -> [f32; 2] {
+        let ([x, y], [l, t, r, b]) = (self.place.back(point), self.frame.map(|v| v as f32));
+        [x + (l + r) / 2.0, y + (t + b) / 2.0]
+    }
+
     /// Shows only this part of the picture, or all of it.
     pub fn set_cut(&mut self, cut: Option<GrayImage>) {
         self.cut = cut.map(Arc::new);
@@ -141,8 +164,8 @@ impl Layer {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
             (a, b) => a.is_none() && b.is_none(),
         };
-        let rest = |l: &Self| (l.id, l.frame, l.place, l.shown, l.opacity, l.soft);
-        cut && Arc::ptr_eq(&self.picture, &other.picture) && rest(self) == rest(other) && self.name == other.name
+        let rest = |l: &Self| (l.id, l.frame, l.place, l.figure, l.shown, l.opacity, l.soft);
+        cut && Arc::ptr_eq(&self.picture, &other.picture) && rest(self) == rest(other) && self.name == other.name && self.who == other.who
     }
 
     /// As it is drawn: cut out, with its soft edge, and each colour times how solid it is.
@@ -229,6 +252,8 @@ impl Scene {
             cut: None,
             frame,
             place: Place { at: [w / 2.0, h / 2.0], scale: 1.0, turn: 0.0, flip: false },
+            figure: None,
+            who: String::new(),
             shown: true,
             opacity: 1.0,
             soft: 0.0,
@@ -240,6 +265,17 @@ impl Scene {
         let [across, down] = [w / layer.sides()[0], h / layer.sides()[1]];
         layer.place.scale = if self.layers.is_empty() { across.max(down) } else { across.min(down) * 0.8 };
         self.layers.push(layer);
+        id
+    }
+
+    /// A mannequin as a layer, as large as fits.
+    pub fn add_figure(&mut self, name: String, figure: Figure) -> u64 {
+        let id = self.add(name, figure.draw(true));
+        let high = self.size.h as f32;
+        let l = self.layer_mut(id).expect("just added");
+        l.figure = Some(figure);
+        // Even the first one is no background.
+        l.place.scale = high * 0.8 / l.sides()[1];
         id
     }
 
@@ -359,7 +395,7 @@ impl Scene {
             version: 1,
             name: self.name.clone(),
             size: [self.size.w, self.size.h],
-            layers: self.layers.iter().map(|l| LayerNote { name: l.name.clone(), frame: l.frame, place: l.place, shown: l.shown, opacity: l.opacity, soft: l.soft, cut: l.cut.is_some() }).collect(),
+            layers: self.layers.iter().map(|l| LayerNote { name: l.name.clone(), frame: l.frame, place: l.place, figure: l.figure, who: l.who.clone(), shown: l.shown, opacity: l.opacity, soft: l.soft, cut: l.cut.is_some() }).collect(),
         };
         // The pictures are small already.
         let how = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored).large_file(true);
@@ -416,7 +452,7 @@ impl Scene {
             }
             let id = scene.new_id();
             let (opacity, soft) = (l.opacity.clamp(0.0, 1.0), l.soft.clamp(0.0, 100.0));
-            scene.layers.push(Layer { id, name: l.name, picture: Arc::new(picture), cut: cut.map(Arc::new), frame: l.frame, place: l.place, shown: l.shown, opacity, soft });
+            scene.layers.push(Layer { id, name: l.name, picture: Arc::new(picture), cut: cut.map(Arc::new), frame: l.frame, place: l.place, figure: l.figure, who: l.who, shown: l.shown, opacity, soft });
         }
         Ok(scene)
     }
@@ -444,6 +480,10 @@ struct LayerNote {
     name: String,
     frame: [u32; 4],
     place: Place,
+    #[serde(default)]
+    figure: Option<Figure>,
+    #[serde(default)]
+    who: String,
     shown: bool,
     opacity: f32,
     soft: f32,
@@ -605,6 +645,25 @@ mod tests {
         std::fs::write(&file, b"something else").unwrap();
         assert!(Scene::open(&file).err().unwrap().contains("not a scene"));
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    #[test]
+    fn a_mannequin_stays_in_its_place_while_it_moves() {
+        let mut s = scene();
+        let id = s.add_figure("Mannequin".into(), Figure::new(figure::pose(0).0));
+        let l = s.layer_mut(id).unwrap();
+        (l.place.turn, l.place.flip) = (0.3, true);
+        let old = l.figure.unwrap();
+        let hips = l.of_picture(old.joint(figure::Joint::Hips));
+        let back = l.to_picture(hips);
+        assert!((back[0] - old.joint(figure::Joint::Hips)[0]).abs() < 0.1);
+        let mut new = old;
+        new.pull(figure::Joint::Hand(0), [800.0, 200.0]);
+        let frame = l.frame;
+        l.set_figure(new, false);
+        assert_ne!(l.frame, frame);
+        let now = l.of_picture(new.joint(figure::Joint::Hips));
+        assert!((now[0] - hips[0]).abs() < 0.1 && (now[1] - hips[1]).abs() < 0.1, "{hips:?} {now:?}");
     }
 
     /// `SCENE=a.scene cargo test -p app flat_of -- --ignored`: writes a.png beside it.

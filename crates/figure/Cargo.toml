@@ -1,0 +1,11 @@
+[package]
+name = "figure"
+description = "A mannequin to pose, drawn on the processor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
+serde = { version = "1", features = ["derive"] }

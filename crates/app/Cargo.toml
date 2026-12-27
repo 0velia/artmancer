@@ -21,6 +21,7 @@ character = { path = "../character" }
 cutout = { path = "../cutout" }
 download = { path = "../download" }
 eframe = "0.38"
+figure = { path = "../figure" }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 krea2 = { path = "../krea2" }
 png = "0.18"

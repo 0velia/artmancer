@@ -1206,7 +1206,7 @@ impl App {
             family,
             files: Files { image_model: model, text_encoder: vec![text], decoder: vae },
             loras,
-            prompt: studio::wish(&self.studio.words, family, with.light),
+            prompt: self.studio.wish(family, with.light),
             recipe: String::new(),
             style: None,
             look: None,

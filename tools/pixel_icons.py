@@ -17,7 +17,7 @@ ICONS = {
     "CLOSE": "close", "MINIMISE": "minus", "MAXIMISE": "square-sharp", "FULL": "scale", "RELOAD": "reload-sharp", "IMAGE": "image-sharp", "WORDS": "text-start-t",
     "BRUSH": "brush-sharp", "ERASER": "eraser", "LASSO": "lasso", "INVERT": "invert-sharp", "REDO": "redo-sharp",
     "LOCK": "lock-sharp", "UNLOCK": "unlock-sharp",
-    "EYE": "eye", "EYE_OFF": "eye-off", "SCISSORS": "scissors-sharp", "FLIP": "flip-horizontal-2", "PLUS": "plus", "FILE": "file-sharp",
+    "EYE": "eye", "EYE_OFF": "eye-off", "SCISSORS": "scissors-sharp", "FLIP": "flip-horizontal-2", "PLUS": "plus", "FILE": "file-sharp", "HUMAN": "human",
 }
 
 
