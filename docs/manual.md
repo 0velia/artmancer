@@ -60,11 +60,11 @@ Not happy with it? Press Generate again. You get another image from the same wor
 
 ![The main window with ten numbers on it](pictures/manual/overview.jpg)
 
-1. **Prompt.** What you want to see. The two buttons beside it copy it, or paste something in its place.
+1. **Prompt.** What you want to see. The buttons beside it copy it, paste something in its place, or open it in a large window for long prompts.
 2. **Generate**, and Stop while an image is being made.
-3. **Shape and size.** Click it to choose others.
-4. **Choices.** The model, LoRAs, Upscale, how many images, and a reference image. A style, a character or a RefMod shows up here too, once you pick one. You can leave all of them alone.
-5. **Zen or Advanced.** Zen shows only what an image needs. Advanced adds model files, steps, seed and more, as in this picture.
+3. **Size.** The shape and size of the image.
+4. **Choices.** The platform, the model, LoRAs, Upscale, how many images, and a reference image. A style, a character or a RefMod shows up here too, once you pick one. You can leave all of them alone.
+5. **Zen or Advanced.** Zen shows only what an image needs. Advanced adds the text encoder, steps, seed and more, as in this picture.
 6. **Enhance prompt.** Turns a few words into a full description.
 7. **Below the image:** its seed, then info, copy the prompt, delete, preview and save. A right-click on the image shows more.
 8. **Styles, Character and RefMods.** Each tab pulls out a panel.
@@ -73,7 +73,7 @@ Not happy with it? Press Generate again. You get another image from the same wor
 
 ## Which model for what
 
-Choose it in the **Model** line at the top. It offers the ones you have files for, and says for each whether it can edit, take RefMods, remix, or use a negative prompt. LoRAs, text encoders and VAEs follow by themselves, so you only see what fits. If you have several files of the same model, choose one in **Advanced** mode under **Model file**. That list has a search box, and a star keeps your favourites on top.
+Choose it in the **Platform** line at the top. It offers the ones you have files for, and says for each whether it can edit, take RefMods, remix, or use a negative prompt. LoRAs, text encoders and VAEs follow by themselves, so you only see what fits. If you have several files of the same model, choose one below it, under **Model**. That list has a search box, and a star keeps your favourites on top.
 
 | Model | Good for | Edits images |
 |---|---|---|
@@ -103,7 +103,7 @@ Each model has its own licence. Some are not for commercial use, so look before 
 
 <img src="pictures/manual/sizes.jpg" width="420" alt="The menu with nine shapes, five sizes and two fields for a custom size">
 
-Click the large yellow size. Pick a shape first, then a size below it. Small sizes are the quickest, so they are good for trying out a prompt. **Custom** takes any width and height from 512 to 2720, up to about 4 megapixels, and rounds them to what the models can make.
+Click the line **Size**. Pick a shape first, then a size below it. Small sizes are the quickest, so they are good for trying out a prompt. **Custom** takes any width and height from 512 to 2720, up to about 4 megapixels, and rounds them to what the models can make.
 
 Z-Image goes up to 2048 on its longer side. For anything larger, use [Upscale](#upscaling).
 
@@ -529,6 +529,7 @@ What you set in Advanced mode is kept while you are in Zen mode, but doesn't cou
 | Ctrl+R | RefMods |
 | Ctrl+B | Hide or show the choices |
 | Ctrl+J | Hide or show the prompt |
+| Ctrl+E | The prompt in a large window |
 | F11 | Full screen |
 | Esc | Close the gallery, a preview or a window |
 

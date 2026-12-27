@@ -592,6 +592,7 @@ impl App {
             self.prompt = "2 robots, a duck".into();
             self.gambit.demo(&self.library.styles, &self.lists);
         }
+        self.big_prompt = mode == "big-prompt";
         self.show_sizes = mode == "sizes" || mode == "edit-sizes";
         self.show_settings = ["models", "task", "downloads", "more-styles", "lists", "about", "update", "updating", "updated"].contains(&mode.as_str());
         match mode.as_str() {
@@ -2490,7 +2491,6 @@ impl App {
         self.notice = open_folder(&store::models()).err();
     }
 
-    /// Where the files for the menus come from.
     /// The prompt with room to read and write it. The same text as in the small box.
     fn prompt_window(&mut self, ctx: &egui::Context) {
         if !self.big_prompt {
@@ -2510,7 +2510,11 @@ impl App {
                     .font(FontId::proportional(18.0))
                     .desired_width(f32::INFINITY)
                     .min_size(Vec2::new(0.0, high));
-                ui.add_enabled(!writing, edit).request_focus();
+                let r = ui.add_enabled(!writing, edit);
+                // Not in every frame, or Tab could never reach Done.
+                if ui.memory(|m| m.focused().is_none()) {
+                    r.request_focus();
+                }
             });
             done = ui.button("Done").on_hover_text("Back to the main window (Esc)").clicked();
         });
@@ -2521,6 +2525,7 @@ impl App {
         }
     }
 
+    /// Where the files for the menus come from.
     fn settings_window(&mut self, ctx: &egui::Context) {
         if !self.show_settings {
             return;

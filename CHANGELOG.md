@@ -2,6 +2,12 @@
 
 Every version that is sent out for testing gets its own number. It is in the window title, next to the app's name, in the log and in the zip's name.
 
+## 0.31.0
+
+- A large window for long prompts, with the button below Copy and Paste or Ctrl+E. By Legija-Riff
+- More room for the choices: the size is a line like the others, and in Zen mode all eight of Gambit's cards fit into smaller windows. By Legija-Riff
+- The kind of model is called Platform now, and the model file Model, which also shows in Zen mode. By Legija-Riff
+
 ## 0.30.0 (2026-12-28)
 
 0.29.0 was only a test, and everything in it is here.
