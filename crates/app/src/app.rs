@@ -1215,7 +1215,7 @@ impl App {
             order.prompt = self.studio.wish(order.family, with.light, &with.refmods);
             // Changing a part of an image needs our own engine.
             let roles = if self.has_own_engine() { self.studio.roles(&with.refmods, &with.loras) } else { Ok(Vec::new()) };
-            self.studio.flat().and_then(|f| {
+            self.studio.flat(with.light).and_then(|f| {
                 order.edit = vec![f];
                 roles
             })

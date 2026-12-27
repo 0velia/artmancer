@@ -636,6 +636,38 @@ impl Scene {
         new
     }
 
+    /// How bright the user's background is against plain, even light, for each colour. No model
+    /// made a wall that was photographed by day dark enough for a night.
+    pub fn tone(&self) -> [f32; 3] {
+        /// How bright an image in even light is in the middle.
+        const EVEN: f32 = 0.42;
+        /// How much of the background's colour goes along.
+        const TINT: f32 = 0.3;
+        let Some(back) = self.layers.iter().find(|l| l.shown && l.opacity > 0.0 && l.is_picture() && l.cut.is_none()) else { return [1.0; 3] };
+        let small = back.shot(96, None);
+        let light = |p: [f32; 3]| 0.3 * p[0] + 0.59 * p[1] + 0.11 * p[2];
+        let all: Vec<[f32; 3]> = small.pixels().map(|p| p.0.map(|c| c as f32 / 255.0)).collect();
+        let mut lights: Vec<f32> = all.iter().map(|p| light(*p)).collect();
+        lights.sort_by(f32::total_cmp);
+        // Not the mean: a few bright signs don't make a day.
+        let bright = (lights[lights.len() / 2] / EVEN).clamp(0.25, 1.1);
+        let mean = [0, 1, 2].map(|c| all.iter().map(|p| p[c]).sum::<f32>() / all.len() as f32);
+        let whole = light(mean).max(0.02);
+        mean.map(|c| bright * (1.0 + TINT * (c / whole - 1.0)))
+    }
+
+    /// Gives the walls, the ground and the objects that are finished the brightness of the
+    /// background.
+    pub fn tone_finished(&mut self) {
+        let tone = self.tone();
+        let done: Vec<u64> = self.layers.iter().filter(|l| self.is_finished(l)).map(|l| l.id).collect();
+        for l in self.layers.iter_mut().filter(|l| done.contains(&l.id)) {
+            for p in Arc::make_mut(&mut l.picture).pixels_mut() {
+                (0..3).for_each(|c| p.0[c] = (p.0[c] as f32 * tone[c]).round().min(255.0) as u8);
+            }
+        }
+    }
+
     /// A mannequin as a layer, as large as fits.
     pub fn add_figure(&mut self, name: String, figure: Figure) -> u64 {
         let id = self.add(name, figure.draw(true));

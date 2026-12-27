@@ -729,10 +729,14 @@ impl Studio {
     }
 
     /// The scene as a file, for the model.
-    pub fn flat(&self) -> Result<PathBuf, String> {
+    pub fn flat(&self, light: Light) -> Result<PathBuf, String> {
         let file = store::home().join("user/scene.png");
         std::fs::create_dir_all(store::home().join("user")).map_err(|e| e.to_string())?;
-        let img = self.scene.for_model().flat();
+        let mut scene = self.scene.for_model();
+        if light != Light::Own {
+            scene.tone_finished();
+        }
+        let img = scene.flat();
         store::write_png(&file, &img, img.width(), img.height(), "", "", "").map_err(|e| e.to_string())?;
         Ok(file)
     }
@@ -3010,6 +3014,25 @@ mod tests {
         assert!(is_red(&s.scene));
         s.scene.layer_mut(id).unwrap().solid.as_mut().unwrap().turn += 30.0;
         assert_eq!(s.grey(), [id]);
+    }
+
+    #[test]
+    fn a_finished_wall_is_dark_at_night() {
+        for (back, less) in [([20, 20, 40], true), ([120, 118, 115], false)] {
+            let mut s = Scene::default();
+            s.add("street".into(), RgbaImage::from_fn(64, 48, |x, _| if x == 5 { image::Rgba([255; 4]) } else { image::Rgba([back[0], back[1], back[2], 255]) }));
+            let id = s.add_solid(Solid { size: [2.0, 2.0, 0.2], ..Solid::new(Form::Wall) }, Some([0.0, 5.0]));
+            s.layer_mut(id).unwrap().cover(Some(RgbImage::from_pixel(8, 8, image::Rgb([110; 3]))), [2.0; 2]);
+            s.arrange(true);
+            let mean = |s: &Scene| {
+                let all: Vec<u32> = s.layer(id).unwrap().picture.pixels().filter(|p| p.0[3] == 255).map(|p| p.0[0] as u32).collect();
+                all.iter().sum::<u32>() as f32 / all.len() as f32
+            };
+            let before = mean(&s);
+            s.tone_finished();
+            let k = mean(&s) / before;
+            assert!(if less { k < 0.4 } else { (0.9..1.2).contains(&k) }, "{k}");
+        }
     }
 
     #[test]
