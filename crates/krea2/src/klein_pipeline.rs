@@ -206,6 +206,7 @@ impl KleinPipeline {
         }
         let (h, w) = (height / COMPRESSION, width / COMPRESSION);
         redo.check(edit.first().map(|e| (e.width, e.height)), width, height)?;
+        crate::laps::doing("preparing the prompt");
         if !tell(Progress::Reading) {
             return Ok(None);
         }
@@ -235,12 +236,14 @@ impl KleinPipeline {
         };
         let stresses = (stress(prompt)?, without.as_ref().map(|l| stress(&l.prompt)).transpose()?.unwrap_or_default());
         let kept = redo.kept(over.as_ref().or(edited.first()), 1)?;
+        crate::laps::doing("text encoder is reading the prompt");
         let texts = self.read(wanted)?;
 
         let start = Tensor::from_vec(noise::torch_randn(seed, CHANNELS * h * w), (1, CHANNELS, h, w), &self.device)?;
         // Stays for the previews, so it comes before the blocks are counted, as do the ends.
         let mut decoder = Some(self.decoder(STRIPS[0], &self.device)?);
         conv::quick(&self.device);
+        crate::laps::doing("preparing the image model");
         self.model.wake_ends()?;
         // Pictures to edit come along in every block.
         let known: usize = edit.iter().map(|e| e.width * e.height).sum();

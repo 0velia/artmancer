@@ -154,6 +154,7 @@ impl ZImagePipeline {
             candle_core::bail!("both sides must be a multiple of 16, not {width} x {height}")
         }
         redo.check(None, width, height)?;
+        crate::laps::doing("preparing the prompt");
         if !tell(Progress::Reading) {
             return Ok(None);
         }
@@ -179,6 +180,7 @@ impl ZImagePipeline {
         if !places.is_empty() {
             wanted.push(ids(&self.prompts, &against)?.0);
         }
+        crate::laps::doing("text encoder is reading the prompt");
         let mut texts = self.read(wanted)?;
         let against = if places.is_empty() { None } else { texts.pop() };
         let against = against.as_ref().map(|t| (t, &places[..]));
@@ -188,6 +190,7 @@ impl ZImagePipeline {
         // Stays for the previews, so it comes before the blocks are counted, as do the ends.
         let mut decoder = Some(self.decoder(STRIPS[0], &self.device)?);
         conv::quick(&self.device);
+        crate::laps::doing("preparing the image model");
         self.model.wake_ends()?;
         let size = self.model.blocks().block_size();
         self.model.blocks().set_resident(fitting(&self.device, size, width * height));

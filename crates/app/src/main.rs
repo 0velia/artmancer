@@ -1,6 +1,7 @@
 //! Type a prompt, press Generate, get a picture.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod activity;
 mod app;
 mod batch;
 mod costume;
@@ -39,6 +40,7 @@ mod worker;
 pub const NAME: &str = "Artmancer";
 
 fn main() -> eframe::Result {
+    let _ = krea2::laps::LIVE.set(activity::push);
     if std::env::args().any(|a| a == "--check") {
         return check();
     }

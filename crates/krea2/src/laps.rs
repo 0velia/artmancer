@@ -48,6 +48,16 @@ pub fn stop() {
     }
 }
 
+/// Where the app wants to hear at once what is being done.
+pub static LIVE: std::sync::OnceLock<fn(&str)> = std::sync::OnceLock::new();
+
+/// Said before slow work, unlike a note, which is read after it.
+pub fn doing(what: &str) {
+    if let Some(tell) = LIVE.get() {
+        tell(what);
+    }
+}
+
 pub fn note(line: String) {
     NOTES.with_borrow_mut(|n| n.push(line));
 }
