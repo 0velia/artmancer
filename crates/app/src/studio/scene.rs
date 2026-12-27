@@ -650,7 +650,7 @@ impl Scene {
         let mut lights: Vec<f32> = all.iter().map(|p| light(*p)).collect();
         lights.sort_by(f32::total_cmp);
         // Not the mean: a few bright signs don't make a day.
-        let bright = (lights[lights.len() / 2] / EVEN).clamp(0.25, 1.1);
+        let bright = (lights[lights.len() / 2] / EVEN).clamp(0.25, 1.0);
         let mean = [0, 1, 2].map(|c| all.iter().map(|p| p[c]).sum::<f32>() / all.len() as f32);
         let whole = light(mean).max(0.02);
         mean.map(|c| bright * (1.0 + TINT * (c / whole - 1.0)))
