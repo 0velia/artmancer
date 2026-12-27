@@ -1553,7 +1553,7 @@ impl Studio {
             ui.painter().galley(rect.left_center() - Vec2::new(0.0, text.size().y / 2.0), text, theme::YELLOW);
         };
         ui.horizontal(|ui| {
-            for (kitchen, name) in [(false, "LAYERS"), (true, "KITCHEN")] {
+            for (kitchen, name) in [(false, "LAYERS"), (true, "RECIPES")] {
                 let on = self.drawer.open == kitchen;
                 let text = theme::heavy(ui.painter(), name, 15.0, theme::YELLOW);
                 let (rect, r) = ui.allocate_exact_size(Vec2::new(text.size().x, 26.0), Sense::click());

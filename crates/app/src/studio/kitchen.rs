@@ -1,4 +1,4 @@
-//! The Kitchen: the user's own recipes as cards. One brings back a whole scene, with its styles,
+//! The user's own recipes as cards. One brings back a whole scene, with its styles,
 //! light and model, or the face of somebody new. Each is a file in the folder `user/recipes`.
 
 use std::path::{Path, PathBuf};
@@ -106,8 +106,8 @@ impl Drawer {
                 ui.horizontal(|ui| {
                     for n in row * 2..(row * 2 + 2).min(all.len() + 1) {
                         if n == 0 {
-                            let (name, look) = face.unwrap_or(("New face", None));
-                            let about = if face.is_some() { "On the table" } else { "From parts of others" };
+                            let (name, look) = face.unwrap_or(("Splicer", None));
+                            let about = if face.is_some() { "On the table" } else { "A new face from parts" };
                             if card(ui, size, name, about, look, true, false).0 {
                                 act = Some(Act::Face);
                             }

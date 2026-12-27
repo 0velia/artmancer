@@ -1,4 +1,4 @@
-//! A new person for the Kitchen: parts of several faces are put together, a model paints a clean
+//! The Splicer makes a new person: parts of several faces are put together, a model paints a clean
 //! portrait of whoever that is, then the other angles, and all of it becomes a RefMod.
 
 use std::collections::BTreeMap;
@@ -213,7 +213,7 @@ impl Table {
         self.all.is_empty() && self.reading.is_empty() && self.finder.is_none() && self.opening.is_none()
     }
 
-    /// What the Kitchen's first card shows while there is somebody on the table.
+    /// What the first card of the recipes shows while there is somebody on the table.
     pub fn card(&self) -> (&str, Option<&TextureHandle>) {
         let look = self.first().and_then(|d| self.dishes.get(&d)).or(self.mixed.as_ref().map(|m| &m.1));
         (if self.name.trim().is_empty() { "New face" } else { self.name.trim() }, look.map(|c| &c.texture))
@@ -288,7 +288,7 @@ impl Table {
         if let Some(done) = self.saving.as_ref().and_then(|s| s.try_recv().ok()) {
             self.saving = None;
             match done {
-                Ok(file) => (self.file, self.said) = (Some(file), Some("Saved in your Kitchen".into())),
+                Ok(file) => (self.file, self.said) = (Some(file), Some("Saved in your recipes".into())),
                 Err(e) => self.problem = Some(format!("The recipe could not be saved: {e}")),
             }
         }
@@ -509,7 +509,7 @@ impl Table {
 
     /// Whose skin, eyes, nose: a row for each part, a column for each face.
     fn faces(&mut self, ui: &mut egui::Ui) {
-        head(ui, "NEW FACE");
+        head(ui, "SPLICER");
         // Always at the same place, however small the window is.
         match (&self.problem, &self.mask, &self.said) {
             (Some(text), _, _) => ui.label(RichText::new(text).color(theme::WARN)),
@@ -622,12 +622,12 @@ impl Table {
                 match self.big {
                     None if self.all.is_empty() => {}
                     None => {
-                        let text = if self.is_mixed() { "Put together. Cook makes a real portrait of it." } else { "Putting it together…" };
+                        let text = if self.is_mixed() { "Put together. Splice makes a real portrait of it." } else { "Putting it together…" };
                         ui.label(theme::muted(text));
                     }
                     Some(d) => {
                         let free = making.is_none();
-                        if action(ui, &icons::RELOAD, "Cook again", free).on_hover_text("Another image of the same, with a new seed").clicked() {
+                        if action(ui, &icons::RELOAD, "Make again", free).on_hover_text("Another image of the same, with a new seed").clicked() {
                             self.cook(vec![d]);
                         }
                         if d != Dish::Portrait && self.dishes.contains_key(&d) && action(ui, &icons::TRASH, "Leave out", free).on_hover_text("It doesn't go into the RefMod").clicked() {
@@ -664,7 +664,7 @@ impl Table {
         ui.add_space(6.0);
         match self.family {
             Some(now) => {
-                let button = dropdown(ui, now.name(), theme::TEXT).on_hover_text("What cooks it. Qwen Image 2.1 keeps a face best.");
+                let button = dropdown(ui, now.name(), theme::TEXT).on_hover_text("What makes it. Qwen Image 2.1 keeps a face best.");
                 egui::Popup::menu(&button).gap(6.0).show(|ui| {
                     ui.set_width(260.0);
                     for f in ready {
@@ -684,14 +684,14 @@ impl Table {
                 self.stop = true;
                 self.queue.clear();
             }
-        } else if wide(ui, "Cook", can && !self.all.is_empty(), !portrait || old).on_hover_text("Paints one clean portrait of the new person").clicked() {
+        } else if wide(ui, "Splice", can && !self.all.is_empty(), !portrait || old).on_hover_text("Paints one clean portrait of the new person").clicked() {
             self.cook(vec![Dish::Portrait]);
         }
         if old && self.cooking.is_none() {
-            ui.label(theme::muted("The parts changed since this portrait. Cook makes a new one."));
+            ui.label(theme::muted("The parts changed since this portrait. Splice makes a new one."));
         }
         let angles: Vec<Dish> = Dish::ALL.into_iter().filter(|d| *d != Dish::Portrait && !self.dishes.contains_key(d)).collect();
-        if wide(ui, "Cook the other angles", can && portrait && !angles.is_empty(), portrait && !old && angles.len() == 4).on_hover_text("From the front, turned, from the side, and half of the body, one after the other").clicked() {
+        if wide(ui, "Make the other angles", can && portrait && !angles.is_empty(), portrait && !old && angles.len() == 4).on_hover_text("From the front, turned, from the side, and half of the body, one after the other").clicked() {
             self.cook(angles);
         }
         ui.add_space(4.0);
@@ -718,7 +718,7 @@ impl Table {
                     }
                     let waits = d.is_some_and(|d| self.queue.contains(&d) || self.cooking == Some(d));
                     if waits {
-                        ui.painter().text(place.center(), Align2::CENTER_CENTER, if self.cooking == *d { "Cooking" } else { "Waits" }, FontId::proportional(13.5), theme::YELLOW);
+                        ui.painter().text(place.center(), Align2::CENTER_CENTER, if self.cooking == *d { "Making" } else { "Waits" }, FontId::proportional(13.5), theme::YELLOW);
                     }
                     let on = self.big == *d && look.is_some();
                     if on || r.hovered() && look.is_some() {
@@ -739,7 +739,7 @@ impl Table {
                 self.mask = Some(Masks::start(ui.ctx(), vec![(*self.dishes[&d].picture).clone()], Wanted::Head, false));
             }
         }
-        if wide(ui, "Save recipe", !self.all.is_empty() && self.is_mixed() && self.saving.is_none(), false).on_hover_text("Keeps the faces, your choice of parts and what you cooked, as a card in your Kitchen").clicked() {
+        if wide(ui, "Save recipe", !self.all.is_empty() && self.is_mixed() && self.saving.is_none(), false).on_hover_text("Keeps the faces, your choice of parts and the images made of them, as a card in your recipes").clicked() {
             self.save(ui.ctx());
         }
     }
