@@ -397,7 +397,7 @@ pub fn relit(light: Light) -> String {
         Light::Strong => "The light is dramatic: deep shadows, and strong coloured light on the edges of hair, shoulders, arms and clothes.",
         _ => "The light is natural and believable.",
     };
-    format!("Relight <image_1>. The people and things in front were photographed somewhere else in flat light, and look pasted on. Light them only with what this place has: its lamps, its sky, its windows and its reflections. The side that faces a light takes on its brightness and its colour, the side that is turned away falls into shadow, and a light behind them draws a rim along hair and shoulders. Skin, hair and clothes are as bright or as dark as anything else at that spot, with the colour of the surroundings on them, and soft shadows and reflections lie where they touch the ground. {how} It is one photo, taken at this place in one shot. Only the light changes: the same people with the same faces, hair, clothes and poses, at the same place and as large, and the same background.")
+    format!("Relight <image_1>. The people and things in front were photographed somewhere else in flat light, and look pasted on. Light them only with what already shines in this place, just as bright as it is there. No lamp is added or switched on. The side that faces a light takes on its brightness and its colour, the side that is turned away falls into shadow, and a light behind them draws a rim along hair and shoulders. Skin, hair and clothes are as bright or as dark as anything else at that spot, with the colour of the surroundings on them, and soft shadows and reflections lie where they touch the ground. {how} It is one photo, taken at this place in one shot. Only the light changes: the same people with the same faces, hair, clothes and poses, at the same place and as large, and the same background.")
 }
 
 /// The last step: a finished scene in another style. It is for all of the image, or people would
@@ -2202,9 +2202,9 @@ impl Studio {
         }
         Popup::menu(button).align(egui::RectAlign::RIGHT_START).gap(8.0).show(|ui| {
             ui.set_width(220.0);
-            image = action(ui, &icons::LOAD, "Image…", true).on_hover_text("Pictures from your computer, each as a layer. You can also drop them on the window.").clicked();
+            image = action(ui, &icons::LOAD, "Image…", true).on_hover_text("Pictures from your computer, each as a layer. You can also drop them on the window. A person that you cut out of a photo is the easiest way to put somebody into the scene.").clicked();
             backdrop = action(ui, &icons::IMAGE, "Background", true).on_hover_text("Made for you: write what it is, or choose one of the places from the Character panel, and press Render.").clicked();
-            figure = action(ui, &icons::HUMAN, "Mannequin", true).on_hover_text("A figure that you can pose. In the image it becomes a person.").clicked();
+            figure = action(ui, &icons::HUMAN, "Mannequin", true).on_hover_text("For a pose of your own, or one from another picture. In the image it becomes a person.").clicked();
             ui.separator();
             ui.label(theme::muted("Objects in 3D"));
             ground = action(ui, &icons::GROUND, "Ground", true).on_hover_text("A floor up to the horizon. Mannequins stand on it.").clicked();

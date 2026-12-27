@@ -373,10 +373,15 @@ The second step can't spoil the first one, and you can add as many steps as you 
 
 ### Your first scene
 
-1. Choose **Add**, **Image**, or drop a picture on the window. The first one is the background.
-2. Choose **Add**, **Mannequin**, and say at the right who it is: `a woman in a red coat`. Drag it into place and pull its joints into a pose.
-3. If you like, write below what the whole scene is: `two friends on a rainy street at night, a photograph`.
-4. Press **Blend**.
+The easiest way is a person from a photo:
+
+1. Choose **Add**, **Image**, or drop a picture on the window. The first one is the background. **Add**, **Background** makes one from words.
+2. Add a photo with a person, click it, and choose **Cut out**, **Remove background**. Drag them into place.
+3. Should they become one of your characters? Choose a **RefMod** or a **LoRA** at the right. Pose and clothes stay.
+4. If you like, write below what the whole scene is: `a woman waits on a rainy street at night, a photograph`.
+5. Press **Blend**.
+
+Take a **mannequin** instead if you want a pose from another picture, or one that you make yourself: **Add**, **Mannequin**, say at the right who it is, such as `a woman in a red coat`, and pull its joints. Both can be in one scene.
 
 Everything keeps its place, its size and its pose. **New scene**, beside Blend, does the opposite: your layers only show who and what is in it, and your words say what happens.
 
