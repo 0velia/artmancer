@@ -9,6 +9,7 @@ use figure::Figure;
 use image::{GrayImage, ImageFormat, Luma, Rgba, RgbaImage};
 use serde::{Deserialize, Serialize};
 
+use super::kitchen::Flavour;
 use crate::mask::Mask;
 use crate::sizes::Size;
 
@@ -336,6 +337,9 @@ pub struct Scene {
     pub shot: Option<Eye>,
     /// What the user says about all of it. Kept with a scene, but not with a step of undo.
     pub words: String,
+    /// Only in a recipe: how its image was made, and that image, for its card.
+    pub flavour: Option<Flavour>,
+    pub cover: Option<Arc<image::RgbImage>>,
     next: u64,
 }
 
@@ -347,7 +351,7 @@ fn usual_eye(size: Size) -> Eye {
 impl Default for Scene {
     fn default() -> Self {
         let size = Size { w: 1664, h: 1248 };
-        Self { name: String::new(), size, layers: Vec::new(), eye: usual_eye(size), shot: None, words: String::new(), next: 1 }
+        Self { name: String::new(), size, layers: Vec::new(), eye: usual_eye(size), shot: None, words: String::new(), flavour: None, cover: None, next: 1 }
     }
 }
 
@@ -911,15 +915,7 @@ impl Scene {
 
     /// One file with everything in it: `scene.json`, a small picture of it, and one of each layer.
     pub fn save(&self, file: &Path) -> Result<(), String> {
-        let folder = file.parent().unwrap_or(Path::new("."));
-        std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
-        // First beside it, so that a failure leaves the old one.
-        let new = file.with_extension("new");
-        let done = std::fs::File::create(&new).map_err(|e| e.to_string()).and_then(|f| self.write(f)).and_then(|()| std::fs::rename(&new, file).map_err(|e| e.to_string()));
-        if done.is_err() {
-            let _ = std::fs::remove_file(&new);
-        }
-        done
+        whole(file, |f| self.write(f))
     }
 
     fn note(&self) -> Note {
@@ -930,6 +926,7 @@ impl Scene {
             words: self.words.clone(),
             size: [self.size.w, self.size.h],
             eye: Some(self.eye),
+            recipe: self.flavour.clone(),
             layers: self.layers.iter().map(|l| LayerNote { name: l.name.clone(), frame: l.frame, place: l.place, figure: l.figure, stand: l.stand, solid: l.solid, ground: l.ground, painted: l.paint.as_ref().map(|p| p.metres), finished: l.skin.as_ref().map(|s| s.side), leans: l.leans, who: l.who.clone(), cast: l.cast.clone(), wears: l.wears.clone(), lora: l.lora.clone(), shown: l.shown, opacity: l.opacity, soft: l.soft, cut: l.cut.is_some() }).collect(),
         }
     }
@@ -972,7 +969,8 @@ impl Scene {
             img.write_to(&mut bytes, ImageFormat::Png).map_err(|e| e.to_string())?;
             Ok(bytes.into_inner())
         };
-        put("small.png".into(), &png(image::DynamicImage::ImageRgb8(self.flat()).thumbnail(512, 512))?)?;
+        let small = self.cover.as_ref().map_or_else(|| self.flat(), |c| (**c).clone());
+        put("small.png".into(), &png(image::DynamicImage::ImageRgb8(small).thumbnail(512, 512))?)?;
         for (i, l) in self.layers.iter().enumerate() {
             put(format!("layer-{i}.png"), &png((*l.picture).clone().into())?)?;
             if let Some(c) = &l.cut {
@@ -1021,7 +1019,7 @@ impl Scene {
         let [w, h] = note.size;
         let size = crate::sizes::custom(w, h);
         let fine = |e: &Eye| [e.middle, e.horizon].iter().all(|v| v.abs() < 1e5) && (1.0..1e6).contains(&e.lens) && (0.01..200.0).contains(&e.high) && [e.at[0], e.at[1], e.turn, e.tilt].iter().all(|v| v.abs() < 1e4);
-        let mut scene = Scene { name: note.name, words: note.words, size, eye: note.eye.filter(fine).unwrap_or(usual_eye(size)), ..Default::default() };
+        let mut scene = Scene { flavour: note.recipe, name: note.name, words: note.words, size, eye: note.eye.filter(fine).unwrap_or(usual_eye(size)), ..Default::default() };
         for (i, l) in note.layers.into_iter().enumerate() {
             let open = |bytes: Vec<u8>| image::load_from_memory_with_format(&bytes, ImageFormat::Png).map_err(|e| format!("Layer {} can't be read: {e}", i + 1));
             let mut frame = l.frame;
@@ -1068,6 +1066,35 @@ fn images_of(file: &Path) -> std::path::PathBuf {
     file.with_file_name(format!("{} images", file.file_stem().unwrap_or_default().to_string_lossy()))
 }
 
+/// Writes a file whole or not at all: a failure leaves the old one.
+pub fn whole(file: &Path, write: impl FnOnce(std::fs::File) -> Result<(), String>) -> Result<(), String> {
+    let folder = file.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+    let new = file.with_extension("new");
+    let done = std::fs::File::create(&new).map_err(|e| e.to_string()).and_then(write).and_then(|()| std::fs::rename(&new, file).map_err(|e| e.to_string()));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&new);
+    }
+    done
+}
+
+/// The name of a scene, and "2 people, 1 style": what is in it.
+pub fn about(file: &Path) -> Option<(String, String)> {
+    let mut all = zip::ZipArchive::new(std::io::BufReader::new(std::fs::File::open(file).ok()?)).ok()?;
+    let note: Note = serde_json::from_reader(all.by_name("scene.json").ok()?.take(20 << 20)).ok()?;
+    Some((note.name.clone(), told(&note)))
+}
+
+fn told(note: &Note) -> String {
+    let people = note.layers.iter().filter(|l| l.figure.is_some()).count();
+    let set = note.layers.iter().filter(|l| l.solid.is_some()).count();
+    let images = note.layers.iter().filter(|l| l.figure.is_none() && l.solid.is_none() && l.ground.is_none()).count();
+    let styles = note.recipe.as_ref().map_or(0, |r| r.styles.len());
+    let one = |n: usize, one: &str, more: &str| (n > 0).then(|| format!("{n} {}", if n == 1 { one } else { more }));
+    let all = [one(people, "person", "people"), one(styles, "style", "styles"), one(set, "object", "objects"), one(images, "image", "images")];
+    all.into_iter().flatten().take(2).collect::<Vec<_>>().join(", ")
+}
+
 /// The small picture in a scene's file, for a list of them.
 pub fn small_picture(file: &Path) -> Option<image::RgbImage> {
     let mut all = zip::ZipArchive::new(std::io::BufReader::new(std::fs::File::open(file).ok()?)).ok()?;
@@ -1086,6 +1113,8 @@ struct Note {
     size: [u32; 2],
     #[serde(default)]
     eye: Option<Eye>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recipe: Option<Flavour>,
     layers: Vec<LayerNote>,
 }
 

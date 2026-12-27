@@ -2,6 +2,8 @@
 //! image of it. The idea to compose first and to blend later is Pixaroma's (Image Composer,
 //! MIT) and VNCCS's (UniCanvas, MIT). The code is our own.
 
+mod faces;
+mod kitchen;
 mod mix;
 mod poses;
 mod scene;
@@ -34,6 +36,7 @@ use crate::sizes::{self, Size};
 use crate::store;
 use crate::theme;
 use crate::worker;
+pub use kitchen::Flavour;
 use poses::Cards;
 use scene::{Layer, Scene};
 
@@ -100,6 +103,8 @@ pub struct Blend {
     pub loras: Vec<Lora>,
     /// The one from the Character panel, in words.
     pub person: String,
+    /// All of the above that a recipe keeps.
+    pub flavour: Flavour,
 }
 
 /// A style that was picked.
@@ -144,6 +149,8 @@ pub struct Fill {
     pub picture: Option<PathBuf>,
     pub painted: Option<Painted>,
     pub size: Option<Size>,
+    /// The model that is best at it, if not the one that blends.
+    pub family: Option<Family>,
 }
 
 /// How an image for something flat is asked for.
@@ -511,6 +518,13 @@ pub struct Studio {
     all: Option<Vec<(PathBuf, String, Option<TextureHandle>)>>,
     problem: Option<String>,
     said: Option<(&'static str, Instant)>,
+    drawer: kitchen::Drawer,
+    /// Where somebody new is put together.
+    pub table: faces::Table,
+    /// The recipe that the scene came from.
+    recipe: Option<PathBuf>,
+    /// The styles, the light and the model of a recipe that was opened just now.
+    pub flavour: Option<Flavour>,
 }
 
 fn folder() -> PathBuf {
@@ -561,7 +575,7 @@ impl Studio {
 
     /// While this is open, it lies over everything.
     pub fn covers(&self) -> bool {
-        self.painter.is_some()
+        self.painter.is_some() || self.table.open
     }
 
     /// What is asked of the model that blends.
@@ -658,17 +672,20 @@ impl Studio {
             let id = self.waiting.remove(0);
             let Some(l) = self.scene.layer(id).filter(|l| !l.who.trim().is_empty()) else { continue };
             if let Some(metres) = l.plane() {
-                self.fill = Some(Fill { words: flat_of(l, metres), picture: None, painted: None, size: Some(size_of(metres)) });
+                self.fill = Some(Fill { words: flat_of(l, metres), picture: None, painted: None, size: Some(size_of(metres)), family: None });
                 self.filling = Some(id);
             } else if let Some(solid) = l.solid {
                 match self.alone(id) {
                     Ok((picture, side, size)) => {
-                        self.fill = Some(Fill { words: object_of(&l.who, solid.form), picture: Some(picture), painted: None, size: Some(size) });
+                        self.fill = Some(Fill { words: object_of(&l.who, solid.form), picture: Some(picture), painted: None, size: Some(size), family: None });
                         (self.filling, self.side) = (Some(id), Some(side));
                     }
                     Err(e) => self.problem = Some(e),
                 }
             }
+        }
+        if self.fill.is_none() && self.filling.is_none() && self.dressing.is_none() {
+            return self.table.next();
         }
         self.fill.take()
     }
@@ -699,6 +716,7 @@ impl Studio {
 
     /// The last image did not come.
     pub fn failed(&mut self) {
+        self.table.failed();
         (self.filling, self.fill, self.side) = (None, None, None);
         self.waiting.clear();
     }
@@ -725,7 +743,7 @@ impl Studio {
             let whole = if mask.dimensions() == (w, h) { mask } else { image::imageops::resize(&mask, w, h, image::imageops::FilterType::Triangle) };
             self.picked = self.scene.lift(id, &whole).or(self.picked);
         }
-        self.fill = Some(Fill { words: FILL.into(), picture: Some(file), painted: Some(Painted { mask: Mask(hole), soft: 5.0, close: true, alone: false }), size: None });
+        self.fill = Some(Fill { words: FILL.into(), picture: Some(file), painted: Some(Painted { mask: Mask(hole), soft: 5.0, close: true, alone: false }), size: None, family: None });
         self.filling = Some(id);
     }
 
@@ -743,6 +761,9 @@ impl Studio {
     }
 
     pub fn made(&mut self, ctx: &Context, texture: TextureHandle, file: Option<PathBuf>) {
+        if self.table.made(ctx, file.as_deref()) {
+            return;
+        }
         if let Some(id) = self.filling.take() {
             let side = self.side.take();
             let img = file.ok_or("it was not saved".to_string()).and_then(|f| gallery::open(&f).map_err(|e| e.to_string()));
@@ -770,6 +791,12 @@ impl Studio {
 
     /// Each becomes a layer, a scene becomes the scene.
     pub fn add_files(&mut self, ctx: &Context, files: Vec<PathBuf>) {
+        if let Some(f) = files.iter().find(|f| kitchen::is_face(f)) {
+            return self.table.open_file(ctx, f.clone());
+        }
+        if self.table.open {
+            return self.table.add_files(ctx, files);
+        }
         let (scenes, pictures): (Vec<_>, Vec<_>) = files.into_iter().partition(|f| is_scene(f));
         if let Some(f) = scenes.into_iter().next() {
             self.open(ctx, f);
@@ -824,7 +851,25 @@ impl Studio {
         if let Some((file, scene)) = self.opening.as_ref().and_then(|o| o.try_recv().ok()) {
             self.opening = None;
             match scene {
-                Ok(s) => self.put_on_stage(s, file),
+                Ok(mut s) => {
+                    let old = self.settled.clone();
+                    let file = match s.flavour.take() {
+                        // Saving the scene later must not change the recipe.
+                        Some(f) => {
+                            self.flavour = Some(f);
+                            self.recipe = file;
+                            None
+                        }
+                        None => {
+                            self.recipe = None;
+                            file
+                        }
+                    };
+                    self.put_on_stage(s, file);
+                    if self.recipe.is_some() && !old.layers.is_empty() {
+                        self.before.push(old);
+                    }
+                }
                 // Nobody asked for it.
                 Err(e) if file.is_none() => store::log(&format!("the last scene was not opened: {e}")),
                 Err(e) => self.problem = Some(format!("This scene can't be opened: {e}")),
@@ -846,6 +891,7 @@ impl Studio {
                 Err(e) => self.problem = Some(e),
             }
         }
+        self.table.tend(ctx);
         self.tend_finder(ctx);
         self.tend_dressing(ctx);
         self.tend_poses(ctx);
@@ -869,7 +915,10 @@ impl Studio {
             if let Some(done) = inbox.as_ref().and_then(|k| k.try_recv().ok()) {
                 *inbox = None;
                 match done {
-                    Ok(()) => self.said = words.map(|w| (w, Instant::now())).or(self.said),
+                    Ok(()) => {
+                        self.said = words.map(|w| (w, Instant::now())).or(self.said);
+                        self.drawer.forget();
+                    }
                     Err(e) => self.problem = Some(format!("The scene could not be saved: {e}")),
                 }
             }
@@ -1054,6 +1103,38 @@ impl Studio {
         self.file = Some(file);
     }
 
+    /// The scene as a card in the Kitchen, with everything that makes its image.
+    fn save_recipe(&mut self, ctx: &Context, flavour: Flavour) {
+        let name = file_name(if self.scene.name.trim().is_empty() { "Recipe" } else { &self.scene.name });
+        if self.scene.name.trim().is_empty() {
+            self.scene.name = name.clone();
+        }
+        // The one it came from is written again, another one never.
+        let own = self.recipe.clone().filter(|f| f.file_stem().is_some_and(|s| s.to_string_lossy() == name));
+        let file = own.unwrap_or_else(|| kitchen::free(&name, ENDING));
+        let mut scene = self.with_words();
+        scene.flavour = Some(Flavour { new_scene: self.fresh, ..flavour });
+        scene.cover = self.made.as_ref().and_then(|m| Some(Arc::new(gallery::open(m.file.as_ref()?).ok()?.into_rgb8())));
+        self.saving = Some(save(ctx, scene, file.clone()));
+        self.recipe = Some(file);
+    }
+
+    /// The Kitchen, in the place of the layers.
+    fn recipes(&mut self, ui: &mut egui::Ui, by: &Blend) {
+        let can = !self.scene.layers.is_empty() && self.saving.is_none();
+        let face = (!self.table.is_empty()).then(|| self.table.card());
+        let act = self.drawer.show(ui, self.recipe.as_deref(), face, can);
+        let ctx = ui.ctx();
+        match act {
+            Some(kitchen::Act::Face) => self.table.open = true,
+            Some(kitchen::Act::Open(f)) if kitchen::is_face(&f) => self.table.open_file(ctx, f),
+            Some(kitchen::Act::Open(f)) => self.open(ctx, f),
+            Some(kitchen::Act::Save) => self.save_recipe(ctx, by.flavour.clone()),
+            Some(kitchen::Act::Problem(e)) => self.problem = Some(e),
+            None => {}
+        }
+    }
+
     fn cut_out(&mut self, ctx: &Context, wanted: Wanted) {
         if let Some(l) = self.picked.and_then(|id| self.scene.layer(id)) {
             self.problem = None;
@@ -1222,6 +1303,7 @@ impl Studio {
                 (self.problem, *notice) = (None, None);
             }
         }
+        self.table.show(ui.ctx(), &by.ready, by.missing, making);
         self.stage(ui, stage, making);
         let words = Rect::from_min_max(Pos2::new(stage.left(), area.bottom() - WORDS), Pos2::new(go.left() - 24.0, area.bottom()));
         ui.scope_builder(part("studio words", words), |ui| {
@@ -1471,16 +1553,32 @@ impl Studio {
             ui.painter().galley(rect.left_center() - Vec2::new(0.0, text.size().y / 2.0), text, theme::YELLOW);
         };
         ui.horizontal(|ui| {
-            ui.scope(|ui| {
-                ui.set_max_width(110.0);
-                head(ui, "LAYERS");
-            });
+            for (kitchen, name) in [(false, "LAYERS"), (true, "KITCHEN")] {
+                let on = self.drawer.open == kitchen;
+                let text = theme::heavy(ui.painter(), name, 15.0, theme::YELLOW);
+                let (rect, r) = ui.allocate_exact_size(Vec2::new(text.size().x, 26.0), Sense::click());
+                r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, name));
+                let ink = if on { theme::YELLOW } else if r.hovered() || r.has_focus() { theme::TEXT } else { theme::MUTED };
+                ui.painter().galley_with_override_text_color(rect.left_center() - Vec2::new(0.0, text.size().y / 2.0), text, ink);
+                if r.clicked() {
+                    self.drawer.open = kitchen;
+                    self.drawer.forget();
+                }
+                ui.add_space(6.0);
+            }
+            if self.drawer.open {
+                return;
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let Size { w, h } = self.scene.size;
                 let button = dropdown(ui, &format!("{w} × {h}"), theme::TEXT).on_hover_text("The size of the scene, and of your image");
                 self.size_menu(&button);
             });
         });
+        if self.drawer.open {
+            ui.add_space(6.0);
+            return self.recipes(ui, by);
+        }
         // The choices for one layer stay in sight below the list.
         let below = match self.picked.and_then(|id| self.scene.layer(id)) {
             Some(l) if l.figure.is_some() => 540.0,
@@ -2233,6 +2331,10 @@ impl Studio {
     #[cfg(debug_assertions)]
     pub fn demo(&mut self, ctx: &Context, files: &[PathBuf], mode: &str, cast: Option<&RefMod>) {
         self.began = true;
+        self.drawer.open = mode.starts_with("studio-kitchen");
+        if mode.starts_with("studio-face") {
+            return self.table.demo(ctx, files, mode == "studio-face-cooked");
+        }
         for (i, f) in files.iter().enumerate() {
             let id = self.scene.add(name_for(f), gallery::open(f).expect("a picture").into_rgba8());
             if i > 0 {
@@ -2867,7 +2969,7 @@ mod tests {
                 l.set_cut(mask);
             }
         }
-        let by = Blend { styles: vec![], mix: false, styling: false, ready: vec![], missing: "", family: None, light: Light::Own, refmods: vec![], loras: vec![], person: String::new() };
+        let by = Blend { flavour: Flavour::default(), styles: vec![], mix: false, styling: false, ready: vec![], missing: "", family: None, light: Light::Own, refmods: vec![], loras: vec![], person: String::new() };
         let (words, pictures, _) = s.anew(&by, 4).unwrap();
         println!("{words}\n{pictures:?}");
     }
@@ -2911,7 +3013,7 @@ mod tests {
         assert_eq!(in_style("A duck.", &[]), "A duck.");
         assert!(in_style(&text, &[look("a watercolour")]).ends_with("made in one style: a watercolour."));
         assert!(in_style(&text, &[look("a watercolour"), look("neon")]).ends_with("mixes these: a watercolour; neon."));
-        let mut by = Blend { styles: vec![look("a"), look("b")], mix: false, styling: false, ready: vec![], missing: "", family: None, light: Light::Own, refmods: vec![], loras: vec![], person: String::new() };
+        let mut by = Blend { flavour: Flavour::default(), styles: vec![look("a"), look("b")], mix: false, styling: false, ready: vec![], missing: "", family: None, light: Light::Own, refmods: vec![], loras: vec![], person: String::new() };
         assert_eq!(by.takes().iter().map(|t| t.len()).collect::<Vec<_>>(), [1, 1]);
         by.mix = true;
         assert_eq!(by.takes()[0].len(), 2);
@@ -2923,7 +3025,7 @@ mod tests {
     fn a_new_scene_needs_words() {
         let mut s = Studio::default();
         let id = s.scene.add_figure("A".into(), Figure::new(figure::pose(0).0));
-        let by = Blend { styles: vec![], mix: false, styling: false, ready: vec![], missing: "", family: None, light: Light::Own, refmods: vec![], loras: vec![], person: String::new() };
+        let by = Blend { flavour: Flavour::default(), styles: vec![], mix: false, styling: false, ready: vec![], missing: "", family: None, light: Light::Own, refmods: vec![], loras: vec![], person: String::new() };
         assert!(s.anew(&by, 3).is_err());
         s.words = "two friends  drink coffee".into();
         s.scene.layer_mut(id).unwrap().who = "a man in a red jacket.".into();
@@ -3075,7 +3177,7 @@ mod tests {
             let input = egui::RawInput { screen_rect: Some(window), time: Some(time.get()), focused: true, events, ..Default::default() };
             let mut out = ctx.run_ui(input, |ui| {
                 let go = Rect::from_min_size(Pos2::new(1484.0, 740.0), Vec2::new(92.0, 236.0));
-                s.show(ui, window.shrink(24.0).with_min_y(76.0), go, &mut Blend { styles: vec![], mix: false, styling: false, ready: vec![], missing: "", family: None, refmods: vec![], loras: vec![], person: String::new(), light: Light::Natural }, &mut None, None);
+                s.show(ui, window.shrink(24.0).with_min_y(76.0), go, &mut Blend { flavour: Flavour::default(), styles: vec![], mix: false, styling: false, ready: vec![], missing: "", family: None, refmods: vec![], loras: vec![], person: String::new(), light: Light::Natural }, &mut None, None);
                 s.settle(ui.ctx());
             });
             out.textures_delta.clear();

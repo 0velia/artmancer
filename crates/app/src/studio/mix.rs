@@ -35,7 +35,7 @@ impl Part {
             Part::Eyes => (&[&[226, 247, 30, 29, 27, 28, 56, 190, 243, 112, 26, 22, 23, 24, 110, 25], &[446, 467, 260, 259, 257, 258, 286, 414, 463, 341, 256, 252, 253, 254, 339, 255]], 0.02),
             Part::Nose => (&[&[168, 417, 465, 412, 399, 420, 429, 358, 327, 326, 2, 97, 98, 129, 209, 198, 174, 188, 245, 193]], 0.02),
             Part::Lips => (&[&[61, 146, 91, 181, 84, 17, 314, 405, 321, 375, 291, 409, 270, 269, 267, 0, 37, 39, 40, 185]], 0.035),
-            Part::Jaw => (&[&[454, 323, 361, 288, 397, 365, 379, 378, 400, 377, 152, 148, 176, 149, 150, 136, 172, 58, 132, 93, 234, 205, 164, 425]], 0.03),
+            Part::Jaw => (&[&[454, 323, 361, 288, 397, 365, 379, 378, 400, 377, 152, 148, 176, 149, 150, 136, 172, 58, 132, 93, 234, 205, 57, 43, 106, 182, 83, 18, 313, 406, 335, 273, 287, 425]], 0.03),
         }
     }
 
@@ -178,7 +178,8 @@ fn filled(shapes: &[&[usize]], points: &[[f32; 2]], [w, h]: [usize; 2], room: f3
     blurred(&on, w, h, soft)
 }
 
-/// The place in a picture that lies between pixels. Its edge goes on outside of it.
+/// The place in a picture that lies between pixels. Outside of it, its edge soon turns into plain
+/// grey.
 fn seen(img: &RgbImage, [x, y]: [f32; 2]) -> [f32; 3] {
     let (w, h) = (img.width() as i64 - 1, img.height() as i64 - 1);
     let (x, y) = (x - 0.5, y - 0.5);
@@ -187,7 +188,17 @@ fn seen(img: &RgbImage, [x, y]: [f32; 2]) -> [f32; 3] {
     let of = |i: i64, j: i64| img.get_pixel(i.clamp(0, w) as u32, j.clamp(0, h) as u32).0;
     let (i, j) = (i as i64, j as i64);
     let (a, b, c, d) = (of(i, j), of(i + 1, j), of(i, j + 1), of(i + 1, j + 1));
-    [0, 1, 2].map(|k| (a[k] as f32 * (1.0 - u) + b[k] as f32 * u) * (1.0 - v) + (c[k] as f32 * (1.0 - u) + d[k] as f32 * u) * v)
+    let far = (-x).max(x - w as f32).max((-y).max(y - h as f32)).max(0.0) / (w as f32 * 0.05).max(1.0);
+    let grey = soft(far);
+    [0, 1, 2].map(|k| ((a[k] as f32 * (1.0 - u) + b[k] as f32 * u) * (1.0 - v) + (c[k] as f32 * (1.0 - u) + d[k] as f32 * u) * v) * (1.0 - grey) + PLAIN * grey)
+}
+
+const PLAIN: f32 = 200.0;
+
+/// From 0 to 1, without a corner at either end.
+fn soft(v: f32) -> f32 {
+    let v = v.clamp(0.0, 1.0);
+    v * v * (3.0 - 2.0 * v)
 }
 
 /// The base's face upright in the middle of an image of this size, with hair and shoulders.
@@ -264,7 +275,9 @@ pub fn mixed(all: &[&Source], base: usize, parts: &[(Part, usize)], size: [u32; 
         let mask: Vec<f32> = mask(*part, &new, [w, h], wide).iter().zip(&skin).map(|(m, s)| m * s).collect();
         // The skin around it says how much lighter or redder the base's light is. That goes on
         // into the part, so that no edge shows.
-        let ring: Vec<f32> = mask.iter().zip(&skin).map(|(m, s)| if (0.02..0.6).contains(m) && *s > 0.9 { m * (1.0 - m) } else { 0.0 }).collect();
+        // Lips and a shadow of a beard around them say nothing about the light.
+        let mouth = if *part == Part::Jaw { filled(Part::Lips.shapes().0, &new, [w, h], wide * 0.1, wide * 0.02) } else { vec![0.0; w * h] };
+        let ring: Vec<f32> = mask.iter().zip(&skin).zip(&mouth).map(|((m, s), l)| if (0.02..0.6).contains(m) && *s > 0.9 { m * (1.0 - m) * (1.0 - l) } else { 0.0 }).collect();
         let far = wide * 0.09;
         let sum = blurred(&ring, w, h, far);
         let light: Vec<Vec<f32>> = (0..3)
@@ -272,8 +285,12 @@ pub fn mixed(all: &[&Source], base: usize, parts: &[(Part, usize)], size: [u32; 
                 let of = |v: &[[f32; 3]]| blurred(&ring.iter().zip(v).map(|(r, v)| r * (v[c] + 4.0)).collect::<Vec<_>>(), w, h, far);
                 let whole = |v: &[[f32; 3]]| ring.iter().zip(v).map(|(r, v)| (r * (v[c] + 4.0)) as f64).sum::<f64>();
                 // Too far from the skin around it, the mean of all of it counts.
-                let mean = (whole(&out) / whole(picture).max(1e-3)) as f32;
-                of(&out).iter().zip(of(picture)).zip(&sum).map(|((a, b), s)| ((a + mean * 1e-3) / (b + 1e-3) * (*s > 1e-5) as u8 as f32 + mean * (*s <= 1e-5) as u8 as f32).clamp(0.3, 3.0)).collect()
+                let mean = ((whole(&out) / whole(picture).max(1e-3)) as f32).clamp(0.5, 2.0);
+                of(&out).iter().zip(of(picture)).zip(&sum).map(|((a, b), s)| {
+                    // One side of a face can be a little darker, but not much.
+                    let near = (a / b.max(1e-6)).clamp(mean * 0.85, mean * 1.18);
+                    mean + (near - mean) * soft(s / 0.03)
+                }).collect()
             })
             .collect();
         for (n, o) in out.iter_mut().enumerate().filter(|(n, _)| mask[*n] > 0.0) {

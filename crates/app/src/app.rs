@@ -1190,6 +1190,13 @@ impl App {
             styling: self.studio_styles,
             refmods: self.refmods.shelf.all.clone(),
             loras: Vec::new(),
+            flavour: studio::Flavour {
+                styles: self.settings.studio_styles.clone(),
+                mix: self.settings.studio_mix,
+                light: self.settings.studio_light,
+                model: self.settings.studio_family,
+                new_scene: false,
+            },
             person: Character { on: true, outfit: None, ..self.settings.character.clone() }.words("", true, None, true),
             ready,
         };
@@ -1244,7 +1251,8 @@ impl App {
 
     /// Paints what was behind something that is taken out of a layer.
     fn fill(&mut self, fill: studio::Fill) {
-        let with = self.blend_with();
+        let mut with = self.blend_with();
+        with.family = fill.family.filter(|f| with.ready.contains(f)).or(with.family);
         let order = if fill.painted.is_none() || self.has_own_engine() {
             self.studio_order(&with)
         } else {
@@ -5477,6 +5485,21 @@ impl App {
             if was && (outside && !other || !other && ui.input(|i| i.key_pressed(egui::Key::Escape)) || self.show_settings) {
                 self.studio_styles = false;
             }
+        }
+        if let Some(f) = self.studio.flavour.take() {
+            (self.settings.studio_styles, self.settings.studio_mix, self.settings.studio_light) = (f.styles, f.mix, f.light);
+            (self.settings.studio_family, self.studio.fresh) = (f.model, f.new_scene);
+            self.save_settings();
+        }
+        if let Some(album) = self.studio.table.album.take() {
+            let old = self.studio.table.refmod.as_ref().and_then(|f| self.refmods.shelf.called(f)).map(|r| r.file.clone());
+            match self.refmods.shelf.save(&album, old.as_deref()) {
+                Ok(file) => (self.studio.table.refmod, self.studio.table.said) = (Some(file), Some(format!("{} is in your RefMods now, and under RefMod for every mannequin.", album.name))),
+                Err(e) => self.studio.table.problem = Some(e),
+            }
+        }
+        if std::mem::take(&mut self.studio.table.stop) {
+            self.worker.stop();
         }
         // One after the other.
         if matches!(self.stage, Stage::Idle) {

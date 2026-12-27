@@ -139,6 +139,13 @@ impl Page {
         Ok((Self { picture, latent: None, from: Some(file.into()), by_hand: mask.is_some(), mask }, small))
     }
 
+    /// A picture that the app itself made.
+    pub fn of(img: RgbImage, mask: Option<GrayImage>) -> Self {
+        let picture = fitted(img);
+        let mask = mask.map(|m| resize(&m, picture.width(), picture.height(), FilterType::Triangle)).and_then(worth_it);
+        Self { picture, latent: None, from: None, by_hand: false, mask }
+    }
+
     /// Only a part of it, given in shares of its sides: left, top, right and bottom. Also
     /// returns whether that part was small.
     pub fn part(&self, [left, top, right, bottom]: [f32; 4]) -> (Self, bool) {

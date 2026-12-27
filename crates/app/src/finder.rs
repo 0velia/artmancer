@@ -5,7 +5,7 @@ use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::Arc;
 use std::time::Duration;
 
-use cutout::{Click, Cutout, People, Person, Things, Wanted};
+use cutout::{Click, Cutout, Face, People, Person, Things, Wanted};
 use download::{Download, Model, Phase, RemoteFile};
 use eframe::egui::Context;
 use image::{GrayImage, RgbImage};
@@ -17,6 +17,7 @@ const FILE: &str = "segmentation/selfie_multiclass_256x256.tflite";
 const POSES: &str = "poses/pose_landmarker_heavy.task";
 const THINGS: &str = "segmentation/BiRefNet-general-bb_swin_v1_tiny-epoch_232.pth";
 const CLICKS: &str = "segmentation/mobile_sam.pt";
+const FACES: &str = "faces/face_landmarker.task";
 
 /// A model that is one file at an address of its own.
 fn single(path: &str, size: u64, sha256: &str, url: &str) -> Model {
@@ -42,6 +43,11 @@ fn things() -> Model {
 fn clicks() -> Model {
     let url = "https://raw.githubusercontent.com/ChaoningZhang/MobileSAM/f706ad9c4eb7f219c00d9050e46328518ffb65d2/weights/mobile_sam.pt";
     single(CLICKS, 40_728_226, "6dbb90523a35330fedd7f1d3dfc66f995213d81b29a5ca8108dbcdd4e37d6c2f", url)
+}
+
+fn faces() -> Model {
+    let url = "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task";
+    single(FACES, 3_758_596, "64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff", url)
 }
 
 /// Whether the model is there already.
@@ -99,6 +105,7 @@ enum Step<T> {
 
 pub type Masks = Finder<Option<GrayImage>>;
 pub type Poses = Finder<Vec<Person>>;
+pub type Faces = Finder<Option<Face>>;
 
 impl Masks {
     /// `fine`: the outline follows the picture, for cutting it out.
@@ -130,6 +137,17 @@ impl Poses {
             Ok(Box::new(move |picture: &RgbImage| model.find(picture).map_err(|e| e.to_string())))
         });
         Self::with(ctx, vec![picture], &poses(), open)
+    }
+}
+
+impl Faces {
+    /// The largest face in each.
+    pub fn faces(ctx: &Context, pictures: Vec<RgbImage>) -> Self {
+        let open: Open<_> = Arc::new(|| {
+            let model = cutout::Faces::open(&store::models().join(FACES)).map_err(|e| e.to_string())?;
+            Ok(Box::new(move |picture: &RgbImage| model.find(picture).map_err(|e| e.to_string())))
+        });
+        Self::with(ctx, pictures, &faces(), open)
     }
 }
 
