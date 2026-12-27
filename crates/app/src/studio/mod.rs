@@ -342,7 +342,7 @@ fn things(scene: &Scene) -> String {
         }
     }
     if !done.is_empty() {
-        all.push(format!("Already finished: {}. Keep the material, the pattern and the perspective there exactly as they are, and only give them the light, the reflections and the shadows of the scene.", done.join("; ")));
+        all.push(format!("Already finished: {}. Keep the material, the pattern and the perspective there exactly as they are. But they were photographed in plain, even light that does not belong to this scene: make them exactly as bright or as dark, and as wet or as dry, as the place around them, with its light, reflections and shadows on them.", done.join("; ")));
     }
     if !grey.is_empty() {
         all.push(SHAPES.into());
