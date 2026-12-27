@@ -86,6 +86,9 @@ impl From<HashMap<String, Tensor>> for Weights {
 
 impl Weights {
     pub fn open(files: &[impl AsRef<Path>]) -> Result<Self> {
+        for f in files {
+            crate::laps::doing(&format!("opening {}", f.as_ref().file_name().unwrap_or_default().to_string_lossy()));
+        }
         let (mut layers, mut opened, mut places) = (HashMap::new(), Vec::new(), HashMap::new());
         for (i, f) in files.iter().enumerate() {
             let (header, start) = header_and_size(f.as_ref())?;

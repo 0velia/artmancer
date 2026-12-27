@@ -279,6 +279,7 @@ impl QwenImage21 {
         }
         let (h, w) = (height / QWEN21_COMPRESSION, width / QWEN21_COMPRESSION);
         redo.check(edit.first().map(|e| (e.width, e.height)), width, height)?;
+        crate::laps::doing("preparing the prompt");
         if !tell(Progress::Reading) {
             return Ok(None);
         }
@@ -325,6 +326,7 @@ impl QwenImage21 {
         }
         let over = over.map(|(picture, key)| self.encode(&picture, key)).transpose()?;
         let kept = redo.kept(over.as_ref().or(edited.first().map(|e| &e.latent)), 1)?;
+        crate::laps::doing("text encoder is reading the prompt");
         let mut texts = self.read(wanted, skip, &pictures)?;
         let against = if places.is_empty() { None } else { texts.pop() };
         let against = against.as_ref().map(|t| (t, &places[..]));
@@ -333,6 +335,7 @@ impl QwenImage21 {
         // Stays for the previews, so it comes before the blocks are counted, as do the ends.
         let mut decoder = Some(self.decoder(PARTS[0].0, &self.device)?);
         conv::quick(&self.device);
+        crate::laps::doing("preparing the image model");
         self.model.wake_ends()?;
         // What is known of the pictures to edit comes along in every block.
         let known: usize = edit.iter().map(|e| e.width * e.height).sum();

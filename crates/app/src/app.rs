@@ -8,6 +8,7 @@ use krea2::pipeline::{Files, Progress};
 use krea2::qwen21_pipeline::rename;
 use krea2::write::First;
 
+use crate::activity;
 use crate::downloads::Downloads;
 use crate::credits;
 use crate::frame;
@@ -2728,6 +2729,10 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if icon_button(ui, "Settings", &icons::SETTINGS).clicked() {
                     self.show_settings = true;
+                }
+                ui.add_space(8.0);
+                if icon_button(ui, "Activity: what is happening now (F12)", &icons::WORDS).clicked() {
+                    activity::toggle();
                 }
                 ui.add_space(8.0);
                 let open = self.gallery.open;
@@ -5699,6 +5704,17 @@ impl eframe::App for App {
         }
         self.info = self.info.take().filter(|i| i.show(ui.ctx()));
         self.settings_window(ui.ctx());
+        let (words, number) = self.count();
+        activity::stage(match self.stage {
+            Stage::Idle => "Idle".into(),
+            Stage::Working(Progress::Step(_)) => format!("Step {number}"),
+            Stage::Working(Progress::Decoding) => "Decoding the image".into(),
+            _ => words,
+        });
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F12)) {
+            activity::toggle();
+        }
+        activity::show(ui.ctx());
         let ctx = ui.ctx().clone();
         self.settings.window = frame::size(&ctx).or(self.settings.window);
         let window = ctx.content_rect();
