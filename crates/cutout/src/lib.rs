@@ -23,7 +23,7 @@ use candle_core::{bail, Result};
 use layers::{Array, Layer};
 pub use click::{Click, Seen};
 pub use fill::Fill;
-pub use face::{Face, Faces, OVAL};
+pub use face::{Face, Faces, Mien, OVAL};
 pub use hand::{Hand, Hands};
 pub use mask::{refined, Wanted};
 use net::Net;

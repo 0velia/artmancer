@@ -113,8 +113,18 @@ pub enum Layer {
     Reshape(Vec<f32>),
     Transpose,
     Sum,
-    /// The mean of each channel over the whole picture.
+    /// The mean along some axes, which go away or stay with a single place.
     Mean { keep: bool },
+    Subtract(After),
+    Divide(After),
+    /// How far apart two are, squared.
+    Apart,
+    Negate,
+    Root,
+    /// One divided by the root.
+    OverRoot,
+    /// A part of it. The numbers say, bit by bit, which axes are taken whole and which go away.
+    Slice { from_start: i32, to_end: i32, gone: i32 },
     /// Every number of the result comes from all numbers.
     Full(After),
     Softmax(f32),
@@ -135,6 +145,13 @@ impl Layer {
             6 | 124 => Layer::Same,
             9 if need()?.byte(1)? == 0 => Layer::Full(ending(0)?),
             14 => Layer::Logistic,
+            41 => Layer::Subtract(ending(0)?),
+            42 => Layer::Divide(ending(0)?),
+            45 if need()?.int(2, 0)? == 0 && need()?.int(3, 0)? == 0 => Layer::Slice { from_start: need()?.int(0, 0)?, to_end: need()?.int(1, 0)?, gone: need()?.int(4, 0)? },
+            59 => Layer::Negate,
+            75 => Layer::Root,
+            76 => Layer::OverRoot,
+            99 => Layer::Apart,
             40 => Layer::Mean { keep: need()?.byte(0)? != 0 },
             17 => {
                 let t = need()?;
@@ -181,6 +198,32 @@ impl Layer {
             }
             (Layer::Transpose, [x, order]) => transpose(x, &order.numbers()),
             (Layer::Sum, [x, axis]) => sum(x, &axis.data),
+            (Layer::Subtract(after), [a, b]) => Ok(after.done(each(a, b, |a, b| a - b)?)),
+            (Layer::Divide(after), [a, b]) => Ok(after.done(each(a, b, |a, b| a / b)?)),
+            (Layer::Apart, [a, b]) => each(a, b, |a, b| (a - b) * (a - b)),
+            (Layer::Negate, [x]) => Array::new(x.shape.clone(), x.data.iter().map(|v| -v).collect()),
+            (Layer::Root, [x]) => Array::new(x.shape.clone(), x.data.iter().map(|v| v.sqrt()).collect()),
+            (Layer::OverRoot, [x]) => Array::new(x.shape.clone(), x.data.iter().map(|v| 1.0 / v.sqrt()).collect()),
+            (Layer::Slice { from_start, to_end, gone }, [x, from, to, step]) => {
+                if step.data.iter().any(|s| *s != 1.0) || from.data.len() != x.shape.len() || to.data.len() != x.shape.len() {
+                    bail!("only parts in one piece")
+                }
+                let bit = |of: i32, i: usize| of >> i & 1 == 1;
+                let end = |v: f32, n: usize| (if v < 0.0 { v + n as f32 } else { v }).clamp(0.0, n as f32) as usize;
+                let parts = x.shape.iter().enumerate().map(|(i, n)| {
+                    let a = if bit(*from_start, i) { 0 } else { end(from.data[i], *n) };
+                    let b = if bit(*gone, i) { a + 1 } else if bit(*to_end, i) { *n } else { end(to.data[i], *n) };
+                    if a < b && b <= *n { Ok((a, b - a)) } else { bail!("a part that isn't there") }
+                }).collect::<Result<Vec<_>>>()?;
+                let shape: Vec<usize> = parts.iter().map(|p| p.1).collect();
+                let mut place = vec![0; shape.len()];
+                let data = (0..shape.iter().product()).map(|_| {
+                    let at = place.iter().zip(&parts).zip(&x.shape).fold(0, |at, ((p, part), n)| at * n + p + part.0);
+                    step_on(&mut place, &shape);
+                    x.data[at]
+                }).collect();
+                Array::new(shape.iter().enumerate().filter(|(i, _)| !bit(*gone, *i)).map(|(_, n)| *n).collect(), data)
+            }
             (Layer::Mean { keep }, [x, axes]) => mean(x, &axes.data, *keep),
             (Layer::Full(after), [x, w, rest @ ..]) => Ok(after.done(full(x, w, rest.first())?)),
             (Layer::Softmax(beta), [x]) => softmax(x, *beta),
@@ -417,16 +460,21 @@ fn sum(x: &Array, axis: &[f32]) -> Result<Array> {
 }
 
 fn mean(x: &Array, axes: &[f32], keep: bool) -> Result<Array> {
-    let [1, h, w, c] = x.four()? else { bail!("only one picture at once") };
-    let mut axes: Vec<f32> = axes.iter().map(|a| if *a < 0.0 { a + 4.0 } else { *a }).collect();
-    axes.sort_by(f32::total_cmp);
-    if axes != [1.0, 2.0] || h * w == 0 {
-        bail!("a mean along other axes: {axes:?}")
+    let long = x.shape.len();
+    let axes: Vec<usize> = axes.iter().map(|a| if *a < 0.0 { (*a + long as f32) as usize } else { *a as usize }).collect();
+    if axes.iter().any(|a| *a >= long) || x.data.is_empty() {
+        bail!("a mean along an axis that isn't there")
     }
-    let mut data = vec![0.0; c];
-    x.data.chunks_exact(c).for_each(|p| data.iter_mut().zip(p).for_each(|(a, p)| *a += p));
-    data.iter_mut().for_each(|v| *v /= (h * w) as f32);
-    Array::new(if keep { vec![1, 1, 1, c] } else { vec![1, c] }, data)
+    let shape: Vec<usize> = x.shape.iter().enumerate().map(|(i, n)| if axes.contains(&i) { 1 } else { *n }).collect();
+    let mut data = vec![0.0; shape.iter().product()];
+    let mut place = vec![0; long];
+    for v in &x.data {
+        data[place.iter().zip(&shape).fold(0, |at, (p, n)| at * n + if *n == 1 { 0 } else { *p })] += v;
+        step_on(&mut place, &x.shape);
+    }
+    let count = (x.data.len() / data.len()) as f32;
+    data.iter_mut().for_each(|v| *v /= count);
+    Array::new(shape.into_iter().enumerate().filter(|(i, _)| keep || !axes.contains(i)).map(|(_, n)| n).collect(), data)
 }
 
 fn full(x: &Array, w: &Array, bias: Option<&&Array>) -> Result<Array> {

@@ -97,9 +97,11 @@ mod tests {
     fn runs_one() {
         let get = |name: &str| std::env::var(name).expect("NET, NET_IN and NET_OUT");
         let picture = file::floats(&std::fs::read(get("NET_IN")).unwrap());
+        // The one for expressions takes points, and the others a picture.
         let side = (picture.len() / 3).isqrt();
+        let shape = if picture.len() == 292 { vec![1, 146, 2] } else { vec![1, side, side, 3] };
         let net = Net::read(&std::fs::read(get("NET")).unwrap()).unwrap();
-        let all = net.run(Array::new(vec![1, side, side, 3], picture).unwrap()).unwrap();
+        let all = net.run(Array::new(shape, picture).unwrap()).unwrap();
         let bytes: Vec<u8> = all.iter().flat_map(|a| &a.data).flat_map(|v| v.to_le_bytes()).collect();
         std::fs::write(get("NET_OUT"), bytes).unwrap();
     }

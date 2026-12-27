@@ -8,6 +8,7 @@ use std::path::Path;
 use candle_core::{bail, Error, Result};
 use image::RgbImage;
 
+use crate::face::{Faces, Mien};
 use crate::hand::{Hand, Hands};
 use crate::layers::Array;
 use crate::net::Net;
@@ -25,6 +26,7 @@ pub struct People {
     find: Net,
     look: Net,
     hands: Option<Hands>,
+    faces: Option<Faces>,
 }
 
 /// The points are in Google's order: 0 nose, 2 and 5 eyes, 7 and 8 ears, 9 and 10 mouth, 11
@@ -40,6 +42,8 @@ pub struct Person {
     pub seen: [f32; 33],
     /// The left and the right hand, if they were looked for and found.
     pub hands: [Option<Hand>; 2],
+    /// What the face does, if it was looked for and could be seen.
+    pub mien: Option<Mien>,
 }
 
 impl Person {
@@ -66,13 +70,36 @@ impl Person {
 }
 
 impl Person {
-    fn with_hands(&self, picture: &RgbImage, hands: &Hands) -> Result<[Option<Hand>; 2]> {
+    /// How many pixels a metre is, from the trunk or from the longest of the limbs.
+    fn metre(&self) -> f32 {
         let p = &self.points;
         let far = |a: usize, b: usize| (p[a][0] - p[b][0]).hypot(p[a][1] - p[b][1]);
         let body = self.body();
         let long = |a: usize, b: usize| (0..3).map(|k| (body[a][k] - body[b][k]).powi(2)).sum::<f32>().sqrt();
-        // How many pixels a metre is, from the trunk or from the longest of the limbs.
-        let metre = [(11, 12), (23, 24), (11, 23), (12, 24), (11, 13), (12, 14)].iter().map(|(a, b)| far(*a, *b) / long(*a, *b).max(0.05)).fold(0.0, f32::max);
+        [(11, 12), (23, 24), (11, 23), (12, 24), (11, 13), (12, 14)].iter().map(|(a, b)| far(*a, *b) / long(*a, *b).max(0.05)).fold(0.0, f32::max)
+    }
+
+    fn with_face(&self, picture: &RgbImage, faces: &Faces) -> Result<Option<Mien>> {
+        let middle = |of: &[usize]| [0, 1].map(|k| of.iter().map(|i| self.points[*i][k]).sum::<f32>() / of.len() as f32);
+        let (eyes, mouth) = (middle(&[2, 5]), middle(&[9, 10]));
+        let high = (eyes[0] - mouth[0]).hypot(eyes[1] - mouth[1]);
+        let side = (0.2 * self.metre()).max(2.2 * high);
+        // In fewer pixels than that, an expression is only a guess.
+        if side < 40.0 {
+            return Ok(None);
+        }
+        let at = [0, 1].map(|k| (eyes[k] + mouth[k]) / 2.0);
+        let turn = (eyes[0] - mouth[0]).atan2(mouth[1] - eyes[1]);
+        let Some(face) = faces.near(picture, at, side, turn)? else { return Ok(None) };
+        // Seen from the side, half of it is a guess.
+        if face.aside().abs() > 0.75 {
+            return Ok(None);
+        }
+        faces.mien(&face).map(Some)
+    }
+
+    fn with_hands(&self, picture: &RgbImage, hands: &Hands) -> Result<[Option<Hand>; 2]> {
+        let (p, metre) = (&self.points, self.metre());
         let mut found = [None, None];
         for (i, hand) in found.iter_mut().enumerate() {
             let knuckles = [0, 1].map(|k| (2.0 * p[19 + i][k] + p[17 + i][k]) / 3.0);
@@ -193,12 +220,12 @@ impl People {
             zip.by_name(name).map_err(Error::wrap)?.take(1 << 27).read_to_end(&mut data)?;
             Net::read(&data)
         };
-        Ok(Self { find: net("pose_detector.tflite")?, look: net("pose_landmarks_detector.tflite")?, hands: None })
+        Ok(Self { find: net("pose_detector.tflite")?, look: net("pose_landmarks_detector.tflite")?, hands: None, faces: None })
     }
 
-    /// Looks at everyone's hands, too.
-    pub fn with(self, hands: Hands) -> Self {
-        Self { hands: Some(hands), ..self }
+    /// Looks at everyone's hands and faces, too.
+    pub fn with(self, hands: Hands, faces: Faces) -> Self {
+        Self { hands: Some(hands), faces: Some(faces), ..self }
     }
 
     /// Everyone in the picture, the largest first.
@@ -225,6 +252,11 @@ impl People {
         if let Some(hands) = &self.hands {
             for p in &mut all {
                 p.hands = p.with_hands(picture, hands)?;
+            }
+        }
+        if let Some(faces) = &self.faces {
+            for p in &mut all {
+                p.mien = p.with_face(picture, faces)?;
             }
         }
         Ok(all)
@@ -290,6 +322,7 @@ impl People {
             }),
             seen: std::array::from_fn(|i| sure(flat.data[i * 5 + 3])),
             hands: [None, None],
+            mien: None,
         }))
     }
 }
@@ -320,7 +353,7 @@ mod tests {
         let world: [[f32; 3]; 33] = std::array::from_fn(|i| [(i % 5) as f32 * 0.1, i as f32 * 0.05, 0.02 * i as f32]);
         let mut points = world.map(|[x, y, _]| [x * 200.0 + 70.0, y * 200.0 + 30.0]);
         points[0] = [70.0, 50.0];
-        let body = Person { points, world, seen: [1.0; 33], hands: [None, None] }.body();
+        let body = Person { points, world, seen: [1.0; 33], hands: [None, None], mien: None }.body();
         let from = |a: usize, b: usize, k: usize| body[a][k] - body[b][k];
         assert!((from(30, 11, 1) - 0.95).abs() < 1e-3 && (from(0, 5, 1) + 0.15).abs() < 1e-3 && body[9][2] == world[9][2]);
     }

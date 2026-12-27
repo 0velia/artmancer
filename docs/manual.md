@@ -394,13 +394,13 @@ A **style** comes last: the scene is put together first, everybody becomes who t
 
 ### Mannequins
 
-- **Pose** has cards with poses. Keep your own there, or take a pose from a photo. **Turn its people into mannequins**, on a picture, puts one over each person. The hands come along: how the wrist is bent and what each finger does. Hands that can't be seen well stay relaxed.
+- **Pose** has cards with poses. Keep your own there, or take a pose from a photo. **Turn its people into mannequins**, on a picture, puts one over each person. The hands come along: how the wrist is bent and what each finger does. Hands that can't be seen well stay relaxed. The look on the face comes along as words in the **Face** line, which you can change or empty.
 - **Left hand** and **Right hand** set the fingers and turn the palm. To bend a wrist, pull the dot at the knuckles.
 - **RefMod**, **Wears** and **LoRA** make it one of your own characters. That takes one more step after the blend. FLUX.2 Klein keeps the pose best.
 
 ### Ground, walls and objects
 
-**Add** also has a floor, walls and simple shapes in 3D, or draw them with four clicks. Mannequins stand on them and throw shadows. Say what each one is, such as `a mossy stone wall` or `an old wooden bench`.
+**Add** also has a floor, walls and simple shapes in 3D, or draw them with four clicks. Mannequins stand on them. The model draws the shadows itself, so that they fit the light of the place. **Sun**, in the ground's panel, gives it hard ones from the upper left. Say what each one is, such as `a mossy stone wall` or `an old wooden bench`.
 
 **Render** then finishes that one part. Not the wall you wanted? Change the words and press **Render again**, and nothing else changes. Finished parts are saved with the scene. The mannequins stay grey until you blend, so that everybody is painted into the finished scene.
 

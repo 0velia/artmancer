@@ -358,13 +358,47 @@ fn wish(words: &str, people: &str, family: Family, light: Light) -> String {
     [BLEND, KEEP, people, light, &words].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
+/// How much of the finished scene may change for its style, as in a remix. From pure noise the
+/// people came out smaller and with other arms, whatever the words said. Clay or a pencil drawing
+/// needs more room than a photo with other colours.
+pub fn held(medium: Option<&Medium>) -> f64 {
+    if medium.is_some() { 0.85 } else { 0.75 }
+}
+
+/// The words of a style without what they say about where things stand and how near they are. In a
+/// finished scene that is settled, and "centered frames using wide shots" moved people away.
+pub fn only_look(words: &str) -> String {
+    const PLACES: [&str; 14] = ["composition", "framing", "framed", "centered", "centred", "wide shot", "close-up", "closeup", "camera angle", "viewpoint", "symmetr", "rule of thirds", "negative space", "foreground"];
+    let places = |part: &str| {
+        let part = part.to_lowercase();
+        PLACES.iter().any(|p| part.contains(p))
+    };
+    let mut all = Vec::new();
+    for sentence in words.trim().trim_end_matches(['.', ',', ' ']).split(". ") {
+        // Some of them are lists with a name: "Composition: ...". The name alone tells enough.
+        let (name, rest) = sentence.split_once(": ").filter(|(n, _)| n.len() < 40).unwrap_or(("", sentence));
+        if places(name) {
+            continue;
+        }
+        let kept: Vec<&str> = rest.split("; ").map(|p| p.trim()).filter(|p| !places(p)).collect();
+        let kept = if kept.len() == rest.split("; ").count() && !places(rest) { rest.to_string() } else { kept.join("; ") };
+        let kept = if places(&kept) { String::new() } else { kept };
+        // A long list with commas loses only what is about places.
+        let kept = if kept.is_empty() && !rest.contains("; ") { rest.split(", ").filter(|p| !places(p)).collect::<Vec<_>>().join(", ") } else { kept };
+        if !kept.is_empty() {
+            all.push(if name.is_empty() { kept } else { format!("{name}: {kept}") });
+        }
+    }
+    if all.is_empty() { words.trim().trim_end_matches(['.', ',', ' ']).into() } else { all.join(". ") }
+}
+
 /// The last step: a finished scene in another style. It is for all of the image, or people would
 /// stay photographs in a painting.
 pub fn restyled(looks: &[Styled], medium: Option<&Medium>) -> String {
     let each: Vec<&str> = looks.iter().map(|l| l.words.as_str()).collect();
     let how = if each.len() > 1 { "in one style that mixes these" } else { "in one style" };
     let style = format!("{how}: {}.", each.join("; "));
-    const SAME: &str = "Everything in it stays where it is and as large: the same people with the same faces, hair, clothes and poses, the same objects, the same place and the same view.";
+    const SAME: &str = "Everything in it stays where it is and as large: the same people with the same faces, hair, clothes and poses, the same objects, the same place and the same view. Nobody comes nearer, moves away or moves to the middle, and whoever is cut off by the edge of the image stays cut off there.";
     let Some(Medium { a, how, .. }) = medium else {
         return format!("Make <image_1> again in another style. {SAME} Only the style changes. The whole new image, with its people, its objects and its background, is made {style}");
     };
@@ -386,6 +420,53 @@ fn of_file<'a>(file: &Option<String>, refmods: &'a [RefMod]) -> Option<&'a RefMo
     refmods.iter().find(|r| Some(refmods::file_name(&r.file)) == *file)
 }
 
+/// Where the lower edge of the image cuts somebody off, if it does. A model that is asked for
+/// shoes, or only sees legs that end somewhere, steps back until the feet are in the image.
+fn cut_at(scene: &Scene, l: &Layer, figure: &Figure) -> Option<&'static str> {
+    let below = |j: fn(usize) -> Joint| (0..2).all(|i| l.of_picture(figure.joint(j(i)))[1] > scene.size.h as f32);
+    match () {
+        _ if l.of_picture(figure.joint(Joint::Hips))[1] > scene.size.h as f32 => Some("above the hips"),
+        _ if below(Joint::Knee) => Some("at the thighs"),
+        _ if below(Joint::Foot) => Some("at the shins"),
+        _ => None,
+    }
+}
+
+/// Hands that their own body hides, in a sentence. Models like to bring them out to the front.
+fn behind(l: &Layer, figure: &Figure, who: &str) -> String {
+    let mut hidden = [figure.hides(0), figure.hides(1)];
+    // In a mirrored picture the left hand is the right one.
+    if l.place.flip {
+        hidden.swap(0, 1);
+    }
+    let at = |back: bool| if back { "behind the back" } else { "behind the body" };
+    match hidden {
+        [Some(a), Some(b)] => format!(" {who} keeps both hands {}: the body hides them, and they can't be seen.", at(a && b)),
+        [Some(a), None] => format!(" {who} keeps the left hand {}: the body hides it, and it can't be seen.", at(a)),
+        [None, Some(b)] => format!(" {who} keeps the right hand {}: the body hides it, and it can't be seen.", at(b)),
+        _ => String::new(),
+    }
+}
+
+/// Whom the edge cuts off and whose hands are hidden, in sentences.
+fn edges(scene: &Scene) -> String {
+    let all = mannequins(scene);
+    let one = all.len() == 1;
+    let count = all.len();
+    let each = all.into_iter().enumerate().filter_map(|(i, (l, f))| {
+        let who = match i {
+            _ if one => "The person",
+            0 => "The person on the left",
+            i if i + 1 == count => "The person on the right",
+            _ => "The person in between",
+        };
+        let hands = behind(l, &f, who).trim().to_string();
+        let Some(at) = cut_at(scene, l, &f) else { return Some(hands).filter(|h| !h.is_empty()) };
+        Some(format!("{who} is close to the camera, and the lower edge of the image cuts them off {at}: the feet and shoes are outside of the image and can't be seen, whatever else is said about them. {hands}").trim_end().to_string())
+    });
+    each.collect::<Vec<_>>().join(" ")
+}
+
 /// Says who they are, in words. Those with a RefMod become somebody of that kind first.
 fn people(scene: &Scene, refmods: &[RefMod]) -> String {
     let all = mannequins(scene);
@@ -395,8 +476,8 @@ fn people(scene: &Scene, refmods: &[RefMod]) -> String {
     let count = all.len();
     let one = count == 1;
     // Their feet are bare like the mannequins' otherwise.
-    let bare = all.iter().any(|(l, _)| l.who.to_lowercase().contains("bare"));
-    let mut text = format!("The grey mannequin{} only {} in: turn {} into a real person with skin, hair on the head, a face of their own, and clothes{} instead of the grey suit, in exactly the same pose, at the same place and as large. Nothing of the mannequin{} is left.", if one { "" } else { "s" }, if one { "stands" } else { "stand" }, if one { "it" } else { "each of them" }, if bare { "" } else { " and shoes" }, if one { "" } else { "s" });
+    let bare = all.iter().any(|(l, f)| l.who.to_lowercase().contains("bare") || cut_at(scene, l, f).is_some());
+    let mut text = format!("The grey mannequin{} only {} in: turn {} into a real person with skin, hair on the head, a face of their own, and clothes{} instead of the grey suit, in exactly the same pose, at the same place and as large. Nothing of the mannequin{} is left. Shadows are only those that the light of this place makes.", if one { "" } else { "s" }, if one { "stands" } else { "stand" }, if one { "it" } else { "each of them" }, if bare { "" } else { " and shoes" }, if one { "" } else { "s" });
     for (i, (l, figure)) in all.into_iter().enumerate() {
         let cast = of_file(&l.cast, refmods);
         let words = l.who.trim().trim_end_matches('.');
@@ -415,8 +496,9 @@ fn people(scene: &Scene, refmods: &[RefMod]) -> String {
             1 => " One hand points with a straight index finger, and its other fingers are closed.",
             _ => " Both hands point with a straight index finger, and the other fingers are closed.",
         };
+        let face = face_of(l);
         let who = match (words, shape, cast) {
-            ("", "", None) if points.is_empty() => continue,
+            ("", "", None) if points.is_empty() && face.is_empty() => continue,
             ("", "", None) => "a person".into(),
             ("", "", Some(_)) => "a person".to_string(),
             ("", shape, _) => shape.to_string(),
@@ -430,9 +512,19 @@ fn people(scene: &Scene, refmods: &[RefMod]) -> String {
             (_, 3) => "The mannequin in the middle".into(),
             (i, _) => format!("Mannequin number {} from the left", i + 1),
         };
-        text += &format!(" {place} is {who}.{points}");
+        text += &format!(" {place} is {who}.{points}{face}");
+    }
+    let edges = edges(scene);
+    if !edges.is_empty() {
+        text += &format!(" {edges}");
     }
     text
+}
+
+/// A sentence about the face of a mannequin, if there is something to say.
+fn face_of(l: &Layer) -> String {
+    let mien = l.mien.trim().trim_end_matches('.');
+    if mien.is_empty() || l.figure.is_none() { String::new() } else { format!(" The expression on the face: {mien}.") }
 }
 
 /// Where a layer is, for somebody who looks at the image.
@@ -460,7 +552,8 @@ fn facts(scene: &Scene, refmods: &[RefMod], fresh: bool) -> String {
         let fact = match (&l.figure, l.solid.map(|s| s.form), l.ground) {
             (Some(_), ..) => {
                 let name = of_file(&l.cast, refmods).map_or("", |r| r.name.as_str());
-                let who = [name, words].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(", ");
+                let mien = l.mien.trim().trim_end_matches('.');
+                let who = [name, words, mien].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(", ");
                 format!("- A person{place}{}{who}.", if who.is_empty() { "" } else { ": " })
             }
             (_, Some(Form::Area), _) => is(&format!("area on the ground{place}")),
@@ -849,10 +942,15 @@ impl Studio {
         wish(&self.words, &who, family, light)
     }
 
+    /// Who is cut off by the lower edge. Every step has to know, or they move back.
+    pub fn edges(&self) -> String {
+        edges(&self.scene)
+    }
+
     /// What is changed afterwards, one after the other.
     pub fn roles(&self, refmods: &[RefMod], loras: &[Lora]) -> Result<Vec<Role>, String> {
         let mut all = Vec::new();
-        for (i, (l, _)) in mannequins(&self.scene).into_iter().enumerate() {
+        for (i, (l, figure)) in mannequins(&self.scene).into_iter().enumerate() {
             let (cast, wears) = (of_file(&l.cast, refmods), of_file(&l.wears, refmods));
             let get = |r: Option<&RefMod>, most, name: &str| r.map_or(Ok((Vec::new(), true)), |r| views(r, most, &format!("{i}-{name}")));
             let ((mut pictures, whole), (clothes, _)) = (get(cast, VIEWS, "who")?, get(wears, 1, "wears")?);
@@ -865,7 +963,13 @@ impl Studio {
             let own = &lora.iter().flat_map(|(l, _)| l.triggers.iter().map(String::as_str)).chain(Some(own).filter(|o| !o.is_empty())).collect::<Vec<_>>().join(", ");
             let words = role(own, cast.and_then(|r| r.whom), pictures.len(), whole && clothes.is_empty() && own.is_empty(), clothes.len());
             let front = if self.scene.is_covered(l) { " Whatever is in front of this person stays in front, exactly as it is, and hides the same parts of the new one." } else { "" };
-            let words = words + front;
+            let face = match (face_of(l), pictures.is_empty()) {
+                (f, _) if f.is_empty() => f,
+                (f, true) => f,
+                (f, false) => f + " It is this one, and not that of the other images.",
+            };
+            let edge = cut_at(&self.scene, l, &figure).map_or(String::new(), |at| format!(" The lower edge of the image cuts this person off {at}, and that stays so: the feet and shoes can't be seen."));
+            let words = words + &face + &edge + &behind(l, &figure, "The person") + front;
             pictures.extend(clothes);
             all.push(Role { words, pictures, lora: lora.map(|(l, strength)| (l.path.clone(), strength)), painted: Painted { mask: Mask(self.scene.around(l)), soft: 6.0, close: true, alone: true } });
         }
@@ -933,6 +1037,10 @@ impl Studio {
             if let Some(p) = wears {
                 text += &format!(", who wears the clothes shown in {p}");
             }
+            let mien = l.mien.trim().trim_end_matches('.');
+            if !mien.is_empty() {
+                text += &format!(", with this expression on the face: {mien}");
+            }
             others.push(text);
         }
         if pictures.is_empty() && others.is_empty() {
@@ -991,7 +1099,7 @@ impl Studio {
     /// The walls, the ground and the objects that are described and still grey.
     fn grey(&self) -> Vec<u64> {
         let scene = self.scene.as_shot();
-        scene.layers.iter().filter(|l| l.shown && (l.is_blank() || l.plane().is_some() || l.solid.is_some()) && !scene.is_finished(l) && !l.who.trim().is_empty() && !matches!(l.ground, Some(Ground::Lines | Ground::Shadows))).map(|l| l.id).collect()
+        scene.layers.iter().filter(|l| l.shown && (l.is_blank() || l.plane().is_some() || l.solid.is_some()) && !scene.is_finished(l) && !l.who.trim().is_empty() && !matches!(l.ground, Some(Ground::Lines | Ground::Clear | Ground::Shadows))).map(|l| l.id).collect()
     }
 
     /// The mannequin that is picked, or the only one.
@@ -1363,13 +1471,20 @@ impl Studio {
     fn take_poses(&mut self, id: u64, people: &[Person]) {
         let Some(l) = self.scene.layer_mut(id) else { return };
         if let Some(old) = l.figure {
+            if let Some(mien) = &people[0].mien {
+                l.mien = mien.words();
+            }
             return l.set_figure(Figure { pose: posed(&people[0]), around: 0.0, above: 0.0, ..old }, true);
         }
         // The largest is in front.
         for p in people.iter().rev() {
             let f = Figure { around: 0.0, ..Figure::new(posed(p)) };
             let name = self.next_mannequin();
-            self.picked = self.scene.cover(id, name, f, &same_places(&f, p)).or(self.picked);
+            let new = self.scene.cover(id, name, f, &same_places(&f, p));
+            if let (Some(l), Some(mien)) = (new.and_then(|id| self.scene.layer_mut(id)), &p.mien) {
+                l.mien = mien.words();
+            }
+            self.picked = new.or(self.picked);
         }
     }
 
@@ -2181,7 +2296,7 @@ impl Studio {
             layer_choices(ui, l);
             if l.is_picture() {
                 ui.add_space(6.0);
-                let more = if finder::poses_ready() { "" } else { " The first time, it fetches a small model by Google (38 MB), free for any use." };
+                let more = if finder::poses_ready() { "" } else { " The first time, it fetches a small model by Google (42 MB), free for any use." };
                 people = ui.add_enabled(free, egui::Button::new("Turn its people into mannequins")).on_hover_text(format!("Puts a mannequin over each person, in the same pose.{more}")).clicked();
             }
         });
@@ -3308,7 +3423,7 @@ fn stand_choices(ui: &mut egui::Ui, l: &mut Layer, ground: bool) -> bool {
 
 fn ground_choices(ui: &mut egui::Ui, l: &mut Layer, eye: &mut Eye, size: Size) {
     choice(ui, "Shows", |ui| {
-        let all = [(Ground::Lines, "Lines", "Lines for you. The image only gets the shadows."), (Ground::Shadows, "Shadows", "Only the shadows"), (Ground::Solid, "Grey", "A grey ground that becomes what you describe. It covers the background below the horizon.")];
+        let all = [(Ground::Lines, "Lines", "Lines for you. They aren't in the image, and the model draws its own shadows."), (Ground::Shadows, "Sun", "Hard shadows, too, as from a sun at the upper left"), (Ground::Solid, "Grey", "A grey ground that becomes what you describe. It covers the background below the horizon.")];
         l.ground = choices(ui, l.ground.unwrap_or_default(), &all).or(l.ground);
     });
     let high = size.h as f32;
@@ -3452,6 +3567,10 @@ fn figure_choices(ui: &mut egui::Ui, l: &mut Layer, by: &Blend, cards: &mut Card
             let edit = egui::TextEdit::singleline(&mut l.who).hint_text(hint).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(8, 6));
             ui.add(edit).on_hover_text("Who it becomes in the image. Clothes and hair, too.");
         });
+    });
+    choice(ui, "Face", |ui| {
+        let edit = egui::TextEdit::singleline(&mut l.mien).hint_text("smiling, eyes closed").desired_width(f32::INFINITY).margin(egui::Margin::symmetric(8, 6));
+        ui.add(edit).on_hover_text("The expression. A pose from a photo fills this in, and you can change it. Empty leaves it to the model. The mannequin itself stays calm.");
     });
     refmod_choice(ui, "RefMod", Kind::Character, &mut l.cast, refmods, "One of your characters, whom it becomes. That takes one more step after the blend. FLUX.2 Klein keeps the pose best, Qwen Image likes to turn the face to the viewer.");
     if l.wears.is_some() || refmods.iter().any(|r| r.kind == Kind::Clothing) {
@@ -3620,7 +3739,7 @@ mod tests {
             id
         };
         let right = new(&mut s, 900.0, "a man in a red jacket.");
-        assert!(people(&s, &[]).ends_with("of the mannequin is left. The mannequin is a man in a red jacket."), "{}", people(&s, &[]));
+        assert!(people(&s, &[]).ends_with("that the light of this place makes. The mannequin is a man in a red jacket."), "{}", people(&s, &[]));
         let left = new(&mut s, 100.0, "");
         s.layer_mut(left).unwrap().figure.as_mut().unwrap().shape = 1.0;
         assert!(people(&s, &[]).ends_with("The mannequin on the left is a woman. The mannequin on the right is a man in a red jacket."));
@@ -3754,6 +3873,38 @@ mod tests {
         assert!(roles[0].lora.as_ref().is_some_and(|l| l.0.ends_with("Old Knight.safetensors") && (l.1 - 0.8).abs() < 1e-6));
         // It is for another model.
         assert!(s.roles(&[], &[]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_style_does_not_move_anybody() {
+        let look = only_look("Visual style, Analog: Palette: desaturated earthy tones. Lighting: diffused light. Composition: centered frames using wide shots; diagonal lines. Atmosphere: quiet, close-up intimacy, warm.");
+        assert_eq!(look, "Visual style, Analog: Palette: desaturated earthy tones. Lighting: diffused light. Atmosphere: quiet, warm");
+        assert_eq!(only_look("A loose watercolor painting, soft edges."), "A loose watercolor painting, soft edges");
+        assert_eq!(only_look("wide shot"), "wide shot");
+        let mut s = Studio::default();
+        let id = s.scene.add_figure("A".into(), Figure::new(figure::pose(0).0));
+        assert!(s.edges().is_empty() && people(&s.scene, &[]).contains("and shoes"));
+        let l = s.scene.layer_mut(id).unwrap();
+        l.stand = None;
+        l.place.scale *= 1.6;
+        let (feet, high) = (l.of_picture(l.figure.unwrap().joint(Joint::Foot(0)))[1], s.scene.size.h as f32);
+        assert!(feet > high, "{feet} {high}");
+        let text = people(&s.scene, &[]);
+        assert!(text.contains("cuts them off") && !text.contains("and shoes instead"), "{text}");
+    }
+
+    #[test]
+    fn hands_behind_the_back_are_said() {
+        let mut s = Studio::default();
+        let id = s.scene.add_figure("A".into(), Figure { around: 0.0, ..Figure::new(figure::pose(0).0) });
+        assert!(!s.edges().contains("hand"), "{}", s.edges());
+        let l = s.scene.layer_mut(id).unwrap();
+        let f = l.figure.as_mut().unwrap();
+        // Down and back, then in behind the trunk.
+        f.pose.arms = [1.0f32, -1.0].map(|side| [[side * 0.35, -0.85, -0.4], [-side * 0.75, -0.55, -0.35]].map(|v: [f32; 3]| v.map(|c| c / v.iter().map(|c| c * c).sum::<f32>().sqrt())));
+        assert!(s.edges().contains("The person keeps both hands behind the back"), "{}", s.edges());
+        s.scene.layer_mut(id).unwrap().figure.as_mut().unwrap().around = 180.0;
+        assert!(!s.edges().contains("hand"), "{}", s.edges());
     }
 
     #[test]
@@ -4179,12 +4330,13 @@ mod tests {
     fn hands_from_photos() {
         let models = std::path::PathBuf::from(std::env::var("MODELS").unwrap());
         let open = |f: &str| models.join(f);
-        let people = cutout::People::open(&open("pose_landmarker_heavy.task")).unwrap().with(cutout::Hands::open(&open("hand_landmarker.task")).unwrap());
+        let people = cutout::People::open(&open("pose_landmarker_heavy.task")).unwrap().with(cutout::Hands::open(&open("hand_landmarker.task")).unwrap(), cutout::Faces::open(&open("face_landmarker.task")).unwrap());
         for file in std::env::var("PHOTOS").unwrap().split(',') {
             let mut img = image::open(file).unwrap().into_rgb8();
             for (n, p) in people.find(&img).unwrap().iter().enumerate() {
                 let pose = posed(p);
-                println!("{file} {n}: palms {:?}, wrists {:?}, left {:?}", pose.palms, pose.wrists, p.hands.each_ref().map(|h| h.as_ref().map(|h| h.left)));
+                println!("{file} {n}: {:?}", p.mien.as_ref().map(cutout::Mien::words));
+                println!("palms {:?}, wrists {:?}, left {:?}", pose.palms, pose.wrists, p.hands.each_ref().map(|h| h.as_ref().map(|h| h.left)));
                 let ends = |k: usize| p.points.iter().map(|q| q[k]).fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(v), b.max(v)));
                 let ((l, r), (t, b)) = (ends(0), ends(1));
                 let side = (r - l).max(b - t) * 1.25;

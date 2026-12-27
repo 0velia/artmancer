@@ -50,6 +50,8 @@ pub struct Layer {
     pub backdrop: Option<bool>,
     /// Who it stands for, or what a shape is.
     pub who: String,
+    /// What the face of a mannequin does: "smiling broadly, eyes closed".
+    pub mien: String,
     /// The files of the RefMods that show who it becomes, and what it wears.
     pub cast: Option<String>,
     pub wears: Option<String>,
@@ -296,7 +298,7 @@ impl Layer {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
             (a, b) => a.is_none() && b.is_none(),
         };
-        turned.abs() < 0.05 && cut && paint && skin && (self.stand, self.solid, self.ground) == (other.stand, other.solid, other.ground) && (set(self) || Arc::ptr_eq(&self.picture, &other.picture)) && rest(self) == rest(other) && self.name == other.name && (&self.who, &self.cast, &self.wears, &self.lora) == (&other.who, &other.cast, &other.wears, &other.lora)
+        turned.abs() < 0.05 && cut && paint && skin && (self.stand, self.solid, self.ground) == (other.stand, other.solid, other.ground) && (set(self) || Arc::ptr_eq(&self.picture, &other.picture)) && rest(self) == rest(other) && self.name == other.name && (&self.who, &self.mien, &self.cast, &self.wears, &self.lora) == (&other.who, &other.mien, &other.cast, &other.wears, &other.lora)
     }
 
     /// As it is drawn: cut out, with its soft edge, and each colour times how solid it is.
@@ -430,6 +432,7 @@ impl Scene {
             leans: 0.0,
             backdrop: None,
             who: String::new(),
+            mien: String::new(),
             cast: None,
             wears: None,
             lora: None,
@@ -597,6 +600,11 @@ impl Scene {
 
     /// Draws again what has changed in the 3D set. While something moves, only that, and quickly.
     pub fn arrange(&mut self, fine: bool) {
+        self.draw_set(fine, false);
+    }
+
+    /// `even`: without any shadow, unless the user wants those of a sun.
+    fn draw_set(&mut self, fine: bool, even: bool) {
         if !self.has_set() {
             return;
         }
@@ -606,7 +614,8 @@ impl Scene {
         let kept: Vec<Option<Arc<Skin>>> = named.iter().map(|(id, b)| self.layer(*id).and_then(|l| l.skin.clone()).filter(|s| s.fits(b, &eye))).collect();
         let skins: Vec<Option<&Skin>> = kept.iter().map(Option::as_deref).collect();
         let world = format!("{eye:?}{size:?}{blocks:?}{:?}", kept.iter().map(|s| s.as_ref().map(Arc::as_ptr)).collect::<Vec<_>>());
-        let lit = format!("{world}{men:?}");
+        let even = even && !self.layers.iter().any(|l| l.shown && l.ground == Some(Ground::Shadows));
+        let lit = format!("{world}{men:?}{even}");
         let mut shades: Option<Vec<Shade>> = None;
         for l in &mut self.layers {
             // While it lives, no other image can be where this one is.
@@ -633,6 +642,7 @@ impl Scene {
                 l.place.at = [l.place.at[0] + to[0] - now[0], l.place.at[1] + to[1] - now[1]];
             } else {
                 let shades = shades.get_or_insert_with(|| if fine { men.iter().map(|(f, s)| Shade::new(Placed::new(*f, s, &eye, &blocks))).collect() } else { Vec::new() });
+                let shades = (!even).then_some(shades.as_slice());
                 let (picture, [x, y]) = match (l.ground, named.iter().position(|b| b.0 == l.id)) {
                     (Some(how), _) => (set::draw_ground(how, &blocks, shades, l.paint.as_deref(), &eye, size, fine), [0, 0]),
                     (_, Some(i)) if skins[i].is_some() => set::draw_skin(i, &blocks, &skins, shades, &eye, size, fine),
@@ -648,13 +658,13 @@ impl Scene {
         }
     }
 
-    /// As a model gets it: of the lines on the ground only the shadows are left.
+    /// As a model gets it: without the lines on the ground, and in even light.
     pub fn for_model(&self) -> Self {
         let mut new = self.clone();
         for l in new.layers.iter_mut().filter(|l| l.ground == Some(Ground::Lines)) {
-            l.ground = Some(Ground::Shadows);
+            l.ground = Some(Ground::Clear);
         }
-        new.arrange(true);
+        new.draw_set(true, true);
         new
     }
 
@@ -981,7 +991,7 @@ impl Scene {
             size: [self.size.w, self.size.h],
             eye: Some(self.eye),
             recipe: self.flavour.clone(),
-            layers: self.layers.iter().map(|l| LayerNote { name: l.name.clone(), frame: l.frame, place: l.place, figure: l.figure, stand: l.stand, solid: l.solid, ground: l.ground, painted: l.paint.as_ref().map(|p| p.metres), tiled: l.paint.as_ref().is_some_and(|p| p.tiled), finished: l.skin.as_ref().map(|s| s.side), leans: l.leans, backdrop: l.backdrop, who: l.who.clone(), cast: l.cast.clone(), wears: l.wears.clone(), lora: l.lora.clone(), shown: l.shown, locked: l.locked, opacity: l.opacity, soft: l.soft, cut: l.cut.is_some() }).collect(),
+            layers: self.layers.iter().map(|l| LayerNote { name: l.name.clone(), frame: l.frame, place: l.place, figure: l.figure, stand: l.stand, solid: l.solid, ground: l.ground, painted: l.paint.as_ref().map(|p| p.metres), tiled: l.paint.as_ref().is_some_and(|p| p.tiled), finished: l.skin.as_ref().map(|s| s.side), leans: l.leans, backdrop: l.backdrop, who: l.who.clone(), mien: l.mien.clone(), cast: l.cast.clone(), wears: l.wears.clone(), lora: l.lora.clone(), shown: l.shown, locked: l.locked, opacity: l.opacity, soft: l.soft, cut: l.cut.is_some() }).collect(),
         }
     }
 
@@ -1104,7 +1114,7 @@ impl Scene {
             }
             let id = scene.new_id();
             let (opacity, soft) = (l.opacity.clamp(0.0, 1.0), l.soft.clamp(0.0, 100.0));
-            scene.layers.push(Layer { id, name: l.name, picture: Arc::new(picture), cut: cut.map(Arc::new), frame, place: l.place, figure: l.figure, stand: l.stand, solid: l.solid, ground: l.ground, paint, skin, made: None, leans: l.leans, backdrop: l.backdrop, who: l.who, cast: l.cast, wears: l.wears, lora: l.lora.filter(|l| l.1.is_finite()), shown: l.shown, locked: l.locked, opacity, soft });
+            scene.layers.push(Layer { id, name: l.name, picture: Arc::new(picture), cut: cut.map(Arc::new), frame, place: l.place, figure: l.figure, stand: l.stand, solid: l.solid, ground: l.ground, paint, skin, made: None, leans: l.leans, backdrop: l.backdrop, who: l.who, mien: l.mien, cast: l.cast, wears: l.wears, lora: l.lora.filter(|l| l.1.is_finite()), shown: l.shown, locked: l.locked, opacity, soft });
         }
         scene.arrange(true);
         Ok(scene)
@@ -1201,6 +1211,8 @@ struct LayerNote {
     backdrop: Option<bool>,
     #[serde(default)]
     who: String,
+    #[serde(default, rename = "face", skip_serializing_if = "String::is_empty")]
+    mien: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cast: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1457,9 +1469,17 @@ mod tests {
         s.arrange(false);
         let far = s.layer(man).unwrap();
         assert!(far.place.scale < l.place.scale * 0.95 && (feet(&s) - l.corners()[2][1] + 60.0).abs() < 12.0);
-        // In the image only the shadow of the ground is left.
+        // Nothing of the ground is left in the image, and the shadow only with a sun.
         let (a, b) = (s.flat(), s.for_model().flat());
-        assert!(a.pixels().zip(b.pixels()).any(|(a, b)| a.0[0] as i32 > b.0[0] as i32 + 20) && b.pixels().any(|p| p.0[0] < BACK - 20));
+        assert!(a.pixels().zip(b.pixels()).any(|(a, b)| a.0[0] as i32 > b.0[0] as i32 + 20));
+        let shadow = |s: &Scene| {
+            let mut s = s.for_model();
+            s.layer_mut(man).unwrap().shown = false;
+            s.flat().pixels().any(|p| p.0[0] < BACK - 20)
+        };
+        assert!(!shadow(&s));
+        s.layers.iter_mut().find(|l| l.ground.is_some()).unwrap().ground = Some(Ground::Shadows);
+        assert!(shadow(&s));
     }
 
     /// `SCENE=a.scene`: every mannequin and box alone, and what hides them, for a trial.
@@ -1503,7 +1523,7 @@ mod tests {
                 let r = blocks[i].around(&scene.eye, [scene.size.w, scene.size.h]).map(|v| v as i32);
                 let (w, h) = (r[2] - r[0], r[3] - r[1]);
                 let r = [r[0] - w / 6, r[1] - h, r[2] + w / 6, r[3] + h / 5];
-                let (img, [x, y]) = set::draw_block(0, &[blocks[i]], &[], &[], None, &scene.eye, [scene.size.w, scene.size.h], true);
+                let (img, [x, y]) = set::draw_block(0, &[blocks[i]], &[], Some(&[]), None, &scene.eye, [scene.size.w, scene.size.h], true);
                 let mut back = image::RgbaImage::from_pixel((r[2] - r[0]) as u32, (r[3] - r[1]) as u32, Rgba([225, 225, 225, 255]));
                 image::imageops::overlay(&mut back, &img, x as i64 - r[0] as i64, y as i64 - r[1] as i64);
                 image::DynamicImage::ImageRgba8(back).into_rgb8().save(part("")).unwrap();

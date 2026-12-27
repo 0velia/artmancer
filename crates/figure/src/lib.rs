@@ -321,6 +321,20 @@ impl Figure {
         }
     }
 
+    /// Whether the body itself hides this hand from the viewer, and whether it's behind the back.
+    pub fn hides(&self, i: usize) -> Option<bool> {
+        /// More than half of a wrist and of a hand.
+        const THICK: f32 = 0.08;
+        let (camera, seen) = (self.camera(), draw::depths(self));
+        let covered = [Joint::Hand(i), Joint::Palm(i)].iter().all(|j| {
+            let ([x, y], far) = camera.see(self.place(*j));
+            let inside = |v: f32| (0.0..SIDE as f32).contains(&v);
+            inside(x) && inside(y) && seen[y as usize * SIDE as usize + x as usize] < far - THICK
+        });
+        let p = self.points();
+        covered.then(|| dot(sub(p.hands[i], p.hips), self.pose.hips_to) < 0.0)
+    }
+
     /// Where a joint is, in pixels of the picture.
     pub fn joint(&self, j: Joint) -> [f32; 2] {
         self.camera().see(self.place(j)).0
@@ -873,6 +887,33 @@ mod tests {
             }
         }
         out.save(std::env::var("BODIES").expect("the file in BODIES")).unwrap();
+    }
+
+    /// `ARMS=a.png cargo test -p figure arms_everywhere -- --ignored`
+    #[test]
+    #[ignore = "writes a picture to look at"]
+    fn arms_everywhere() {
+        let ways: [[V; 2]; 6] = [
+            [[0.45, -1.0, -0.35], [-0.75, -0.6, -0.35]],
+            [[0.15, -1.0, -0.5], [-0.35, -0.8, -0.4]],
+            [[0.6, -0.9, -0.3], [-0.8, -0.1, -0.5]],
+            [[0.8, 0.9, 0.0], [-0.5, 0.8, 0.0]],
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            [[0.3, -0.5, 0.8], [-0.8, 0.0, 0.5]],
+        ];
+        let mut out = image::RgbImage::from_pixel(6 * 330, 2 * 330, image::Rgb([60, 60, 66]));
+        for (n, way) in ways.into_iter().enumerate() {
+            let mut f = figure(0);
+            f.pose.arms = [0, 1].map(|i| way.map(|[x, y, z]| unit([if i == 0 { x } else { -x }, y, z])));
+            for (row, around) in [0.0, 150.0].into_iter().enumerate() {
+                let img = Figure { around, ..f }.draw(true);
+                let part = image::imageops::thumbnail(&image::imageops::crop_imm(&img, 260, 60, 500, 500).to_image(), 330, 330);
+                for (x, y, p) in part.enumerate_pixels().filter(|p| p.2.0[3] > 127) {
+                    out.put_pixel(n as u32 * 330 + x, row as u32 * 330 + y, image::Rgb([p.0[0], p.0[1], p.0[2]]));
+                }
+            }
+        }
+        out.save(std::env::var("ARMS").expect("the file in ARMS")).unwrap();
     }
 
     /// `FIGURES=a.png cargo test -p figure all_poses -- --ignored`

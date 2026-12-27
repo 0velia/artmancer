@@ -1,4 +1,4 @@
-//! Draws the body on the processor: triangles, a lamp with its shadow, and darker folds.
+//! Draws the body on the processor: triangles in even light, and darker folds.
 
 use super::{Camera, Figure, SIDE, V, WIDE, add, beside, body, cross, dot, mix, mul, sub, unit};
 use image::RgbaImage;
@@ -185,12 +185,14 @@ pub(crate) fn depths(figure: &Figure) -> Vec<f32> {
 impl Figure {
     /// Grey, on nothing. `fine` takes four looks at each pixel instead of one, and has shadows.
     pub fn draw(&self, fine: bool) -> RgbaImage {
-        self.draw_behind(fine, None, &|_| false)
+        self.draw_behind(fine, &|_| false)
     }
 
-    /// `sun` is the way to the lamp, if it isn't the usual one.
     /// Without the places of which `hidden` says that something is in front of them.
-    pub(crate) fn draw_behind(&self, fine: bool, sun: Option<V>, hidden: &(dyn Fn(V) -> bool + Sync)) -> RgbaImage {
+    ///
+    /// The light comes from everywhere and from the viewer, never from a side: models took over
+    /// the light and the shadow of a lamp, whatever the light of the place was.
+    pub(crate) fn draw_behind(&self, fine: bool, hidden: &(dyn Fn(V) -> bool + Sync)) -> RgbaImage {
         let (camera, b) = (self.camera(), body::body(self));
         let times = if fine { 2 } else { 1 };
         let side = SIDE as usize * times;
@@ -204,12 +206,6 @@ impl Figure {
             })
             .collect();
         let seen = nearest(&at, side);
-        // Like a lamp above the viewer's left.
-        let own = sun.is_none();
-        let sun = sun.unwrap_or_else(|| unit(add(add(mul(camera.right, -0.5), mul(camera.up, 0.9)), mul(camera.to, -0.8))));
-        // The light from everywhere comes from above.
-        let up = if own { camera.up } else { [0.0, 1.0, 0.0] };
-        let lamp = fine.then(|| Lamp::new(&b, sun));
         let light = |x: usize, y: usize| -> Option<f32> {
             let face = seen.face[y * side + x];
             if face == NONE {
@@ -225,13 +221,9 @@ impl Figure {
             }
             let tone = if suit < -0.01 { 0.62 } else { mix(1.0, 0.66, ((suit - 0.47) / 0.06).clamp(0.0, 1.0)) };
             let way = unit(sub(p, camera.eye));
-            let mut lit = dot(to, sun).max(0.0);
-            if let Some(lamp) = lamp.as_ref().filter(|_| lit > 0.0) {
-                lit *= mix(0.3, 1.0, lamp.reaches(add(p, mul(to, 0.004))));
-            }
+            let facing = -dot(to, way);
             let open = open(&seen, &camera, scale, p, to, (x, y));
-            let shine = dot(to, unit(sub(sun, way))).max(0.0).powi(30) * 0.08;
-            let v = (0.6 * lit * mix(0.7, 1.0, open) + 0.36 * (0.5 + 0.5 * dot(to, up)) * open + 0.07 * open) * 0.92 + shine;
+            let v = (0.16 + 0.6 * facing.max(0.0)) * mix(0.55, 1.0, open);
             Some((v * tone).clamp(0.0, 1.0).powf(0.87))
         };
         let mut img = RgbaImage::new(SIDE, SIDE);

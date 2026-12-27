@@ -36,6 +36,7 @@ fn poses() -> Model {
     let url = "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_heavy/float16/latest/pose_landmarker_heavy.task";
     let mut both = single(POSES, 30_664_242, "64437af838a65d18e5ba7a0d39b465540069bc8aae8308de3e318aad31fcbc7b", url);
     let url = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";
+    both.files.extend(faces().files);
     both.files.extend(single(HANDS, 7_819_105, "fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1", url).files);
     both
 }
@@ -162,7 +163,8 @@ impl Poses {
     pub fn people(ctx: &Context, picture: RgbImage) -> Self {
         let open: Open<_> = Arc::new(|| {
             let hands = Hands::open(&store::models().join(HANDS)).map_err(|e| e.to_string())?;
-            let model = People::open(&store::models().join(POSES)).map_err(|e| e.to_string())?.with(hands);
+            let faces = cutout::Faces::open(&store::models().join(FACES)).map_err(|e| e.to_string())?;
+            let model = People::open(&store::models().join(POSES)).map_err(|e| e.to_string())?.with(hands, faces);
             Ok(Box::new(move |picture: &RgbImage| model.find(picture).map_err(|e| e.to_string())))
         });
         Self::with(ctx, vec![picture], &poses(), open)

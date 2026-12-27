@@ -1212,7 +1212,7 @@ impl App {
             writes: self.capabilities().enhance.then_some(matches!(self.stage, Stage::Idle)),
             family,
             light: self.settings.studio_light,
-            styles: self.settings.studio_styles.iter().filter_map(|(id, strength)| self.library.called(id).map(|s| studio::Styled { name: &s.name, words: s.look().trim_end_matches(['.', ',', ' ']).into(), strength: *strength })).collect(),
+            styles: self.settings.studio_styles.iter().filter_map(|(id, strength)| self.library.called(id).map(|s| studio::Styled { name: &s.name, words: studio::only_look(s.look()), strength: *strength })).collect(),
             medium: self.settings.studio_medium.as_deref().and_then(studio::Medium::called),
             mix: self.settings.studio_mix,
             larger: self.capabilities().upscale.then(|| (self.settings.studio_upscale, self.upscale_by(self.times()).map(|u| u.times))),
@@ -1298,7 +1298,7 @@ impl App {
             let look = looks.iter().map(|l| (l.words.clone(), l.strength)).collect();
             // With the noise of the scene, parts of it would stay as they were.
             let seed = (order.seed as u32).wrapping_add(1).into();
-            self.casting.push_back((Step::Style, Order { prompt: studio::restyled(looks, medium), style: looks.first().map(|l| l.name).or(medium.map(|m| m.name)), look, seed, edit: Vec::new(), painted: None, ..order.clone() }));
+            self.casting.push_back((Step::Style, Order { prompt: [studio::restyled(looks, medium), self.studio.edges()].join(" ").trim_end().into(), style: looks.first().map(|l| l.name).or(medium.map(|m| m.name)), look, seed, edit: Vec::new(), over: self.has_own_engine().then(|| (PathBuf::new(), studio::held(medium))), painted: None, ..order.clone() }));
         }
         if self.settings.studio_upscale {
             match self.upscale_by(self.times()).filter(|_| self.capabilities().upscale) {
@@ -1316,7 +1316,7 @@ impl App {
         self.add_styles(&order, &with);
         let Some((_, mut first)) = self.casting.pop_front() else { return };
         // Not on top of the last style.
-        first.edit = vec![self.composed.get_or_insert(made).clone()];
+        begin_from(&mut first, self.composed.get_or_insert(made).clone());
         self.start_studio(first);
     }
 
@@ -1411,7 +1411,7 @@ impl App {
         match step {
             Step::Scene => {}
             Step::Person => order.edit.insert(0, image),
-            Step::Style => order.edit = vec![self.composed.get_or_insert(image).clone()],
+            Step::Style => begin_from(&mut order, self.composed.get_or_insert(image).clone()),
         }
         self.studio_last = step == Step::Style || self.casting.is_empty();
         self.studio_look = order.style;
@@ -5454,6 +5454,14 @@ enum Step {
     Person,
     /// The finished scene gets a style.
     Style,
+}
+
+/// A style is made from the finished scene: the model looks at it, and starts out from it.
+fn begin_from(order: &mut Order, scene: PathBuf) {
+    if let Some((file, _)) = &mut order.over {
+        file.clone_from(&scene);
+    }
+    order.edit = vec![scene];
 }
 
 /// Of the orders for Studio, those that give a finished image: each style, or else the last one.

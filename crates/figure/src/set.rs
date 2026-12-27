@@ -608,7 +608,7 @@ impl Placed {
 
     /// Without what stands in front of it.
     pub fn draw(&self, fine: bool, eye: &Eye, blocks: &[Block], skins: &[Option<&Skin>]) -> RgbaImage {
-        self.figure.draw_behind(fine, Some(round(sun(), -self.round)), &|p| {
+        self.figure.draw_behind(fine, &|p| {
             let p = self.out(p);
             blocks.iter().enumerate().any(|(i, b)| b.hit(eye.at(), sub(p, eye.at())).is_some_and(|(t, _)| t < 0.995) && covers(i, blocks, skins, eye, eye.see(p)))
         })
@@ -618,7 +618,7 @@ impl Placed {
 impl Placed {
     /// All of it, whatever stands in front.
     pub fn whole(&self) -> RgbaImage {
-        self.figure.draw_behind(true, Some(round(sun(), -self.round)), &|_| false)
+        self.figure.draw_behind(true, &|_| false)
     }
 
     /// White where something stands in front of it, in pixels of its own picture. That goes for
@@ -671,8 +671,10 @@ impl Shade {
     }
 }
 
-/// How much of the lamp's light reaches a place, and how much light from everywhere.
-fn light(p: V, n: V, shades: &[Shade], blocks: &[Block]) -> (f32, f32) {
+/// How much of the lamp's light reaches a place, and how much light from everywhere. Without
+/// `shades` the light is even, and nothing throws a shadow.
+fn light(p: V, n: V, shades: Option<&[Shade]>, blocks: &[Block]) -> (f32, f32) {
+    let Some(shades) = shades else { return (1.0, 1.0) };
     let from = add(p, mul(n, 0.004));
     let (mut lit, mut open) = (1f32, 1f32);
     for s in shades {
@@ -968,7 +970,7 @@ impl Block {
         // The rest of the shape is room at both sides and above.
         let (l, t) = ((l + r) / 2.0 - w / k / 2.0, b - h / k);
         let near = Eye { middle: (eye.middle - l) * k, horizon: (eye.horizon - t) * k, lens: eye.lens * k, ..*eye };
-        let (grey, at) = draw_block(0, &[*self], &[], &[], None, &near, size, true);
+        let (grey, at) = draw_block(0, &[*self], &[], Some(&[]), None, &near, size, true);
         let mut out = RgbImage::from_pixel(size[0], size[1], image::Rgb([225; 3]));
         for (x, y, p) in grey.enumerate_pixels() {
             let a = p.0[3] as u32;
@@ -983,7 +985,7 @@ impl Block {
 }
 
 /// An object that has its picture, without what the others hide of it, and its left upper corner.
-pub fn draw_skin(one: usize, blocks: &[Block], skins: &[Option<&Skin>], shades: &[Shade], eye: &Eye, size: [u32; 2], fine: bool) -> (RgbaImage, [u32; 2]) {
+pub fn draw_skin(one: usize, blocks: &[Block], skins: &[Option<&Skin>], shades: Option<&[Shade]>, eye: &Eye, size: [u32; 2], fine: bool) -> (RgbaImage, [u32; 2]) {
     let nothing = (RgbaImage::new(1, 1), [0, 0]);
     let Some(skin) = skins.get(one).copied().flatten() else { return nothing };
     let Some((place, _)) = skin.place(&blocks[one], eye) else { return nothing };
@@ -1027,7 +1029,7 @@ fn looks(fine: bool) -> &'static [[f32; 2]] {
 
 /// One shape without what the others hide of it, and its left upper corner in the scene.
 #[allow(clippy::too_many_arguments)]
-pub fn draw_block(one: usize, blocks: &[Block], skins: &[Option<&Skin>], shades: &[Shade], paint: Option<&Paint>, eye: &Eye, size: [u32; 2], fine: bool) -> (RgbaImage, [u32; 2]) {
+pub fn draw_block(one: usize, blocks: &[Block], skins: &[Option<&Skin>], shades: Option<&[Shade]>, paint: Option<&Paint>, eye: &Eye, size: [u32; 2], fine: bool) -> (RgbaImage, [u32; 2]) {
     let [l, t, r, b] = blocks[one].around(eye, size);
     let w = (r - l).max(1);
     let mut img = RgbaImage::new(w, (b - t).max(1));
@@ -1061,17 +1063,24 @@ pub fn draw_block(one: usize, blocks: &[Block], skins: &[Option<&Skin>], shades:
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Ground {
-    /// Lines for the user, and only shadows in the image.
+    /// Lines for the user, with soft shade under what stands there. Nothing in the image.
     #[default]
     Lines,
+    /// Nothing at all: models draw shadows that fit the light of the place, and kept those that
+    /// were already there.
+    Clear,
+    /// The shadow of the lamp, too.
     Shadows,
     /// Grey like everything else.
     Solid,
 }
 
 /// The ground up to the horizon.
-pub fn draw_ground(how: Ground, blocks: &[Block], shades: &[Shade], paint: Option<&Paint>, eye: &Eye, size: [u32; 2], fine: bool) -> RgbaImage {
+pub fn draw_ground(how: Ground, blocks: &[Block], shades: Option<&[Shade]>, paint: Option<&Paint>, eye: &Eye, size: [u32; 2], fine: bool) -> RgbaImage {
     const N: V = [0.0, 1.0, 0.0];
+    if how == Ground::Clear {
+        return RgbaImage::new(size[0], size[1]);
+    }
     // Shadows are soft: one look for four pixels is enough, and in between it's a mix.
     let (w, h) = (size[0] as usize / 2 + 2, size[1] as usize / 2 + 2);
     let mut light_at = vec![(1f32, 1f32); if fine { w * h } else { 0 }];
@@ -1109,6 +1118,7 @@ pub fn draw_ground(how: Ground, blocks: &[Block], shades: &[Shade], paint: Optio
             let colour = paint.at([p[0] + paint.metres[0] / 2.0, -p[2]], t / eye.lens / each / slope);
             return Some((mul(colour, shaded(lit, open, N)), 1.0));
         }
+        let lit = if how == Ground::Shadows { lit } else { 1.0 };
         let dark = (0.62 * (1.0 - lit * (0.35 + 0.65 * open))).clamp(0.0, 0.62);
         // One line for each metre, as wide as a pixel or two: how far the next pixels are on it.
         let lines = if how == Ground::Lines {
@@ -1159,7 +1169,7 @@ mod tests {
         let paint = Paint::new(img, [2.0, 1.0]);
         let wall = Block { solid: Solid { size: [2.0, 1.0, 0.1], turn: 25.0, ..Solid::new(Form::Wall) }, at: [0.0, 5.0], up: 0.0 };
         for eye in [EYE, EYE.orbit([0.0, 0.5, -5.0], 30.0, 5.0)] {
-            let (img, [l, t]) = draw_block(0, &[wall], &[], &[], Some(&paint), &eye, [1664, 1248], true);
+            let (img, [l, t]) = draw_block(0, &[wall], &[], Some(&[]), Some(&paint), &eye, [1664, 1248], true);
             let on = |x: f32, y: f32| {
                 let p = eye.see(add(round([x, y, 0.05], 25.0), wall.middle()));
                 img.get_pixel(p[0] as u32 - l, p[1] as u32 - t).0
@@ -1191,8 +1201,8 @@ mod tests {
         });
         let skin = Skin::new(cut, side);
         assert!(skin.fits(&seat, &EYE) && side.is_fine());
-        let (a, p) = draw_block(0, &[seat], &[], &[], None, &EYE, size, true);
-        let (b, q) = draw_skin(0, &[seat], &[Some(&skin)], &[], &EYE, size, true);
+        let (a, p) = draw_block(0, &[seat], &[], Some(&[]), None, &EYE, size, true);
+        let (b, q) = draw_skin(0, &[seat], &[Some(&skin)], Some(&[]), &EYE, size, true);
         let mut wrong = 0;
         for (x, y, v) in a.enumerate_pixels() {
             let w = (x + p[0]).checked_sub(q[0]).zip((y + p[1]).checked_sub(q[1])).and_then(|(x, y)| b.get_pixel_checked(x, y)).map_or([0; 4], |p| p.0);
@@ -1209,7 +1219,7 @@ mod tests {
         // A wall behind it shows through its gaps.
         let wall = Block { solid: Solid { size: [6.0, 3.0, 0.1], ..Solid::new(Form::Wall) }, at: [0.0, 6.0], up: 0.0 };
         let empty = Skin::new(RgbaImage::new(64, 64), side);
-        let seen = |skins: &[Option<&Skin>]| draw_block(0, &[wall, seat], skins, &[], None, &EYE, size, false).0.pixels().filter(|p| p.0[3] > 0).count();
+        let seen = |skins: &[Option<&Skin>]| draw_block(0, &[wall, seat], skins, Some(&[]), None, &EYE, size, false).0.pixels().filter(|p| p.0[3] > 0).count();
         assert!(seen(&[None, Some(&empty)]) > seen(&[None, None]) + 10_000);
     }
 
@@ -1312,11 +1322,11 @@ mod tests {
         let shades: Vec<Shade> = men.iter().map(|(f, s)| Shade::new(Placed::new(*f, s, &EYE, &blocks))).collect();
         println!("{:?} for shadows", now.elapsed());
         let mut out = RgbaImage::from_pixel(size[0], size[1], image::Rgba([120, 140, 170, 255]));
-        let ground = draw_ground(if std::env::var("LINES").is_ok() { Ground::Lines } else { Ground::Solid }, &blocks, &shades, None, &EYE, size, true);
+        let ground = draw_ground(if std::env::var("LINES").is_ok() { Ground::Lines } else { Ground::Solid }, &blocks, Some(&shades), None, &EYE, size, true);
         println!("{:?} with the ground", now.elapsed());
         image::imageops::overlay(&mut out, &ground, 0, 0);
         for i in 0..blocks.len() {
-            let (img, at) = draw_block(i, &blocks, &[], &shades, None, &EYE, size, true);
+            let (img, at) = draw_block(i, &blocks, &[], Some(&shades), None, &EYE, size, true);
             image::imageops::overlay(&mut out, &img, at[0] as i64, at[1] as i64);
         }
         println!("{:?} with the shapes", now.elapsed());

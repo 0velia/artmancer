@@ -550,6 +550,14 @@ pub fn body(f: &Figure) -> Body {
     let file = file();
     let moves = moves(f);
     let still = blended(f, 0..file.bones.len());
+    // Where each upper arm begins and goes, how long it is, and how far it has left its place in
+    // the resting body: 1 from a right angle on.
+    let (rest, points, chest) = (Rest::of(f), f.points(), f.trunk().1);
+    let arms = [0, 1].map(|i| {
+        let bone = sub(rest.elbow(i), rest.shoulder(i));
+        let way = f.pose.arms[i][0];
+        (points.shoulders[i], way, len(bone), (1.0 - dot(turned(chest, unit(bone)), way)).clamp(0.0, 1.0).sqrt())
+    });
     let at: Vec<V> = still
         .into_iter()
         .zip(file.bones.iter().zip(&file.much))
@@ -565,7 +573,20 @@ pub fn body(f: &Figure) -> Body {
                 });
             }
             let l = sum.q.iter().map(|v| v * v).sum::<f32>().sqrt();
-            Move { q: sum.q.map(|v| v / l), d: sum.d.map(|v| v / l) }.place(p)
+            let round = Move { q: sum.q.map(|v| v / l), d: sum.d.map(|v| v / l) }.place(p);
+            // That way keeps the volume so well that a shoulder swells when its arm goes down or
+            // back. The plain mean of the places is flatter there, and still a little too thick.
+            let all = bones.iter().zip(much).filter(|(_, w)| **w > 0);
+            let part = |i: usize| all.clone().filter(|(b, _)| (side(i) + SHOULDER..=side(i) + ARM + 1).contains(&(**b as usize))).map(|(_, w)| *w as f32 / 255.0).sum::<f32>().min(1.0);
+            let Some((i, share)) = [0, 1].map(|i| (i, part(i))).into_iter().find(|p| p.1 > 0.0) else { return round };
+            let whole = all.clone().map(|(_, w)| *w as f32).sum::<f32>();
+            let flat = all.clone().fold([0.0; 3], |sum, (b, w)| add(sum, mul(moves[*b as usize].place(p), *w as f32 / whole)));
+            let at = add(mul(round, 1.0 - share), mul(flat, share));
+            let (from, way, long, moved) = arms[i];
+            let along = dot(sub(at, from), way) / long;
+            let near = (1.0 - along.abs() / 0.6).max(0.0);
+            let axis = add(from, mul(way, along.max(0.0) * long));
+            add(at, mul(sub(axis, at), share * moved * near * 0.3))
         })
         .collect();
     let mut to = vec![[0.0; 3]; at.len()];

@@ -7,8 +7,8 @@ Every version that is sent out for testing gets its own number. It is in the win
 0.29.0 was only a test, and everything in it is here.
 
 - Studio, beside Canvas: put a scene together from your pictures, mannequins, walls and objects, and FLUX.2 Klein or Qwen Image 2.1 makes one image of it. The idea to compose first and blend later is Pixaroma's (Image Composer) and VNCCS's (UniCanvas)
-- Mannequins in 3D: pull their joints, choose a pose card, or take the pose from a photo, with its hands down to the fingers. Each can become one of your RefMods, wear clothes from another, or use a LoRA of its own. The body comes from MakeHuman (CC0)
-- Ground, walls and objects in 3D, with shadows. Say what each one is and render it on its own, again and again until it's right. Finished parts stay as they are in the final image, and are saved with the scene
+- Mannequins in 3D: pull their joints, choose a pose card, or take the pose from a photo, with its hands down to the fingers and the look on the face. Each can become one of your RefMods, wear clothes from another, or use a LoRA of its own. The body comes from MakeHuman (CC0)
+- Ground, walls and objects in 3D. Say what each one is and render it on its own, again and again until it's right. Finished parts stay as they are in the final image, and are saved with the scene
 - Remove the background of a picture, cut out what you click on, or take people and things out of it
 - Your own textures on walls and the ground, with a tile size, repeated or mirrored
 - A camera to go around the scene by dragging it, styles with a strength each, mixed or one image each, and scenes as files, also as JSON
@@ -19,7 +19,7 @@ Every version that is sent out for testing gets its own number. It is in the win
 - Background in Studio: made from your words, or from one of 149 places in the Character panel's list
 - Medium in Studio: a photograph, an oil painting, a watercolour, clay and 13 more, for the whole image with everybody in it, alone or together with a style
 - Upscale in Studio: the finished image goes through your upscaler by itself, or with one click afterwards
-- In Studio, a style is now the last step, after the scene and everybody in it are finished. Add the style puts one on an image you already have
+- In Studio, a style is now the last step, after the scene and everybody in it are finished. It starts from that image, so that nobody moves. Add the style puts one on an image you already have
 - Layers in Studio have a lock, so that nothing moves by accident. A background picture that is picked in the list can be dragged behind a mannequin
 - Remove it, in Studio: click on a person or a thing in a picture, and the background closes behind it (LaMa, by Roman Suvorov and others)
 - Recipes: cards that bring back a whole scene with its styles, light and model
