@@ -1164,7 +1164,7 @@ impl App {
         studio::Blend {
             missing: if self.looking.is_some() { "Looking for your models…" } else { "Blending needs FLUX.2 Klein or Qwen Image 2.1. Settings, Downloads has them." },
             family: self.settings.studio_family.filter(|f| ready.contains(f)).or(ready.first().copied()),
-            light: self.settings.studio_light.unwrap_or(true),
+            light: self.settings.studio_light,
             ready,
         }
     }
@@ -5329,7 +5329,7 @@ impl App {
         if (by.family, by.light) != before {
             // A model that was not picked may make room for a better one later.
             self.settings.studio_family = by.family.filter(|f| Some(*f) != before.0).or(self.settings.studio_family);
-            self.settings.studio_light = Some(by.light);
+            self.settings.studio_light = by.light;
             self.save_settings();
         }
         self.go_button(ui, go);

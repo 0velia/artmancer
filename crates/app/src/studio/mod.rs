@@ -15,8 +15,9 @@ use eframe::egui::{
     self, Align, Align2, Color32, ColorImage, Context, CursorIcon, FontId, Key, Layout, Modifiers, PointerButton, Popup, Pos2, Rect, RichText, Sense, Stroke, TextureHandle, TextureOptions, UiBuilder, Vec2,
 };
 use image::{GrayImage, RgbImage, RgbaImage};
+use serde::{Deserialize, Serialize};
 
-use crate::app::{action, choice_row, choices, dropdown, fit, icon_button, rail, shape_chip, size_row, switch as slide};
+use crate::app::{action, choice_row, choices, dropdown, fit, icon_button, rail, shape_chip, size_row};
 use crate::finder::Finder;
 use crate::gallery;
 use crate::icons::{self, Icon};
@@ -47,9 +48,27 @@ const ENDING: &str = "scene";
 /// What the model is asked to do with the scene, before the words of the user.
 const BLEND: &str = "Turn this collage into one seamless image. Keep every person and every object at the same place, with the same size, pose, face and clothes, and keep the background. Match the light, the shadows, the reflections, the colours and the sharpness of everything, so that nothing looks cut out and pasted.";
 
-/// Without it, people keep the light of the picture that they were cut out of. Tried with
-/// FLUX.2 Klein, which follows it. Qwen Image 2.1 only made everything darker.
-const LIGHT: &str = "The people and objects in front come from other photographs, so take their old light away. Now they are only lit by what the background shows, as bright or as dark as it is there, with its coloured light on the edges of hair, face and clothes.";
+/// What happens to the light on people and things. Tried with FLUX.2 Klein, which follows it.
+/// Qwen Image 2.1 only made everything darker.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum Light {
+    /// They keep that of the picture they were cut out of.
+    Own,
+    #[default]
+    Natural,
+    /// Neon, a stage, a sunset. In daylight it's too much.
+    Strong,
+}
+
+impl Light {
+    fn words(self) -> &'static str {
+        match self {
+            Light::Own => "",
+            Light::Natural => "The people and objects in front come from other photographs, so take their old light away. Light them again only with the light that is already there in the background: from the same sides, just as bright or as dark, in the same colour, and strongest on the edges of hair, face and clothes. Hair, skin and clothes keep their own natural colours under it.",
+            Light::Strong => "The people were photographed in a studio, so take that old light away. Now they are only lit by what the background shows, as dark as it is there, with strong coloured light on the edges of hair, face and clothes.",
+        }
+    }
+}
 
 /// What makes the image of a scene, and how. The user can change the last two.
 pub struct Blend {
@@ -58,13 +77,13 @@ pub struct Blend {
     /// What to say if there is none.
     pub missing: &'static str,
     pub family: Option<Family>,
-    pub light: bool,
+    pub light: Light,
 }
 
 /// What is asked of the model that blends.
-pub fn wish(words: &str, family: Family, light: bool) -> String {
+pub fn wish(words: &str, family: Family, light: Light) -> String {
     let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
-    let light = if light && family.is_klein() { LIGHT } else { "" };
+    let light = if family.is_klein() { light.words() } else { "" };
     [BLEND, light, &words].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
@@ -557,7 +576,13 @@ impl Studio {
                 });
                 if now.is_klein() {
                     ui.add_space(12.0);
-                    slide(ui, &mut by.light, true, "Light from the background", "Light from the background").on_hover_text("People and things take on the light and colours around them. The background may change a little, too.");
+                    ui.label(theme::muted("Light").size(14.5));
+                    let all = [
+                        (Light::Own, "As it is", "People and things keep the light of their own photo"),
+                        (Light::Natural, "Natural", "They take on the light of the background"),
+                        (Light::Strong, "Strong", "Strong coloured light, for neon, a stage or a sunset. The background may change a little, too."),
+                    ];
+                    by.light = choices(ui, by.light, &all).unwrap_or(by.light);
                 }
             });
             let edit = egui::TextEdit::multiline(&mut self.words).hint_text("If you like, say what it is: two friends on a rainy neon street at night, a photograph").font(FontId::proportional(16.0)).desired_width(f32::INFINITY).desired_rows(3).margin(egui::Margin::symmetric(12, 8));
@@ -1103,9 +1128,9 @@ mod tests {
 
     #[test]
     fn the_wish_ends_with_the_words() {
-        assert_eq!(wish(" \n", Family::Klein9, false), BLEND);
-        assert!(wish("a rainy\n night", Family::Qwen21, true).ends_with("pasted. a rainy night"));
-        assert!(wish("a rainy\n night", Family::Klein9, true).ends_with("clothes. a rainy night"));
+        assert_eq!(wish(" \n", Family::Klein9, Light::Own), BLEND);
+        assert!(wish("a rainy\n night", Family::Qwen21, Light::Strong).ends_with("pasted. a rainy night"));
+        assert!(wish("a rainy\n night", Family::Klein9, Light::Strong).ends_with("clothes. a rainy night"));
     }
 
     #[test]
@@ -1147,7 +1172,7 @@ mod tests {
             let input = egui::RawInput { screen_rect: Some(window), time: Some(time), focused: true, events, ..Default::default() };
             let mut out = ctx.run_ui(input, |ui| {
                 let go = Rect::from_min_size(Pos2::new(1484.0, 740.0), Vec2::new(92.0, 236.0));
-                s.show(ui, window.shrink(24.0).with_min_y(76.0), go, &mut Blend { ready: vec![], missing: "", family: None, light: true }, &mut None, None);
+                s.show(ui, window.shrink(24.0).with_min_y(76.0), go, &mut Blend { ready: vec![], missing: "", family: None, light: Light::Natural }, &mut None, None);
                 s.settle(ui.ctx());
             });
             out.textures_delta.clear();
