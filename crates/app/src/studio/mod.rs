@@ -22,6 +22,8 @@ use crate::app::{action, choice_row, choices, dropdown, fit, icon_button, rail, 
 use crate::finder::{self, Masks, Poses};
 use crate::gallery;
 use crate::icons::{self, Icon};
+use crate::costume::Whom;
+use crate::mask::{Mask, Painted};
 use crate::models::Family;
 use crate::painter::Painter;
 use crate::refmods::{self, Album, Kind, RefMod};
@@ -50,8 +52,6 @@ const ENDING: &str = "scene";
 
 /// What the model is asked to do with the scene, before the words of the user.
 const BLEND: &str = "Turn this collage into one seamless image.";
-/// The same if other pictures come along.
-const BLEND_FIRST: &str = "Turn the collage in <image_1> into one seamless image. The other pictures only show who and what the mannequins become.";
 const KEEP: &str = "Keep every person and every object at the same place, with the same size, pose, face and clothes, and keep the background. Match the light, the shadows, the reflections, the colours and the sharpness of everything, so that nothing looks cut out and pasted.";
 
 /// What happens to the light on people and things. Tried with FLUX.2 Klein, which follows it.
@@ -88,45 +88,51 @@ pub struct Blend {
     pub refmods: Vec<RefMod>,
 }
 
-/// What is asked of the model that blends. `alone`: it gets no picture but the scene.
-fn wish(words: &str, people: &str, family: Family, light: Light, alone: bool) -> String {
+/// What is asked of the model that blends.
+fn wish(words: &str, people: &str, family: Family, light: Light) -> String {
     let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
     let light = if family.is_klein() { light.words() } else { "" };
-    [if alone { BLEND } else { BLEND_FIRST }, KEEP, people, light, &words].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
+    [BLEND, KEEP, people, light, &words].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
-/// Says who the mannequins are, from left to right, and what shows that: the first of these
-/// RefMods is picture 2 of the model.
-fn people(scene: &Scene, refmods: &[RefMod]) -> (String, Vec<RefMod>) {
+/// The mannequins that can be seen, from left to right.
+fn mannequins(scene: &Scene) -> Vec<(&Layer, Figure)> {
     let mut all: Vec<_> = scene.layers.iter().filter(|l| l.shown && l.opacity > 0.0).filter_map(|l| Some((l, l.figure?))).collect();
     all.sort_by(|a, b| a.0.place.at[0].total_cmp(&b.0.place.at[0]));
-    let mut shown: Vec<RefMod> = Vec::new();
+    all
+}
+
+fn of_file<'a>(file: &Option<String>, refmods: &'a [RefMod]) -> Option<&'a RefMod> {
+    refmods.iter().find(|r| Some(refmods::file_name(&r.file)) == *file)
+}
+
+/// Says who they are, in words. Those with a RefMod become somebody of that kind first.
+fn people(scene: &Scene, refmods: &[RefMod]) -> String {
+    let all = mannequins(scene);
     if all.is_empty() {
-        return (String::new(), shown);
+        return String::new();
     }
     let count = all.len();
     let one = count == 1;
     let mut text = format!("The grey mannequin{} only {} in: turn {} into a real person with skin, hair, a face and clothes, in exactly the same pose, at the same place and as large. Nothing of the mannequin{} is left.", if one { "" } else { "s" }, if one { "stands" } else { "stand" }, if one { "it" } else { "each of them" }, if one { "" } else { "s" });
     for (i, (l, figure)) in all.into_iter().enumerate() {
-        let mut picture = |file: &Option<String>| {
-            let r = refmods.iter().find(|r| Some(refmods::file_name(&r.file)) == *file)?;
-            let at = shown.iter().position(|s| s.file == r.file).or_else(|| {
-                shown.push(r.clone());
-                // The scene is one of them.
-                (shown.len() < refmods::MOST).then_some(shown.len() - 1)
-            });
-            at.map(|n| (format!("<image_{}>", n + 2), r))
-        };
-        let (cast, wears) = (picture(&l.cast), picture(&l.wears));
+        let cast = of_file(&l.cast, refmods);
         let words = l.who.trim().trim_end_matches('.');
         // The shape says something, too.
-        let who = match words {
-            _ if cast.is_some() => "",
-            "" if figure.age < 0.5 => "a child",
-            "" if figure.shape > 0.6 => "a woman",
-            "" if figure.shape < 0.25 => "a man",
-            "" if wears.is_some() => "a person",
-            who => who,
+        let shape = match cast.and_then(|r| r.whom) {
+            Some(Whom::Woman) => "a woman",
+            Some(Whom::Man) => "a man",
+            None if figure.age < 0.5 => "a child",
+            None if figure.shape > 0.6 => "a woman",
+            None if figure.shape < 0.25 => "a man",
+            None => "",
+        };
+        let who = match (words, shape, cast) {
+            ("", "", None) => continue,
+            ("", "", Some(_)) => "a person".to_string(),
+            ("", shape, _) => shape.to_string(),
+            (words, _, None) => words.to_string(),
+            (words, shape, Some(_)) => format!("{}, {words}", if shape.is_empty() { "a person" } else { shape }),
         };
         let place = match (i, count) {
             (_, 1) => "The mannequin".to_string(),
@@ -135,37 +141,69 @@ fn people(scene: &Scene, refmods: &[RefMod]) -> (String, Vec<RefMod>) {
             (_, 3) => "The mannequin in the middle".into(),
             (i, _) => format!("Mannequin number {} from the left", i + 1),
         };
-        if let Some((image, r)) = cast {
-            // A mask leaves out what is around the face.
-            let clothes = words.is_empty() && wears.is_none() && !r.masked;
-            text += &format!(" {place} becomes exactly the person in {image}: the same face, hair, skin{}. Take nothing else from {image}, not the pose, the light or the background.", if clothes { ", body and clothes" } else { " and body" });
-            if !words.is_empty() {
-                text += &format!(" In the new image this is {words}.");
-            }
-        } else if !who.is_empty() {
-            text += &format!(" {place} is {who}.");
-        }
-        if let Some((image, _)) = wears {
-            text += &format!(" {place} wears exactly the clothes in {image}, but is not the person in {image}.");
-        }
+        text += &format!(" {place} is {who}.");
     }
-    shown.truncate(refmods::MOST - 1);
-    (text, shown)
+    text
 }
 
-/// The first picture of each as a file, for the model. Only the part that counts, if there is a
-/// mask.
-pub fn pictures_of(refmods: &[RefMod]) -> Result<Vec<PathBuf>, String> {
-    let one = |(n, r): (usize, &RefMod)| {
-        let page = Album::open(&r.file)?.pages.into_iter().next().ok_or("This RefMod is empty")?;
-        let whole = image::DynamicImage::ImageRgb8(page.picture).into_rgba8();
-        let part = page.mask.and_then(|m| worker::only(&whole, &m)).unwrap_or(whole);
+/// One person in the finished image, who then becomes the one of a RefMod. Two at once got mixed
+/// up, and only with its own part of the image did Klein get the face right.
+pub struct Role {
+    pub words: String,
+    /// Those of the RefMods, after the image itself.
+    pub pictures: Vec<PathBuf>,
+    pub painted: Painted,
+}
+
+/// How many pictures of a character go along.
+const VIEWS: usize = 3;
+
+/// What is asked for one of them. `faces` and `clothes`: how many pictures there are of each.
+fn role(words: &str, whom: Option<Whom>, faces: usize, whole: bool, clothes: usize) -> String {
+    let list = |from: usize, count: usize| {
+        let all: Vec<String> = (from..from + count).map(|n| format!("<image_{n}>")).collect();
+        match &all[..] {
+            [before @ .., last] if !before.is_empty() => format!("{} and {last}", before.join(", ")),
+            _ => all.concat(),
+        }
+    };
+    const KEPT: &str = "Keep the pose, the place, the size, the direction of the head, the light and the background of <image_1>.";
+    let mut text = if faces > 0 {
+        let who = match whom {
+            Some(Whom::Woman) => "woman",
+            Some(Whom::Man) => "man",
+            None => "person",
+        };
+        let all = list(2, faces);
+        let same = if faces > 1 { " These are pictures of one and the same person." } else { "" };
+        format!("Replace the person in the middle of <image_1> with the {who} shown in {all}.{same} {KEPT} The new person must be recognised at once: the same face, the same sex and age, the same hair in colour, length and curls, the same skin{} as in {all}.", if whole { ", body and clothes" } else { " and body" })
+    } else {
+        format!("Change only the clothes of the person in the middle of <image_1>. {KEPT} The person stays the same.")
+    };
+    if clothes > 0 {
+        let all = list(2 + faces, clothes);
+        text += &format!(" The person in the middle wears exactly the clothes shown in {all}, but is not a person from {all}.");
+    }
+    if !words.is_empty() {
+        text += &format!(" In the new image this is {words}.");
+    }
+    text
+}
+
+/// The first pictures of a RefMod as files, for the model. Only the part that counts, if there is
+/// a mask. Also whether all of them are whole.
+fn views(refmod: &RefMod, most: usize, name: &str) -> Result<(Vec<PathBuf>, bool), String> {
+    let pages = Album::open(&refmod.file)?.pages;
+    let whole = pages.iter().take(most).all(|p| p.mask.is_none());
+    let one = |(n, page): (usize, refmods::Page)| {
+        let all = image::DynamicImage::ImageRgb8(page.picture).into_rgba8();
+        let part = page.mask.and_then(|m| worker::only(&all, &m)).unwrap_or(all);
         let img = image::DynamicImage::ImageRgba8(part).into_rgb8();
-        let file = store::home().join(format!("user/scene-{}.png", n + 2));
+        let file = store::home().join(format!("user/scene-{name}-{}.png", n + 1));
         store::write_png(&file, &img, img.width(), img.height(), "", "", "").map_err(|e| e.to_string())?;
         Ok(file)
     };
-    refmods.iter().enumerate().map(one).collect()
+    Ok((pages.into_iter().take(most).enumerate().map(one).collect::<Result<_, String>>()?, whole))
 }
 
 const CUTS: [(Wanted, &str); 5] = [(Wanted::People, "The person"), (Wanted::Head, "Face and hair"), (Wanted::Face, "Only the face"), (Wanted::Hair, "Only the hair"), (Wanted::Clothes, "Only the clothes")];
@@ -299,10 +337,26 @@ impl Studio {
     }
 
     /// What is asked of the model that blends.
-    /// And the RefMods of which it gets a picture, after that of the scene.
-    pub fn wish(&self, family: Family, light: Light, refmods: &[RefMod]) -> (String, Vec<RefMod>) {
-        let (people, shown) = people(&self.scene, refmods);
-        (wish(&self.words, &people, family, light, shown.is_empty()), shown)
+    pub fn wish(&self, family: Family, light: Light, refmods: &[RefMod]) -> String {
+        wish(&self.words, &people(&self.scene, refmods), family, light)
+    }
+
+    /// What is changed afterwards, one after the other.
+    pub fn roles(&self, refmods: &[RefMod]) -> Result<Vec<Role>, String> {
+        let mut all = Vec::new();
+        for (i, (l, _)) in mannequins(&self.scene).into_iter().enumerate() {
+            let (cast, wears) = (of_file(&l.cast, refmods), of_file(&l.wears, refmods));
+            let get = |r: Option<&RefMod>, most, name: &str| r.map_or(Ok((Vec::new(), true)), |r| views(r, most, &format!("{i}-{name}")));
+            let ((mut pictures, whole), (clothes, _)) = (get(cast, VIEWS, "who")?, get(wears, 1, "wears")?);
+            if pictures.is_empty() && clothes.is_empty() {
+                continue;
+            }
+            let own = l.who.trim().trim_end_matches('.');
+            let words = role(own, cast.and_then(|r| r.whom), pictures.len(), whole && clothes.is_empty() && own.is_empty(), clothes.len());
+            pictures.extend(clothes);
+            all.push(Role { words, pictures, painted: Painted { mask: Mask(self.scene.around(l)), soft: 6.0, close: true } });
+        }
+        Ok(all)
     }
 
     /// The scene as a file, for the model.
@@ -725,9 +779,6 @@ impl Studio {
                         (Light::Strong, "Strong", "Strong coloured light, for neon, a stage or the night. It makes the whole scene darker."),
                     ];
                     by.light = choices(ui, by.light, &all).unwrap_or(by.light);
-                } else if self.scene.layers.iter().any(|l| l.shown && l.figure.is_some() && l.cast.is_some()) {
-                    ui.add_space(12.0);
-                    ui.label(RichText::new("It may change the pose of a mannequin with a RefMod. FLUX.2 Klein keeps it.").color(theme::WARN));
                 }
             });
             let edit = egui::TextEdit::multiline(&mut self.words).hint_text("If you like, say what it is: two friends on a rainy neon street at night, a photograph").font(FontId::proportional(16.0)).desired_width(f32::INFINITY).desired_rows(3).margin(egui::Margin::symmetric(12, 8));
@@ -1290,7 +1341,7 @@ impl Studio {
                 (l.cast, l.who) = (Some(refmods::file_name(&file.file)), String::new());
                 l.set_figure(Figure { shape: 0.8, ..l.figure.expect("a mannequin") }, true);
             }
-            println!("{}", self.wish(Family::Klein9, Light::Natural, cast.map_or(&[], std::slice::from_ref)).0);
+            println!("{}", self.wish(Family::Klein9, Light::Natural, cast.map_or(&[], std::slice::from_ref)));
         }
         if mode == "studio-pose" {
             (self.scene.name, self.words) = ("Under the tree".into(), "an astronaut resting under a tree at night, a photograph".into());
@@ -1389,7 +1440,7 @@ fn figure_choices(ui: &mut egui::Ui, l: &mut Layer, refmods: &[RefMod]) -> (bool
         let edit = egui::TextEdit::singleline(&mut l.who).hint_text(if l.cast.is_some() { "smiling, in a red jacket" } else { "a man in a red jacket" }).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(8, 6));
         ui.add(edit).on_hover_text("Who it becomes in the image. Clothes and hair, too.");
     });
-    refmod_choice(ui, "RefMod", Kind::Character, &mut l.cast, refmods, "One of your characters, whom it becomes. FLUX.2 Klein keeps the pose best.");
+    refmod_choice(ui, "RefMod", Kind::Character, &mut l.cast, refmods, "One of your characters, whom it becomes. That takes one more step after the blend. FLUX.2 Klein keeps the pose best, Qwen Image likes to turn the face to the viewer.");
     if l.wears.is_some() || refmods.iter().any(|r| r.kind == Kind::Clothing) {
         refmod_choice(ui, "Wears", Kind::Clothing, &mut l.wears, refmods, "Clothes from one of your RefMods");
     }
@@ -1510,15 +1561,15 @@ mod tests {
 
     #[test]
     fn the_wish_ends_with_the_words() {
-        assert_eq!(wish(" \n", "", Family::Klein9, Light::Own, true), format!("{BLEND} {KEEP}"));
-        assert!(wish("a rainy\n night", "", Family::Qwen21, Light::Strong, true).ends_with("pasted. a rainy night"));
-        assert!(wish("a rainy\n night", "", Family::Klein9, Light::Strong, false).ends_with("clothes. a rainy night"));
+        assert_eq!(wish(" \n", "", Family::Klein9, Light::Own), format!("{BLEND} {KEEP}"));
+        assert!(wish("a rainy\n night", "", Family::Qwen21, Light::Strong).ends_with("pasted. a rainy night"));
+        assert!(wish("a rainy\n night", "", Family::Klein9, Light::Strong).ends_with("clothes. a rainy night"));
     }
 
     #[test]
     fn the_model_hears_who_the_mannequins_are() {
         let mut s = Scene::default();
-        assert_eq!(people(&s, &[]).0, "");
+        assert_eq!(people(&s, &[]), "");
         let new = |s: &mut Scene, x: f32, who: &str| {
             let id = s.add_figure("M".into(), Figure::new(figure::pose(0).0));
             let l = s.layer_mut(id).unwrap();
@@ -1526,32 +1577,65 @@ mod tests {
             id
         };
         let right = new(&mut s, 900.0, "a man in a red jacket.");
-        assert!(people(&s, &[]).0.ends_with("of the mannequin is left. The mannequin is a man in a red jacket."), "{}", people(&s, &[]).0);
+        assert!(people(&s, &[]).ends_with("of the mannequin is left. The mannequin is a man in a red jacket."), "{}", people(&s, &[]));
         let left = new(&mut s, 100.0, "");
         s.layer_mut(left).unwrap().figure.as_mut().unwrap().shape = 1.0;
-        assert!(people(&s, &[]).0.ends_with("The mannequin on the left is a woman. The mannequin on the right is a man in a red jacket."));
+        assert!(people(&s, &[]).ends_with("The mannequin on the left is a woman. The mannequin on the right is a man in a red jacket."));
         s.layer_mut(right).unwrap().shown = false;
-        assert!(people(&s, &[]).0.ends_with("The mannequin is a woman."));
+        assert!(people(&s, &[]).ends_with("The mannequin is a woman."));
     }
 
     #[test]
     fn mannequins_become_refmods() {
-        let refmod = |name: &str, kind, masked| RefMod { file: format!("a/{name}.safetensors").into(), name: name.into(), kind, whom: None, pictures: 1, masked };
-        let all = [refmod("Bram", Kind::Character, true), refmod("Petunia", Kind::Character, false), refmod("Coat", Kind::Clothing, false)];
-        let mut s = Scene::default();
-        for (x, cast, wears) in [(900.0, "Petunia", None), (100.0, "Bram", Some("Coat")), (500.0, "Petunia", None), (700.0, "Gone", None)] {
-            let id = s.add_figure("M".into(), Figure::new(figure::pose(0).0));
-            let l = s.layer_mut(id).unwrap();
+        let dir = std::env::temp_dir().join(format!("artmancer-roles-{}", std::process::id()));
+        let mut shelf = refmods::Shelf::new(dir.clone());
+        std::fs::create_dir_all(&dir).unwrap();
+        let page = |masked: bool| refmods::Page { picture: RgbImage::from_pixel(1024, 1024, image::Rgb([90; 3])), latent: None, from: None, mask: masked.then(|| GrayImage::from_fn(1024, 1024, |x, _| image::Luma([if x < 512 { 255 } else { 0 }]))), by_hand: false };
+        for (name, kind, whom, pages) in [("Bram", Kind::Character, Some(Whom::Man), vec![page(true), page(true)]), ("Petunia", Kind::Character, Some(Whom::Woman), vec![page(false)]), ("Coat", Kind::Clothing, None, vec![page(false)])] {
+            shelf.save(&Album { name: name.into(), kind, whom, pages }, None).unwrap();
+        }
+        let mut s = Studio::default();
+        for (x, cast, wears) in [(900.0, "Petunia", None), (100.0, "Bram", Some("Coat")), (500.0, "Gone", None)] {
+            let id = s.scene.add_figure("M".into(), Figure::new(figure::pose(0).0));
+            let l = s.scene.layer_mut(id).unwrap();
             let file = |n: &str| Some(format!("{n}.safetensors"));
             (l.place.at[0], l.cast, l.wears) = (x, file(cast), wears.and_then(file));
         }
-        let (words, shown) = people(&s, &all);
-        // Each picture goes along once, also if two become the same person.
-        assert_eq!(shown.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["Bram", "Coat", "Petunia"]);
-        for part in ["on the left becomes exactly the person in <image_2>: the same face, hair, skin and body.", "on the left wears exactly the clothes in <image_3>", "number 2 from the left becomes exactly the person in <image_4>: the same face, hair, skin, body and clothes.", "on the right becomes exactly the person in <image_4>"] {
-            assert!(words.contains(part), "{part}\n{words}");
+        let first = s.wish(Family::Klein9, Light::Own, &shelf.all);
+        assert!(first.ends_with("on the left is a man. The mannequin on the right is a woman."), "{first}");
+        let roles = s.roles(&shelf.all).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        let [bram, petunia] = &roles[..] else { panic!("{}", roles.len()) };
+        assert_eq!((bram.pictures.len(), petunia.pictures.len()), (3, 1));
+        for (role, part) in [(bram, "the man shown in <image_2> and <image_3>. These are"), (bram, "skin and body as in"), (bram, "clothes shown in <image_4>, but"), (petunia, "the woman shown in <image_2>. Keep"), (petunia, "skin, body and clothes as in <image_2>.")] {
+            assert!(role.words.contains(part), "{part}\n{}", role.words);
         }
-        assert!(!words.contains("number 3"));
+        // Each only where it stands, with some room around it.
+        let whole = s.scene.size;
+        for (role, x) in [(bram, 100.0), (petunia, 900.0)] {
+            let m = &role.painted.mask.0;
+            let at = |x: f32| m.get_pixel((x / whole.w as f32 * m.width() as f32) as u32, m.height() / 2).0[0];
+            assert!(at(x) == 255 && at(500.0) == 0, "{x}");
+        }
+    }
+
+    /// `SCENE=a.scene REFMODS=folder cargo test -p app roles_of -- --ignored --nocapture` prints
+    /// what is asked, and writes the masks beside the scene as a-1.png and so on.
+    #[test]
+    #[ignore = "for looking at a scene"]
+    fn roles_of_a_scene() {
+        let file = PathBuf::from(std::env::var("SCENE").expect("the file in SCENE"));
+        let shelf = refmods::Shelf::new(std::env::var("REFMODS").expect("the folder in REFMODS").into());
+        let s = Studio { scene: Scene::open(&file).unwrap(), ..Default::default() };
+        println!("{}", s.wish(Family::Klein9, Light::Natural, &shelf.all));
+        for (n, r) in s.roles(&shelf.all).unwrap().into_iter().enumerate() {
+            println!("{}\n{:?}", r.words, r.pictures);
+            r.painted.mask.0.save(file.with_file_name(format!("{}-{}.png", file_stem(&file), n + 1))).unwrap();
+        }
+    }
+
+    fn file_stem(file: &Path) -> String {
+        file.file_stem().unwrap_or_default().to_string_lossy().into_owned()
     }
 
     #[test]

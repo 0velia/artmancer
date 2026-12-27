@@ -5,9 +5,10 @@ use std::path::Path;
 use std::sync::Arc;
 
 use figure::Figure;
-use image::{GrayImage, ImageFormat, Rgba, RgbaImage};
+use image::{GrayImage, ImageFormat, Luma, Rgba, RgbaImage};
 use serde::{Deserialize, Serialize};
 
+use crate::mask::Mask;
 use crate::sizes::Size;
 
 /// Pictures are kept with no side longer than this. No scene is larger.
@@ -364,6 +365,41 @@ impl Scene {
     }
 
     /// All layers as one picture.
+    /// White where this layer is, and a little around it: room for hair and a coat.
+    pub fn around(&self, l: &Layer) -> GrayImage {
+        let mut mask = Mask::new(self.size).0;
+        let (w, h) = mask.dimensions();
+        let step = self.size.w as f32 / w as f32;
+        for (x, y, p) in mask.enumerate_pixels_mut() {
+            if l.is_at([(x as f32 + 0.5) * step, (y as f32 + 0.5) * step]) {
+                p.0 = [255];
+            }
+        }
+        let [across, down] = l.sides();
+        let far = (across.max(down) * l.place.scale * 0.055 / step).round() as i64;
+        let mut out = mask.clone();
+        // How far a line reaches at each height of a round brush.
+        let brush: Vec<(i64, i64)> = (-far..=far).map(|y| (y, ((far * far - y * y) as f32).sqrt() as i64)).collect();
+        for y in 0..h as i64 {
+            for (dy, reach) in &brush {
+                let from = y + dy;
+                if !(0..h as i64).contains(&from) {
+                    continue;
+                }
+                // Up to where the last white one on this line still counts.
+                let mut until = -1;
+                let mut ahead = (0..w as i64).filter(|x| mask.get_pixel(*x as u32, from as u32).0[0] > 0).peekable();
+                for x in 0..w as i64 {
+                    while ahead.next_if(|a| *a <= x + reach).map(|a| until = a + reach).is_some() {}
+                    if x <= until {
+                        out.put_pixel(x as u32, y as u32, Luma([255]));
+                    }
+                }
+            }
+        }
+        out
+    }
+
     pub fn flat(&self) -> image::RgbImage {
         let (w, h) = (self.size.w as usize, self.size.h as usize);
         let mut out = vec![BACK as f32; w * h * 3];

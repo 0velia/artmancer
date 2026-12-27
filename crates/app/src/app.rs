@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -192,6 +192,8 @@ pub struct App {
     studio: Studio,
     /// The image that is being made comes from Studio.
     blending: bool,
+    /// What follows on the image of the scene.
+    casting: VecDeque<Order>,
     info: Option<Info>,
     /// The texts for whoever writes the prompts.
     tasks: Tasks,
@@ -304,6 +306,7 @@ impl App {
             painter: None,
             studio: Studio::default(),
             blending: false,
+            casting: VecDeque::new(),
             info: None,
             tasks,
             naming: None,
@@ -1194,8 +1197,10 @@ impl App {
             return;
         };
         let [Some(model), Some(text), Some(vae)] = family.parts().map(|p| self.chosen(p).cloned()) else { return };
-        let (prompt, shown) = self.studio.wish(family, with.light, &with.refmods);
-        let edit = match self.studio.flat().and_then(|f| Ok([vec![f], studio::pictures_of(&shown)?].concat())) {
+        let prompt = self.studio.wish(family, with.light, &with.refmods);
+        // Changing a part of an image needs our own engine.
+        let roles = if self.has_own_engine() { self.studio.roles(&with.refmods) } else { Ok(Vec::new()) };
+        let (scene, roles) = match self.studio.flat().and_then(|f| Ok((f, roles?))) {
             Ok(all) => all,
             Err(e) => {
                 self.notice = Some(format!("The scene could not be written: {e}"));
@@ -1228,19 +1233,33 @@ impl App {
             boost: 0.0,
             variety: 0.0,
             seed: self.seed.into(),
-            edit,
+            edit: vec![scene],
             refmod: None,
             over: None,
             painted: None,
             upscale: None,
         };
-        (self.order, self.turn) = (None, (1, 1));
+        // The image to change is there once the one before is done.
+        self.casting = roles.into_iter().map(|r| Order { prompt: r.words, edit: r.pictures, painted: Some(r.painted), ..order.clone() }).collect();
+        (self.order, self.turn) = (None, (1, 1 + self.casting.len() as u32));
         self.batch.begin(1);
         self.studio.begin();
         self.blending = true;
         self.stage = Stage::Loading("the model", 0.0);
         self.making = Some((size, steps));
         self.worker.start_job(Job::Picture(Box::new(order)));
+    }
+
+    /// The next mannequin of the scene becomes the character of its RefMod, in this image.
+    fn cast_next(&mut self, image: PathBuf) -> bool {
+        let Some(mut order) = self.casting.pop_front() else { return false };
+        order.edit.insert(0, image);
+        self.turn.0 += 1;
+        self.blending = true;
+        self.stage = Stage::Loading("the model", 0.0);
+        self.making = Some((order.size, order.steps));
+        self.worker.start_job(Job::Picture(Box::new(order)));
+        true
     }
 
     /// The next of several, if there is one. It is like the first, whatever was changed since.
@@ -1886,9 +1905,12 @@ impl App {
                     if remark.is_some() {
                         self.notice = remark;
                     }
-                    if std::mem::take(&mut self.blending) {
+                    let scene = if std::mem::take(&mut self.blending) {
                         self.studio.made(texture.clone(), file.clone());
-                    }
+                        file.clone()
+                    } else {
+                        None
+                    };
                     let held = self.batch.held(&self.gallery).and_then(|i| self.gallery.pictures[i].file.clone());
                     self.batch.add(file.clone(), self.last_seed, self.style().map(|s| s.name.as_str()), self.picked_words());
                     self.gallery.add(file, prompt, size, self.last_seed.map(u64::from), texture, before);
@@ -1898,7 +1920,10 @@ impl App {
                     }
                     self.preview = None;
                     self.stage = Stage::Idle;
-                    self.next_image();
+                    if !scene.is_some_and(|f| self.cast_next(f)) {
+                        self.casting.clear();
+                        self.next_image();
+                    }
                     if matches!(self.stage, Stage::Idle) {
                         self.batch.end();
                         self.end_game();
@@ -1923,6 +1948,7 @@ impl App {
                     self.preview = None;
                     self.stage = Stage::Idle;
                     self.blending = false;
+                    self.casting.clear();
                     // Stop is for all of them.
                     (self.order, self.turn) = (None, (1, 1));
                     self.batch.end();
