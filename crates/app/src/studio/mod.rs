@@ -24,9 +24,11 @@ use crate::gallery;
 use crate::icons::{self, Icon};
 use crate::models::Family;
 use crate::painter::Painter;
+use crate::refmods::{self, Album, Kind, RefMod};
 use crate::sizes::{self, Size};
 use crate::store;
 use crate::theme;
+use crate::worker;
 use scene::{Layer, Scene};
 
 /// How many times one can go back.
@@ -47,7 +49,10 @@ const REST: Duration = Duration::from_secs(4);
 const ENDING: &str = "scene";
 
 /// What the model is asked to do with the scene, before the words of the user.
-const BLEND: &str = "Turn this collage into one seamless image. Keep every person and every object at the same place, with the same size, pose, face and clothes, and keep the background. Match the light, the shadows, the reflections, the colours and the sharpness of everything, so that nothing looks cut out and pasted.";
+const BLEND: &str = "Turn this collage into one seamless image.";
+/// The same if other pictures come along.
+const BLEND_FIRST: &str = "Turn the collage in <image_1> into one seamless image. The other pictures only show who and what the mannequins become.";
+const KEEP: &str = "Keep every person and every object at the same place, with the same size, pose, face and clothes, and keep the background. Match the light, the shadows, the reflections, the colours and the sharpness of everything, so that nothing looks cut out and pasted.";
 
 /// What happens to the light on people and things. Tried with FLUX.2 Klein, which follows it.
 /// Qwen Image 2.1 only made everything darker.
@@ -79,33 +84,49 @@ pub struct Blend {
     pub missing: &'static str,
     pub family: Option<Family>,
     pub light: Light,
+    /// All that can be given to a mannequin.
+    pub refmods: Vec<RefMod>,
 }
 
-/// What is asked of the model that blends.
-fn wish(words: &str, people: &str, family: Family, light: Light) -> String {
+/// What is asked of the model that blends. `alone`: it gets no picture but the scene.
+fn wish(words: &str, people: &str, family: Family, light: Light, alone: bool) -> String {
     let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
     let light = if family.is_klein() { light.words() } else { "" };
-    [BLEND, people, light, &words].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
+    [if alone { BLEND } else { BLEND_FIRST }, KEEP, people, light, &words].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
-/// Says who the mannequins are, from left to right.
-fn people(scene: &Scene) -> String {
-    let mut all: Vec<_> = scene.layers.iter().filter(|l| l.shown && l.opacity > 0.0).filter_map(|l| Some((l.place.at[0], l.who.trim(), l.figure?))).collect();
-    all.sort_by(|a, b| a.0.total_cmp(&b.0));
+/// Says who the mannequins are, from left to right, and what shows that: the first of these
+/// RefMods is picture 2 of the model.
+fn people(scene: &Scene, refmods: &[RefMod]) -> (String, Vec<RefMod>) {
+    let mut all: Vec<_> = scene.layers.iter().filter(|l| l.shown && l.opacity > 0.0).filter_map(|l| Some((l, l.figure?))).collect();
+    all.sort_by(|a, b| a.0.place.at[0].total_cmp(&b.0.place.at[0]));
+    let mut shown: Vec<RefMod> = Vec::new();
     if all.is_empty() {
-        return String::new();
+        return (String::new(), shown);
     }
     let count = all.len();
     let one = count == 1;
     let mut text = format!("The grey mannequin{} only {} in: turn {} into a real person with skin, hair, a face and clothes, in exactly the same pose, at the same place and as large. Nothing of the mannequin{} is left.", if one { "" } else { "s" }, if one { "stands" } else { "stand" }, if one { "it" } else { "each of them" }, if one { "" } else { "s" });
-    for (i, (_, who, figure)) in all.into_iter().enumerate() {
+    for (i, (l, figure)) in all.into_iter().enumerate() {
+        let mut picture = |file: &Option<String>| {
+            let r = refmods.iter().find(|r| Some(refmods::file_name(&r.file)) == *file)?;
+            let at = shown.iter().position(|s| s.file == r.file).or_else(|| {
+                shown.push(r.clone());
+                // The scene is one of them.
+                (shown.len() < refmods::MOST).then_some(shown.len() - 1)
+            });
+            at.map(|n| (format!("<image_{}>", n + 2), r))
+        };
+        let (cast, wears) = (picture(&l.cast), picture(&l.wears));
+        let words = l.who.trim().trim_end_matches('.');
         // The shape says something, too.
-        let who = match who {
+        let who = match words {
+            _ if cast.is_some() => "",
             "" if figure.age < 0.5 => "a child",
             "" if figure.shape > 0.6 => "a woman",
             "" if figure.shape < 0.25 => "a man",
-            "" => continue,
-            who => who.trim_end_matches('.'),
+            "" if wears.is_some() => "a person",
+            who => who,
         };
         let place = match (i, count) {
             (_, 1) => "The mannequin".to_string(),
@@ -114,9 +135,37 @@ fn people(scene: &Scene) -> String {
             (_, 3) => "The mannequin in the middle".into(),
             (i, _) => format!("Mannequin number {} from the left", i + 1),
         };
-        text += &format!(" {place} is {who}.");
+        if let Some((image, r)) = cast {
+            // A mask leaves out what is around the face.
+            let clothes = words.is_empty() && wears.is_none() && !r.masked;
+            text += &format!(" {place} becomes exactly the person in {image}: the same face, hair, skin{}. Take nothing else from {image}, not the pose, the light or the background.", if clothes { ", body and clothes" } else { " and body" });
+            if !words.is_empty() {
+                text += &format!(" In the new image this is {words}.");
+            }
+        } else if !who.is_empty() {
+            text += &format!(" {place} is {who}.");
+        }
+        if let Some((image, _)) = wears {
+            text += &format!(" {place} wears exactly the clothes in {image}, but is not the person in {image}.");
+        }
     }
-    text
+    shown.truncate(refmods::MOST - 1);
+    (text, shown)
+}
+
+/// The first picture of each as a file, for the model. Only the part that counts, if there is a
+/// mask.
+pub fn pictures_of(refmods: &[RefMod]) -> Result<Vec<PathBuf>, String> {
+    let one = |(n, r): (usize, &RefMod)| {
+        let page = Album::open(&r.file)?.pages.into_iter().next().ok_or("This RefMod is empty")?;
+        let whole = image::DynamicImage::ImageRgb8(page.picture).into_rgba8();
+        let part = page.mask.and_then(|m| worker::only(&whole, &m)).unwrap_or(whole);
+        let img = image::DynamicImage::ImageRgba8(part).into_rgb8();
+        let file = store::home().join(format!("user/scene-{}.png", n + 2));
+        store::write_png(&file, &img, img.width(), img.height(), "", "", "").map_err(|e| e.to_string())?;
+        Ok(file)
+    };
+    refmods.iter().enumerate().map(one).collect()
 }
 
 const CUTS: [(Wanted, &str); 5] = [(Wanted::People, "The person"), (Wanted::Head, "Face and hair"), (Wanted::Face, "Only the face"), (Wanted::Hair, "Only the hair"), (Wanted::Clothes, "Only the clothes")];
@@ -250,8 +299,10 @@ impl Studio {
     }
 
     /// What is asked of the model that blends.
-    pub fn wish(&self, family: Family, light: Light) -> String {
-        wish(&self.words, &people(&self.scene), family, light)
+    /// And the RefMods of which it gets a picture, after that of the scene.
+    pub fn wish(&self, family: Family, light: Light, refmods: &[RefMod]) -> (String, Vec<RefMod>) {
+        let (people, shown) = people(&self.scene, refmods);
+        (wish(&self.words, &people, family, light, shown.is_empty()), shown)
     }
 
     /// The scene as a file, for the model.
@@ -628,7 +679,7 @@ impl Studio {
         ui.painter().rect_filled(right, 0.0, theme::PANEL);
         ui.scope_builder(part("studio layers", right.shrink2(Vec2::new(16.0, 14.0))), |ui| {
             ui.shrink_clip_rect(right);
-            self.panel(ui);
+            self.panel(ui, &by.refmods);
         });
         let mut stage = Rect::from_min_max(Pos2::new(tools.right() + 16.0, area.top()), Pos2::new(right.left() - 20.0, area.bottom() - WORDS - 16.0));
         // Ours first: the notice may be about something older.
@@ -674,6 +725,9 @@ impl Studio {
                         (Light::Strong, "Strong", "Strong coloured light, for neon, a stage or the night. It makes the whole scene darker."),
                     ];
                     by.light = choices(ui, by.light, &all).unwrap_or(by.light);
+                } else if self.scene.layers.iter().any(|l| l.shown && l.figure.is_some() && l.cast.is_some()) {
+                    ui.add_space(12.0);
+                    ui.label(RichText::new("It may change the pose of a mannequin with a RefMod. FLUX.2 Klein keeps it.").color(theme::WARN));
                 }
             });
             let edit = egui::TextEdit::multiline(&mut self.words).hint_text("If you like, say what it is: two friends on a rainy neon street at night, a photograph").font(FontId::proportional(16.0)).desired_width(f32::INFINITY).desired_rows(3).margin(egui::Margin::symmetric(12, 8));
@@ -792,7 +846,7 @@ impl Studio {
         self.add_files(ctx, files.unwrap_or_default());
     }
 
-    fn panel(&mut self, ui: &mut egui::Ui) {
+    fn panel(&mut self, ui: &mut egui::Ui, refmods: &[RefMod]) {
         let head = |ui: &mut egui::Ui, text: &str| {
             let text = theme::heavy(ui.painter(), text, 17.0, theme::YELLOW);
             let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), Sense::hover());
@@ -811,7 +865,7 @@ impl Studio {
         });
         // The choices for one layer stay in sight below the list.
         let below = match self.picked.and_then(|id| self.scene.layer(id)) {
-            Some(l) if l.figure.is_some() => 420.0,
+            Some(l) if l.figure.is_some() => 460.0,
             Some(_) => 246.0,
             None => 0.0,
         };
@@ -825,7 +879,7 @@ impl Studio {
         let (mut rough, mut photo, mut people) = (false, false, false);
         let free = self.poses.is_none();
         egui::ScrollArea::vertical().id_salt("choices for a layer").auto_shrink([false, true]).show(ui, |ui| {
-            (rough, photo) = figure_choices(ui, l);
+            (rough, photo) = figure_choices(ui, l, refmods);
             layer_choices(ui, l);
             if l.figure.is_none() {
                 ui.add_space(6.0);
@@ -1197,7 +1251,7 @@ impl Studio {
 
     /// A scene to look at, without a click.
     #[cfg(debug_assertions)]
-    pub fn demo(&mut self, ctx: &Context, files: &[PathBuf], mode: &str) {
+    pub fn demo(&mut self, ctx: &Context, files: &[PathBuf], mode: &str, cast: Option<&RefMod>) {
         self.began = true;
         for (i, f) in files.iter().enumerate() {
             let id = self.scene.add(name_for(f), gallery::open(f).expect("a picture").into_rgba8());
@@ -1232,7 +1286,11 @@ impl Studio {
         self.words = if files.is_empty() { String::new() } else { "a woman in a green raincoat on a rainy neon street at night, a photograph".into() };
         if mode == "studio-figure" {
             self.words = "a chase through a rainy neon street at night, a photograph".into();
-            println!("{}", self.wish(Family::Klein9, Light::Natural));
+            if let (Some(file), Some(l)) = (cast, self.picked.and_then(|id| self.scene.layer_mut(id))) {
+                (l.cast, l.who) = (Some(refmods::file_name(&file.file)), String::new());
+                l.set_figure(Figure { shape: 0.8, ..l.figure.expect("a mannequin") }, true);
+            }
+            println!("{}", self.wish(Family::Klein9, Light::Natural, cast.map_or(&[], std::slice::from_ref)).0);
         }
         if mode == "studio-pose" {
             (self.scene.name, self.words) = ("Under the tree".into(), "an astronaut resting under a tree at night, a photograph".into());
@@ -1290,15 +1348,51 @@ fn layer_choices(ui: &mut egui::Ui, l: &mut Layer) {
 }
 
 /// Who a mannequin is and what it does. Says whether it was drawn again, quickly.
+/// One of the user's own of this kind, or none.
+fn refmod_choice(ui: &mut egui::Ui, name: &str, kind: Kind, now: &mut Option<String>, refmods: &[RefMod], hint: &str) {
+    let all: Vec<&RefMod> = refmods.iter().filter(|r| r.kind == kind).collect();
+    choice(ui, name, |ui| {
+        if all.is_empty() && now.is_none() {
+            ui.label(theme::muted("None yet")).on_hover_text("Make one from a few pictures of a character: Canvas, REFMODS");
+            return;
+        }
+        let picked = now.as_ref().map(|n| all.iter().find(|r| refmods::file_name(&r.file) == *n));
+        let words = match picked {
+            None => "None",
+            Some(None) => "Not there any more",
+            Some(Some(r)) => r.name.trim(),
+        };
+        let button = dropdown(ui, words, theme::TEXT).on_hover_text(hint);
+        Popup::menu(&button).align(egui::RectAlign::BOTTOM_START).gap(6.0).show(|ui| {
+            ui.set_width(200.0);
+            egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+                if choice_row(ui, "None", "", now.is_none()).clicked() {
+                    *now = None;
+                }
+                for r in all {
+                    let file = refmods::file_name(&r.file);
+                    if choice_row(ui, r.name.trim(), "", now.as_ref() == Some(&file)).clicked() {
+                        *now = Some(file);
+                    }
+                }
+            });
+        });
+    });
+}
+
 /// Whether it changed, and whether a photo was asked for.
-fn figure_choices(ui: &mut egui::Ui, l: &mut Layer) -> (bool, bool) {
+fn figure_choices(ui: &mut egui::Ui, l: &mut Layer, refmods: &[RefMod]) -> (bool, bool) {
     let Some(old) = l.figure else { return (false, false) };
     let mut f = old;
     let mut photo = false;
     choice(ui, "Who", |ui| {
-        let edit = egui::TextEdit::singleline(&mut l.who).hint_text("a man in a red jacket").desired_width(f32::INFINITY).margin(egui::Margin::symmetric(8, 6));
+        let edit = egui::TextEdit::singleline(&mut l.who).hint_text(if l.cast.is_some() { "smiling, in a red jacket" } else { "a man in a red jacket" }).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(8, 6));
         ui.add(edit).on_hover_text("Who it becomes in the image. Clothes and hair, too.");
     });
+    refmod_choice(ui, "RefMod", Kind::Character, &mut l.cast, refmods, "One of your characters, whom it becomes. FLUX.2 Klein keeps the pose best.");
+    if l.wears.is_some() || refmods.iter().any(|r| r.kind == Kind::Clothing) {
+        refmod_choice(ui, "Wears", Kind::Clothing, &mut l.wears, refmods, "Clothes from one of your RefMods");
+    }
     choice(ui, "Pose", |ui| {
         let names = figure::poses();
         let now = (0..names.len()).find(|n| figure::pose(*n).0 == f.pose);
@@ -1416,15 +1510,15 @@ mod tests {
 
     #[test]
     fn the_wish_ends_with_the_words() {
-        assert_eq!(wish(" \n", "", Family::Klein9, Light::Own), BLEND);
-        assert!(wish("a rainy\n night", "", Family::Qwen21, Light::Strong).ends_with("pasted. a rainy night"));
-        assert!(wish("a rainy\n night", "", Family::Klein9, Light::Strong).ends_with("clothes. a rainy night"));
+        assert_eq!(wish(" \n", "", Family::Klein9, Light::Own, true), format!("{BLEND} {KEEP}"));
+        assert!(wish("a rainy\n night", "", Family::Qwen21, Light::Strong, true).ends_with("pasted. a rainy night"));
+        assert!(wish("a rainy\n night", "", Family::Klein9, Light::Strong, false).ends_with("clothes. a rainy night"));
     }
 
     #[test]
     fn the_model_hears_who_the_mannequins_are() {
         let mut s = Scene::default();
-        assert_eq!(people(&s), "");
+        assert_eq!(people(&s, &[]).0, "");
         let new = |s: &mut Scene, x: f32, who: &str| {
             let id = s.add_figure("M".into(), Figure::new(figure::pose(0).0));
             let l = s.layer_mut(id).unwrap();
@@ -1432,12 +1526,32 @@ mod tests {
             id
         };
         let right = new(&mut s, 900.0, "a man in a red jacket.");
-        assert!(people(&s).ends_with("of the mannequin is left. The mannequin is a man in a red jacket."), "{}", people(&s));
+        assert!(people(&s, &[]).0.ends_with("of the mannequin is left. The mannequin is a man in a red jacket."), "{}", people(&s, &[]).0);
         let left = new(&mut s, 100.0, "");
         s.layer_mut(left).unwrap().figure.as_mut().unwrap().shape = 1.0;
-        assert!(people(&s).ends_with("The mannequin on the left is a woman. The mannequin on the right is a man in a red jacket."));
+        assert!(people(&s, &[]).0.ends_with("The mannequin on the left is a woman. The mannequin on the right is a man in a red jacket."));
         s.layer_mut(right).unwrap().shown = false;
-        assert!(people(&s).ends_with("The mannequin is a woman."));
+        assert!(people(&s, &[]).0.ends_with("The mannequin is a woman."));
+    }
+
+    #[test]
+    fn mannequins_become_refmods() {
+        let refmod = |name: &str, kind, masked| RefMod { file: format!("a/{name}.safetensors").into(), name: name.into(), kind, whom: None, pictures: 1, masked };
+        let all = [refmod("Bram", Kind::Character, true), refmod("Petunia", Kind::Character, false), refmod("Coat", Kind::Clothing, false)];
+        let mut s = Scene::default();
+        for (x, cast, wears) in [(900.0, "Petunia", None), (100.0, "Bram", Some("Coat")), (500.0, "Petunia", None), (700.0, "Gone", None)] {
+            let id = s.add_figure("M".into(), Figure::new(figure::pose(0).0));
+            let l = s.layer_mut(id).unwrap();
+            let file = |n: &str| Some(format!("{n}.safetensors"));
+            (l.place.at[0], l.cast, l.wears) = (x, file(cast), wears.and_then(file));
+        }
+        let (words, shown) = people(&s, &all);
+        // Each picture goes along once, also if two become the same person.
+        assert_eq!(shown.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["Bram", "Coat", "Petunia"]);
+        for part in ["on the left becomes exactly the person in <image_2>: the same face, hair, skin and body.", "on the left wears exactly the clothes in <image_3>", "number 2 from the left becomes exactly the person in <image_4>: the same face, hair, skin, body and clothes.", "on the right becomes exactly the person in <image_4>"] {
+            assert!(words.contains(part), "{part}\n{words}");
+        }
+        assert!(!words.contains("number 3"));
     }
 
     #[test]
@@ -1479,7 +1593,7 @@ mod tests {
             let input = egui::RawInput { screen_rect: Some(window), time: Some(time.get()), focused: true, events, ..Default::default() };
             let mut out = ctx.run_ui(input, |ui| {
                 let go = Rect::from_min_size(Pos2::new(1484.0, 740.0), Vec2::new(92.0, 236.0));
-                s.show(ui, window.shrink(24.0).with_min_y(76.0), go, &mut Blend { ready: vec![], missing: "", family: None, light: Light::Natural }, &mut None, None);
+                s.show(ui, window.shrink(24.0).with_min_y(76.0), go, &mut Blend { ready: vec![], missing: "", family: None, refmods: vec![], light: Light::Natural }, &mut None, None);
                 s.settle(ui.ctx());
             });
             out.textures_delta.clear();

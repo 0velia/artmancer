@@ -918,7 +918,7 @@ fn heart(mask: &GrayImage) -> Option<[u32; 4]> {
 /// Cut to what the mask keeps, with plain grey around it. For models that can't leave parts of a
 /// picture out: with a cut alone, a bit of collar was enough to bring the whole sweater back.
 /// Krea 2 must not get this, since it paints the grey.
-fn only(img: &RgbaImage, mask: &GrayImage) -> Option<RgbaImage> {
+pub fn only(img: &RgbaImage, mask: &GrayImage) -> Option<RgbaImage> {
     const GREY: u32 = 128;
     let mut sides: Option<[u32; 4]> = None;
     for (x, y, _) in mask.enumerate_pixels().filter(|p| p.2 .0[0] >= 128) {

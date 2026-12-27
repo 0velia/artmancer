@@ -32,6 +32,9 @@ pub struct Layer {
     /// A mannequin, of which the picture is only a drawing, and who it stands for.
     pub figure: Option<Figure>,
     pub who: String,
+    /// The files of the RefMods that show who it becomes, and what it wears.
+    pub cast: Option<String>,
+    pub wears: Option<String>,
     pub shown: bool,
     pub opacity: f32,
     /// How far its edge fades, in hundredths of the shorter side.
@@ -168,7 +171,7 @@ impl Layer {
             (a, b) => a.is_none() && b.is_none(),
         };
         let rest = |l: &Self| (l.id, l.frame, l.place, l.figure, l.shown, l.opacity, l.soft);
-        cut && Arc::ptr_eq(&self.picture, &other.picture) && rest(self) == rest(other) && self.name == other.name && self.who == other.who
+        cut && Arc::ptr_eq(&self.picture, &other.picture) && rest(self) == rest(other) && self.name == other.name && (&self.who, &self.cast, &self.wears) == (&other.who, &other.cast, &other.wears)
     }
 
     /// As it is drawn: cut out, with its soft edge, and each colour times how solid it is.
@@ -257,6 +260,8 @@ impl Scene {
             place: Place { at: [w / 2.0, h / 2.0], scale: 1.0, turn: 0.0, flip: false },
             figure: None,
             who: String::new(),
+            cast: None,
+            wears: None,
             shown: true,
             opacity: 1.0,
             soft: 0.0,
@@ -426,7 +431,7 @@ impl Scene {
             version: 1,
             name: self.name.clone(),
             size: [self.size.w, self.size.h],
-            layers: self.layers.iter().map(|l| LayerNote { name: l.name.clone(), frame: l.frame, place: l.place, figure: l.figure, who: l.who.clone(), shown: l.shown, opacity: l.opacity, soft: l.soft, cut: l.cut.is_some() }).collect(),
+            layers: self.layers.iter().map(|l| LayerNote { name: l.name.clone(), frame: l.frame, place: l.place, figure: l.figure, who: l.who.clone(), cast: l.cast.clone(), wears: l.wears.clone(), shown: l.shown, opacity: l.opacity, soft: l.soft, cut: l.cut.is_some() }).collect(),
         };
         // The pictures are small already.
         let how = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored).large_file(true);
@@ -483,7 +488,7 @@ impl Scene {
             }
             let id = scene.new_id();
             let (opacity, soft) = (l.opacity.clamp(0.0, 1.0), l.soft.clamp(0.0, 100.0));
-            scene.layers.push(Layer { id, name: l.name, picture: Arc::new(picture), cut: cut.map(Arc::new), frame: l.frame, place: l.place, figure: l.figure, who: l.who, shown: l.shown, opacity, soft });
+            scene.layers.push(Layer { id, name: l.name, picture: Arc::new(picture), cut: cut.map(Arc::new), frame: l.frame, place: l.place, figure: l.figure, who: l.who, cast: l.cast, wears: l.wears, shown: l.shown, opacity, soft });
         }
         Ok(scene)
     }
@@ -515,6 +520,10 @@ struct LayerNote {
     figure: Option<Figure>,
     #[serde(default)]
     who: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cast: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    wears: Option<String>,
     shown: bool,
     opacity: f32,
     soft: f32,

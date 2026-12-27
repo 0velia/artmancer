@@ -537,7 +537,14 @@ impl App {
         if mode.starts_with("studio") {
             self.settings.studio = true;
             let files: Vec<PathBuf> = std::env::var("APP_DEMO_LAYERS").unwrap_or_default().split(';').filter(|f| !f.is_empty()).map(PathBuf::from).collect();
-            self.studio.demo(ctx, &files, &mode);
+            // The last picture is that of a RefMod, for the mannequin that is picked.
+            let mut files = files;
+            if mode == "studio-cast" {
+                let page = refmods::Page::open(&files.pop().expect("a picture")).expect("a picture").0;
+                self.refmods.shelf.save(&refmods::Album { name: "Petunia".into(), kind: refmods::Kind::Character, whom: None, pages: vec![page] }, None).expect("saved");
+            }
+            let mode = mode.replace("studio-cast", "studio-figure");
+            self.studio.demo(ctx, &files, &mode, self.refmods.shelf.all.first());
             self.gallery.shown = None;
             if mode == "studio-making" {
                 (self.blending, self.stage) = (true, Stage::Working(Progress::Step(3)));
@@ -1165,6 +1172,7 @@ impl App {
             missing: if self.looking.is_some() { "Looking for your models…" } else { "Blending needs FLUX.2 Klein or Qwen Image 2.1. Settings, Downloads has them." },
             family: self.settings.studio_family.filter(|f| ready.contains(f)).or(ready.first().copied()),
             light: self.settings.studio_light,
+            refmods: self.refmods.shelf.all.clone(),
             ready,
         }
     }
@@ -1186,8 +1194,9 @@ impl App {
             return;
         };
         let [Some(model), Some(text), Some(vae)] = family.parts().map(|p| self.chosen(p).cloned()) else { return };
-        let scene = match self.studio.flat() {
-            Ok(f) => f,
+        let (prompt, shown) = self.studio.wish(family, with.light, &with.refmods);
+        let edit = match self.studio.flat().and_then(|f| Ok([vec![f], studio::pictures_of(&shown)?].concat())) {
+            Ok(all) => all,
             Err(e) => {
                 self.notice = Some(format!("The scene could not be written: {e}"));
                 return;
@@ -1206,7 +1215,7 @@ impl App {
             family,
             files: Files { image_model: model, text_encoder: vec![text], decoder: vae },
             loras,
-            prompt: self.studio.wish(family, with.light),
+            prompt,
             recipe: String::new(),
             style: None,
             look: None,
@@ -1219,7 +1228,7 @@ impl App {
             boost: 0.0,
             variety: 0.0,
             seed: self.seed.into(),
-            edit: vec![scene],
+            edit,
             refmod: None,
             over: None,
             painted: None,

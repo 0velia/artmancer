@@ -187,7 +187,7 @@ fn fitted(img: RgbImage) -> RgbImage {
     if (w, h) == img.dimensions() { img } else { resize(&img, w, h, FilterType::Lanczos3) }
 }
 
-fn file_name(file: &Path) -> String {
+pub fn file_name(file: &Path) -> String {
     file.file_name().unwrap_or_default().to_string_lossy().into_owned()
 }
 
