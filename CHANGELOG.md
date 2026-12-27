@@ -2,8 +2,17 @@
 
 Every version that is sent out for testing gets its own number. It is in the window title, next to the app's name, in the log and in the zip's name.
 
-## 0.29.0
+## 0.30.0
 
+0.29.0 was only a test, and everything in it is here.
+
+- Studio, beside Canvas: put a scene together from your pictures, mannequins, walls and objects, and FLUX.2 Klein or Qwen Image 2.1 makes one image of it. The idea to compose first and blend later is Pixaroma's (Image Composer) and VNCCS's (UniCanvas)
+- Mannequins in 3D: pull their joints, choose a pose card, or take the pose from a photo. Each can become one of your RefMods, wear clothes from another, or use a LoRA of its own. The body comes from MakeHuman (CC0)
+- Ground, walls and objects in 3D, with shadows. Say what each one is and render it on its own, again and again until it's right. Finished parts stay as they are in the final image, and are saved with the scene
+- Remove the background of a picture, cut out what you click on, or take people and things out of it
+- A camera to go around the scene, styles with a strength each, mixed or one image each, and scenes as files, also as JSON
+- Recipes: cards that bring back a whole scene with its styles, light and model
+- The Splicer: a new person from parts of several faces, with a portrait, other angles and a RefMod
 - Gambit, in Zen mode: eight cards, each a character with a style. Type only what you want to see, such as two robots and a duck, or nothing at all, pick one or more cards, and every card makes one image. Deal throws new ones on the table, and a card shows what you made with it. Just for giggles and awe
 - Archetypes and cosplay in the Character panel: 306 ready-made characters from pirate to astronaut, and 2,115 costumes from games, anime, films and comics, with a search. They dress whoever is in your prompt, and Only the costume leaves the character's name out, so your own keep their faces. If yours is missing, type its name. The dice picks another one for every image. The descriptions are from Identity Forge by EnragedAntelope
 - Words by chance: {red|blue|golden} in the prompt picks one of them, another for each image. Type __ to choose from lists such as places, weather and animals. Settings, Lists is for lists of your own, and takes wildcard files you already have. They are decks in Gambit, too. The images of a batch show what was picked. Wished for by jello-the-opera on Reddit

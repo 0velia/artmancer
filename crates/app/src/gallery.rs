@@ -315,7 +315,7 @@ pub fn prompt_in(file: &Path) -> Option<String> {
     text_in(file, "prompt")
 }
 
-/// Images from other apps, and from before 0.29.0, have none.
+/// Images from other apps, and from before 0.30.0, have none.
 fn recipe_in(file: &Path) -> Option<Recipe> {
     serde_json::from_str(&text_in(file, "recipe")?).ok()
 }

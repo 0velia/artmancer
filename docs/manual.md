@@ -18,6 +18,9 @@ Everything the app can do, from the first start to fixing problems. You need onl
 - [Editing an image](#editing-an-image)
 - [Combining several images](#combining-several-images)
 - [Changing only a part](#changing-only-a-part)
+- [Studio: build a scene](#studio-build-a-scene)
+  - [Recipes](#recipes)
+  - [Splicer: a new face](#splicer-a-new-face)
 - [Upscaling](#upscaling)
 - [Several images at once](#several-images-at-once)
 - [Gallery and saved images](#gallery-and-saved-images)
@@ -188,7 +191,7 @@ The same dummy with two other cards, and nearly the same few words, `white facel
 
 **Outfits matched by gender.** When your prompt says who is in it, such as `a woman`, `he` or `Ada Wong`, or when you described a character, the cards on the table change to costumes made for them or for everyone. Two robots and a duck may wear anything. For a RefMod, choose **Woman's** or **Man's** under **Outfits from Gambit's cards** when you make it, or later with the pencil on its card. For a woman in a groom's suit, switch off **Match outfits to gender** in the deck's menu. A random archetype or cosplay in the **Character** panel follows the same rule, with the same switch below it.
 
-**A look you want to keep?** Right-click an image and choose **Play this card again**. Its costume and style are back on the table, picked and ready, and so is your own character if there was one. The pose, the place and the camera don't come back, so the look stays and the scene is new. Type what happens next, or leave the box empty. If your scene doesn't show up, look at the card's style: one with a background of its own, such as pure black, can swallow it. Take a card with another style. This works for every image from 0.29.0 on that was made with a style and a costume or character.
+**A look you want to keep?** Right-click an image and choose **Play this card again**. Its costume and style are back on the table, picked and ready, and so is your own character if there was one. The pose, the place and the camera don't come back, so the look stays and the scene is new. Type what happens next, or leave the box empty. If your scene doesn't show up, look at the card's style: one with a background of its own, such as pure black, can swallow it. Take a card with another style. This works for every image from 0.30.0 on that was made with a style and a costume or character.
 
 **Deal** throws eight new cards. The menu beside "Pick one or more from" changes the deck: only archetypes, only cosplay, or one of your own lists. The styles come from what the Styles panel shows, so choose your favourites there to play with only those.
 
@@ -364,6 +367,60 @@ One sentence rarely gets everything right. Do the large change first and the det
 
 The second step can't spoil the first one, and you can add as many steps as you like. **Upscale** in the first step is worth it: a larger image has more pixels for small things, such as the stitches around the heart. After that it is up to you: every step with Upscale on makes the image larger again.
 
+## Studio: build a scene
+
+*For when you know exactly what goes where.* Canvas makes an image from words. In Studio you put the scene together first, and a model turns it into one image. **Canvas** and **Studio** are at the top, beside the logo. Studio needs FLUX.2 Klein or Qwen Image 2.1. Mannequins with a RefMod or a LoRA, and taking things out of a picture, need an NVIDIA card.
+
+### Your first scene
+
+1. Choose **Add image**, or drop a picture on the window. The first one is the background.
+2. Choose **Mannequin**, and say at the right who it is: `a woman in a red coat`. Drag it into place and pull its joints into a pose.
+3. If you like, write below what the whole scene is: `two friends on a rainy street at night, a photograph`.
+4. Press **Blend**.
+
+Everything keeps its place, its size and its pose. **New scene**, beside Blend, does the opposite: your layers only show who and what is in it, and your words say what happens.
+
+### Pictures
+
+- **Cut out** keeps a part of a picture: a person, the face and hair, whatever stands out, what you click on, or what you paint.
+- **Take out** removes people or things, and paints what was behind them.
+- The list at the right says what is in front of what. Drag a layer up or down.
+
+### Mannequins
+
+- **Pose** has cards with poses. Keep your own there, or take a pose from a photo. **Turn its people into mannequins**, on a picture, puts one over each person.
+- **RefMod**, **Wears** and **LoRA** make it one of your own characters. That takes one more step after the blend. FLUX.2 Klein keeps the pose best.
+
+### Ground, walls and objects
+
+**Ground** adds a floor, walls and simple shapes in 3D, or lets you draw them with four clicks. Mannequins stand on them and throw shadows. Say what each one is, such as `a mossy stone wall` or `an old wooden bench`.
+
+**Render** then finishes that one part. Not the wall you wanted? Change the words and press **Render again**, and nothing else changes. Finished parts are saved with the scene. The mannequins stay grey until you blend, so that everybody is painted into the finished scene.
+
+**Camera** goes around the scene without moving anything in it. Your image keeps its own camera until you choose **Use this view**.
+
+### Style and light
+
+**Style** takes one or more styles, each with its own strength. You get one image for each with the same seed, or one image with all of them mixed. With FLUX.2 Klein, **Light** says whether people and things keep their own light or take that of the background.
+
+### Recipes
+
+**RECIPES**, beside LAYERS, keeps what worked. **Save this scene as a recipe** makes a card with your last image on it. A click brings back everything: layers, poses, characters, words, styles, light and model.
+
+The button to save at the top keeps only the scene, also as JSON, a text file that other programs can read.
+
+### Splicer: a new face
+
+The Splicer makes a person who doesn't exist, from parts of several faces. It is the first card in RECIPES.
+
+1. **Add faces**: two to four close-ups, seen from the front. Glasses, beards and hair over the face get in the way.
+2. Click whose skin and hair, brows, eyes, nose, lips and jaw you want. **Surprise me** chooses for you.
+3. **Splice** makes a real portrait of it. Qwen Image 2.1 keeps the face best.
+4. **Make the other angles**, then look at each. **Make again** tries once more, and **Leave out** drops one that went wrong.
+5. **Save as RefMod**. Your new person is now in your RefMods, for mannequins and for Canvas.
+
+If a face belongs to a real person, ask them first.
+
 ## Upscaling
 
 Switch on **Upscale** to make every new image larger and sharper. It needs an upscaler from the Downloads page: SeedVR2 7B or Kandinsky ImageSR 2.0.
@@ -445,6 +502,8 @@ What you set in Advanced mode is kept while you are in Zen mode, but doesn't cou
 On Windows 11 the window is dark glass, and your desktop shines through it, blurred. Maximised or on full screen it is solid. If you prefer it solid always, switch off Glass in Settings, About.
 
 While you paint: **B** brush, **E** eraser, **L** lasso, **[** and **]** or Shift and scrolling for the size, scrolling to zoom, **Space** to move, **Ctrl+Z** and **Ctrl+Y** to undo and redo, **Esc** when you're done.
+
+In Studio: **Ctrl+S** saves the scene, **Ctrl+D** copies a layer, **Delete** removes it, **Ctrl+Z** and **Ctrl+Y** undo and redo.
 
 ## Where everything is, and updating
 
