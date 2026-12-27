@@ -1078,7 +1078,8 @@ impl Studio {
         }
     }
 
-    /// The model of the scene goes over the last hole once more, for details.
+    /// A model goes over the last hole once more, for details. Klein hardly changes it, so it is
+    /// Qwen wherever that is installed.
     fn sharpen(&mut self) {
         let Some((id, hole)) = self.closed.take() else { return };
         let Some(l) = self.scene.layer(id) else { return };
@@ -1089,7 +1090,7 @@ impl Studio {
             self.problem = Some(format!("The image could not be written: {e}"));
             return;
         }
-        self.fill = Some(Fill { words: SHARPEN.into(), picture: Some(file), painted: Some(Painted { mask: Mask(hole), soft: 5.0, close: true, alone: false }), size: None, family: None, new_seed: true });
+        self.fill = Some(Fill { words: SHARPEN.into(), picture: Some(file), painted: Some(Painted { mask: Mask(hole), soft: 5.0, close: true, alone: false }), size: None, family: Some(Family::Qwen21), new_seed: true });
         self.filling = Some(id);
     }
 
@@ -2055,7 +2056,7 @@ impl Studio {
                 }
                 if sharpens {
                     ui.separator();
-                    sharpen = ui.add_enabled(!busy, egui::Button::new("Sharpen what was painted")).on_hover_text("If it looks soft: the model that blends goes over the last place once more. Ctrl+Z brings this version back.").clicked();
+                    sharpen = ui.add_enabled(!busy, egui::Button::new("Sharpen what was painted")).on_hover_text("If it looks soft: a model goes over the last place once more. Qwen Image 2.1 does it best, and is used if you have it. Ctrl+Z brings this version back.").clicked();
                 }
             });
             if let Some(lift) = how {
