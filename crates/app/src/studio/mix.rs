@@ -302,15 +302,22 @@ pub fn mixed(all: &[&Source], base: usize, parts: &[(Part, usize)], size: [u32; 
 
 /// A part of a face cut out as a small picture, for a button.
 pub fn piece(source: &Source, part: Option<Part>, size: [u32; 2]) -> RgbImage {
+    match part {
+        Some(part) => cut(source, &part.shapes().0.concat(), 1.25, size),
+        None => cut(source, &OVAL, 1.7, size),
+    }
+}
+
+/// The head upright, with all of its hair.
+pub fn headshot(source: &Source, size: [u32; 2]) -> RgbImage {
+    cut(source, &OVAL, 2.3, size)
+}
+
+fn cut(source: &Source, within: &[usize], room: f32, size: [u32; 2]) -> RgbImage {
     let turn = upright(&source.face, [1000, 1000]);
     let p: Vec<[f32; 2]> = source.face.points.iter().map(|p| turn.on(*p)).collect();
-    let within: Vec<usize> = match part {
-        Some(part) => part.shapes().0.concat(),
-        None => OVAL.to_vec(),
-    };
     let ends = |c: usize| within.iter().fold((f32::MAX, f32::MIN), |(a, b), i| (a.min(p[*i][c]), b.max(p[*i][c])));
     let ((x0, x1), (y0, y1)) = (ends(0), ends(1));
-    let room = if part.is_some() { 1.25 } else { 1.7 };
     // As much as the button shows, whatever its shape is.
     let k = ((x1 - x0) * room / size[0] as f32).max((y1 - y0) * room / size[1] as f32);
     let small = 1.0 / turn.0[0].hypot(turn.0[1]) * k;

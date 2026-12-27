@@ -20,6 +20,9 @@ pub struct Flavour {
     /// All of them in one image.
     pub mix: bool,
     pub light: Light,
+    /// What the image is made with.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub medium: Option<String>,
     pub model: Option<Family>,
     /// The layers only say who and what is in it.
     pub new_scene: bool,
@@ -183,7 +186,7 @@ mod tests {
     #[test]
     fn recipes_are_cards_and_come_back() {
         let folder = std::env::var_os("KITCHEN").map_or_else(|| std::env::temp_dir().join(format!("artmancer-kitchen-{}", std::process::id())), PathBuf::from);
-        let flavour = Flavour { styles: vec![("a".into(), 2.0), ("b".into(), 1.0)], mix: true, light: Light::Strong, model: Some(Family::Qwen21), new_scene: true };
+        let flavour = Flavour { styles: vec![("a".into(), 2.0), ("b".into(), 1.0)], mix: true, light: Light::Strong, medium: Some("Clay".into()), model: Some(Family::Qwen21), new_scene: true };
         let mut s = scene::Scene::default();
         (s.name, s.words, s.flavour) = ("Night chase".into(), "a street".into(), Some(flavour.clone()));
         s.add_figure("Runner".into(), figure::Figure::new(figure::pose(3).0));

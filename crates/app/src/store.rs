@@ -234,6 +234,8 @@ pub struct Settings {
     /// one image instead of one each.
     pub studio_styles: Vec<(String, f64)>,
     pub studio_mix: bool,
+    /// What they are made with, by its name.
+    pub studio_medium: Option<String>,
     /// The images made there become larger and sharper at the end.
     pub studio_upscale: bool,
     #[serde(skip)]

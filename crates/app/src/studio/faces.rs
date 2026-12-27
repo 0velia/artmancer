@@ -25,10 +25,15 @@ use crate::{gallery, icons, store, theme};
 /// As many faces as fit beside each other, and as anybody can still tell apart.
 const MOST: usize = 4;
 const SIZE: Size = Size { w: 832, h: 1216 };
+/// Of a face that is made again from the front.
+const HEADSHOT: Size = Size { w: 1024, h: 1280 };
+const STRAIGHT: &str = "A close-up headshot photo of the person in <image_1>, seen exactly from the front: the head upright, the face turned straight to the camera, both eyes open and looking into the lens, both halves of the face equally visible. It is the same person and must be recognised at once: the same shape of the face, the same eyes, eyebrows, nose, lips and jaw, the same skin, age, hair colour and hairstyle. No hair over the face, no glasses. Neutral expression, mouth closed, natural skin with its fine detail, soft, even light, plain light grey background.";
 /// Larger ones don't make a better face.
 const SHARP: u32 = 2048;
 /// A face that looks further to the side than this has parts that can't be seen well.
 const ASIDE: f32 = 0.3;
+/// From here on, a picture from the front is worth it.
+const TURNED: f32 = 0.12;
 const LEFT: f32 = 480.0;
 const RIGHT: f32 = 300.0;
 const NAMES: f32 = 56.0;
@@ -88,8 +93,12 @@ impl Dish {
 
 /// One of the faces that parts are taken from, with a small picture of each part.
 struct Somebody {
+    /// The same for as long as it is on the table.
+    id: u64,
     name: String,
     source: Arc<Source>,
+    /// The user's own picture, while one from the front is in its place.
+    original: Option<Arc<Source>>,
     whole: TextureHandle,
     parts: Vec<TextureHandle>,
 }
@@ -113,6 +122,12 @@ pub struct Table {
     /// Whose each part is, in the order of `Part::ALL`.
     from: [usize; 5],
     reading: Vec<Receiver<Loaded>>,
+    next_id: u64,
+    /// The faces that wait for a picture from the front, the one that is being made, and the
+    /// one that is being looked at.
+    turned: Vec<u64>,
+    facing: Option<u64>,
+    faced: Option<(u64, Faces)>,
     finder: Option<(Faces, Vec<String>)>,
     /// Goes up with every change of the face.
     change: u64,
@@ -193,13 +208,17 @@ fn cell(part: Option<Part>) -> Vec2 {
 }
 
 impl Somebody {
-    fn new(ctx: &Context, name: String, source: Source) -> Self {
+    fn new(ctx: &Context, id: u64, name: String, source: Source) -> Self {
+        Self::with(ctx, id, name, Arc::new(source))
+    }
+
+    fn with(ctx: &Context, id: u64, name: String, source: Arc<Source>) -> Self {
         let small = |part: Option<Part>| {
             let size = cell(part) * 2.0;
             ctx.load_texture("face part", color(&mix::piece(&source, part, [size.x as u32, size.y as u32])), TextureOptions::LINEAR)
         };
         let (whole, parts) = (small(None), Part::ALL.map(|p| small(Some(p))).to_vec());
-        Self { name, source: Arc::new(source), whole, parts }
+        Self { id, name, source, original: None, whole, parts }
     }
 }
 
@@ -284,6 +303,7 @@ impl Table {
     /// What goes on beside the window, once in every frame.
     pub fn tend(&mut self, ctx: &Context) {
         self.tend_faces(ctx);
+        self.tend_faced(ctx);
         self.tend_mix(ctx);
         self.tend_mask(ctx);
         if let Some(done) = self.saving.as_ref().and_then(|s| s.try_recv().ok()) {
@@ -337,9 +357,10 @@ impl Table {
                 _ if self.all.len() >= MOST => self.problem = Some(format!("There is room for {MOST} faces. Take one off first.")),
                 Ok(Some(face)) => {
                     if face.aside().abs() > ASIDE {
-                        self.problem = Some(format!("{name} looks to the side. Parts fit best from a close-up that is seen from the front."));
+                        self.problem = Some(format!("{name} looks to the side. From the front, below it, makes a new close-up that fits better."));
                     }
-                    self.all.push(Somebody::new(ctx, name, Source { picture, face }));
+                    self.next_id += 1;
+                    self.all.push(Somebody::new(ctx, self.next_id, name, Source { picture, face }));
                     self.change += 1;
                 }
                 Ok(None) => self.problem = Some(format!("No face was found in {name}. Use a close-up from the front.")),
@@ -349,6 +370,41 @@ impl Table {
         if done {
             self.finder = None;
         }
+    }
+
+    /// The new close-up takes the place of the picture it was made from.
+    fn tend_faced(&mut self, ctx: &Context) {
+        let Some((id, finder)) = &mut self.faced else { return };
+        let id = *id;
+        let (found, done) = finder.tend(ctx).unwrap_or_else(|e| {
+            self.problem = Some(e);
+            (Vec::new(), true)
+        });
+        for (picture, face) in found {
+            match face {
+                Ok(Some(face)) => self.swap(ctx, id, Some(Arc::new(Source { picture, face }))),
+                Ok(None) => self.problem = Some("No face was found in the new picture. Try it once more.".into()),
+                Err(e) => self.problem = Some(e),
+            }
+        }
+        if done {
+            self.faced = None;
+        }
+    }
+
+    /// Another picture for a face, or its original again.
+    fn swap(&mut self, ctx: &Context, id: u64, new: Option<Arc<Source>>) {
+        let Some(s) = self.all.iter_mut().find(|s| s.id == id) else { return };
+        let original = s.original.take().unwrap_or_else(|| s.source.clone());
+        let is_new = new.is_some();
+        *s = Somebody::with(ctx, id, std::mem::take(&mut s.name), new.unwrap_or_else(|| original.clone()));
+        s.original = is_new.then_some(original);
+        self.changed();
+    }
+
+    /// Something for the model is on its way, or waits.
+    fn is_busy(&self) -> bool {
+        self.cooking.is_some() || self.facing.is_some() || !self.queue.is_empty() || !self.turned.is_empty()
     }
 
     /// Puts the face together on a thread. A newer choice waits until the older one is done.
@@ -425,6 +481,20 @@ impl Table {
 
     /// The next thing for the model, if something waits.
     pub fn next(&mut self) -> Option<Fill> {
+        while !self.turned.is_empty() {
+            let id = self.turned.remove(0);
+            let Some(s) = self.all.iter().find(|s| s.id == id) else { continue };
+            // Never from an invented one.
+            let from = s.original.as_ref().unwrap_or(&s.source);
+            let file = hand_over(&mix::headshot(from, [HEADSHOT.w, HEADSHOT.h]));
+            match file {
+                Ok(file) => {
+                    (self.facing, self.big) = (Some(id), None);
+                    return Some(Fill { words: STRAIGHT.into(), picture: Some(file), painted: None, size: Some(HEADSHOT), family: self.family, new_seed: true });
+                }
+                Err(e) => self.problem = Some(e),
+            }
+        }
         let dish = *self.queue.first()?;
         let picture = if dish == Dish::Portrait {
             // Its picture may still be on its way.
@@ -437,16 +507,14 @@ impl Table {
             self.dishes.get(&Dish::Portrait).map(|d| d.picture.clone())
         };
         self.queue.remove(0);
-        let file = store::home().join("user/new-face.png");
-        let written = picture.ok_or("there is no face yet".to_string()).and_then(|p| {
-            std::fs::create_dir_all(store::home().join("user")).map_err(|e| e.to_string())?;
-            store::write_png(&file, &p, p.width(), p.height(), "", "", "").map_err(|e| e.to_string())
-        });
-        if let Err(e) = written {
-            self.problem = Some(format!("The image could not be written: {e}"));
-            self.queue.clear();
-            return None;
-        }
+        let file = match picture.ok_or("There is no face yet.".to_string()).and_then(|p| hand_over(&p)) {
+            Ok(file) => file,
+            Err(e) => {
+                self.problem = Some(e);
+                self.queue.clear();
+                return None;
+            }
+        };
         (self.cooking, self.big) = (Some(dish), Some(dish));
         Some(Fill { words: dish.words(self.whom), picture: Some(file), painted: None, size: Some(SIZE), family: self.family, new_seed: true })
     }
@@ -454,6 +522,13 @@ impl Table {
 
     /// Whether the last image was for this. Then it is on the table now.
     pub fn made(&mut self, ctx: &Context, file: Option<&Path>) -> bool {
+        if let Some(id) = self.facing.take() {
+            match file.ok_or("it was not saved".to_string()).and_then(|f| gallery::open(f).map_err(|e| e.to_string())) {
+                Ok(img) => self.faced = Some((id, Faces::faces(ctx, vec![img.into_rgb8()]))),
+                Err(e) => self.problem = Some(format!("The new image can't be read: {e}")),
+            }
+            return true;
+        }
         let Some(dish) = self.cooking.take() else { return false };
         let img = file.ok_or("it was not saved".to_string()).and_then(|f| gallery::open(f).map_err(|e| e.to_string()));
         match img {
@@ -476,6 +551,8 @@ impl Table {
             self.big = self.big.filter(|d| self.dishes.contains_key(d));
         }
         self.queue.clear();
+        self.turned.clear();
+        self.facing = None;
     }
 
     /// The window over everything. `ready`: the models that can do it, `making` paints how far a
@@ -498,7 +575,7 @@ impl Table {
             let wide = if self.all.len() < 3 && room.width() < 1300.0 { 350.0 } else { LEFT };
             let left = Rect::from_min_max(room.min, Pos2::new(room.left() + wide, room.bottom()));
             let right = Rect::from_min_max(Pos2::new(room.right() - RIGHT, room.top()), room.max);
-            ui.scope_builder(part("faces", left), |ui| self.faces(ui));
+            ui.scope_builder(part("faces", left), |ui| self.faces(ui, making.is_some()));
             ui.scope_builder(part("cooking", right), |ui| self.kitchen(ui, ready, missing, making.is_some()));
             let middle = Rect::from_min_max(Pos2::new(left.right() + 24.0, room.top()), Pos2::new(right.left() - 24.0, room.bottom()));
             ui.scope_builder(part("large", middle), |ui| self.large(ui, middle, making));
@@ -509,7 +586,7 @@ impl Table {
     }
 
     /// Whose skin, eyes, nose: a row for each part, a column for each face.
-    fn faces(&mut self, ui: &mut egui::Ui) {
+    fn faces(&mut self, ui: &mut egui::Ui, busy: bool) {
         head(ui, "SPLICER");
         // Always at the same place, however small the window is.
         match (&self.problem, &self.mask, &self.said) {
@@ -521,7 +598,7 @@ impl Table {
         ui.add_space(8.0);
         // Two faces have room to be larger than four.
         let across = (ui.available_width() - NAMES) / self.all.len().max(1) as f32 / (cell(None).x + GAP);
-        let down = (ui.available_height() - 190.0) / 356.0;
+        let down = (ui.available_height() - 222.0) / 356.0;
         let large = across.min(down).clamp(1.0, 1.5);
         let mut gone = None;
         egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
@@ -542,7 +619,7 @@ impl Table {
                 });
             }
             let rows = std::iter::once((None, "Skin,\nhair")).chain(Part::ALL.map(|p| (Some(p), p.name())));
-            let mut new = None;
+            let (mut new, mut view) = (None, None);
             for (row, (part, name)) in rows.enumerate().filter(|_| !self.all.is_empty()) {
                 ui.horizontal(|ui| {
                     let size = (cell(part) * large).floor();
@@ -565,6 +642,36 @@ impl Table {
                         }
                     }
                 });
+                if row == 0 {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().button_padding.x = 4.0;
+                        ui.allocate_exact_size(Vec2::new(NAMES - GAP, 26.0), Sense::hover());
+                        for s in &self.all {
+                            let waits = self.facing == Some(s.id) || self.turned.contains(&s.id) || self.faced.as_ref().is_some_and(|f| f.0 == s.id);
+                            let back = s.original.is_some();
+                            let free = !waits && if back { !self.is_busy() } else { self.family.is_some() && (!busy || self.is_busy()) };
+                            let (text, hint) = match (waits, back) {
+                                (true, _) => ("Making…", "One after the other"),
+                                (_, true) => ("Original", "Back to your own picture. What this one shows of the far side of the face is invented."),
+                                _ => ("From the front", "The model makes a frontal close-up of this face, and its parts come from there. For pictures that look to the side. What your picture doesn't show, it invents."),
+                            };
+                            // Worth it for those who look away.
+                            let ink = if !free { theme::MUTED } else if !back && s.source.face.aside().abs() > TURNED { theme::YELLOW } else { theme::TEXT };
+                            let button = egui::Button::new(RichText::new(text).size(12.5).color(ink)).min_size(Vec2::new((cell(None).x * large).floor(), 26.0)).fill(theme::RAISED);
+                            if ui.add_enabled(free, button).on_hover_text(hint).clicked() {
+                                view = Some((s.id, back));
+                            }
+                        }
+                    });
+                }
+            }
+            if let Some((id, back)) = view {
+                if back {
+                    self.swap(&ui.ctx().clone(), id, None);
+                } else {
+                    (self.problem, self.said) = (None, None);
+                    self.turned.push(id);
+                }
             }
             if let Some((row, i)) = new {
                 *(if row == 0 { &mut self.base } else { &mut self.from[row - 1] }) = i;
@@ -588,7 +695,7 @@ impl Table {
             });
             if self.all.len() < 2 {
                 ui.add_space(6.0);
-                ui.label(theme::muted("Add two to four close-ups, or drop them here. They work best when they are seen from the front, with nothing over the face. The parts are fitted in their real shape, so a narrow jaw stays narrow."));
+                ui.label(theme::muted("Add two to four close-ups, or drop them here. They work best when they are seen from the front, with nothing over the face. If one looks to the side, From the front makes a new close-up of it. The parts are fitted in their real shape, so a narrow jaw stays narrow."));
             }
             ui.add_space(4.0);
             ui.label(theme::muted("If it's a real person, ask them first."));
@@ -603,7 +710,7 @@ impl Table {
         let below = 44.0;
         let place = fit(Vec2::new(SIZE.w as f32, SIZE.h as f32), room.with_max_y(room.bottom() - below));
         ui.painter().rect_filled(place, 0.0, theme::PANEL);
-        let working = self.big.is_some() && self.big == self.cooking;
+        let working = if self.facing.is_some() { self.big.is_none() } else { self.big.is_some() && self.big == self.cooking };
         let shown = match self.big {
             Some(d) => self.dishes.get(&d).map(|c| &c.texture),
             None => self.mixed.as_ref().map(|m| &m.1.texture),
@@ -623,7 +730,7 @@ impl Table {
                 match self.big {
                     None if self.all.is_empty() => {}
                     None => {
-                        let text = if self.is_mixed() { "Put together. Splice makes a real portrait of it." } else { "Putting it together…" };
+                        let text = if self.facing.is_some() { "Making a close-up from the front" } else if self.is_mixed() { "Put together. Splice makes a real portrait of it." } else { "Putting it together…" };
                         ui.label(theme::muted(text));
                     }
                     Some(d) => {
@@ -651,7 +758,7 @@ impl Table {
             if icon_button(ui, "Close. It stays here for later. (Esc)", &icons::CLOSE).clicked() {
                 self.open = false;
             }
-            let free = !busy && self.queue.is_empty();
+            let free = !busy && !self.is_busy();
             if ui.add_enabled_ui(free && !self.all.is_empty(), |ui| icon_button(ui, "Start with somebody else. What is here goes, unless you saved it.", &icons::FILE).clicked()).inner {
                 self.clear();
             }
@@ -677,13 +784,14 @@ impl Table {
             }
             None => drop(ui.label(RichText::new(missing).color(theme::WARN))),
         }
-        let can = self.family.is_some() && !busy && self.queue.is_empty();
+        let can = self.family.is_some() && !busy && !self.is_busy();
         let portrait = self.dishes.contains_key(&Dish::Portrait);
         let old = portrait && self.portrait_of != self.change;
-        if self.cooking.is_some() || !self.queue.is_empty() {
+        if self.is_busy() {
             if wide(ui, "Stop", true, true).clicked() {
                 self.stop = true;
                 self.queue.clear();
+                self.turned.clear();
             }
         } else if wide(ui, "Splice", can && !self.all.is_empty(), !portrait || old).on_hover_text("Paints one clean portrait of the new person").clicked() {
             self.cook(vec![Dish::Portrait]);
@@ -869,6 +977,13 @@ fn read(from: impl Read + Seek, file: PathBuf) -> Result<Opened, String> {
     Ok(Opened { file, note, faces, dishes })
 }
 
+/// Writes a picture where the model finds it.
+fn hand_over(p: &RgbImage) -> Result<PathBuf, String> {
+    let file = store::home().join("user/new-face.png");
+    let done = std::fs::create_dir_all(store::home().join("user")).map_err(|e| e.to_string()).and_then(|()| store::write_png(&file, p, p.width(), p.height(), "", "", "").map_err(|e| e.to_string()));
+    done.map(|()| file).map_err(|e| format!("The image could not be written: {e}"))
+}
+
 /// The name of a face recipe, and "Eyes, nose, jaw": what it takes from others.
 pub fn about(file: &Path) -> Option<(String, String)> {
     let mut all = zip::ZipArchive::new(std::io::BufReader::new(std::fs::File::open(file).ok()?)).ok()?;
@@ -921,7 +1036,7 @@ mod tests {
     fn a_face_that_is_taken_off_leaves_its_parts_to_the_first() {
         let ctx = Context::default();
         let face = cutout::Face { points: (0..478).map(|i| [(i % 20) as f32, (i / 20) as f32]).collect(), deep: vec![0.0; 478] };
-        let new = |n: &str| Somebody::new(&ctx, n.into(), Source { picture: RgbImage::new(24, 24), face: face.clone() });
+        let new = |n: &str| Somebody::new(&ctx, n.len() as u64, n.into(), Source { picture: RgbImage::new(24, 24), face: face.clone() });
         let mut t = Table { all: vec![new("a"), new("b"), new("c")], base: 2, from: [0, 1, 2, 1, 0], ..Table::default() };
         assert_eq!(t.parts().len(), 4);
         t.remove(1);
@@ -931,6 +1046,29 @@ mod tests {
             t.shuffle();
             assert!(t.from.iter().any(|f| *f != t.base) && t.from.iter().all(|f| *f < 2));
         }
+    }
+
+    #[test]
+    fn a_face_from_the_front_can_go_back() {
+        let ctx = Context::default();
+        let face = cutout::Face { points: (0..478).map(|i| [(i % 20) as f32, (i / 20) as f32]).collect(), deep: vec![0.0; 478] };
+        let source = |v: u8| Source { picture: RgbImage::from_pixel(24, 24, image::Rgb([v; 3])), face: face.clone() };
+        let mut t = Table { all: vec![Somebody::new(&ctx, 7, "a".into(), source(1)), Somebody::new(&ctx, 8, "b".into(), source(2))], ..Table::default() };
+        let look = |t: &Table| t.all.iter().map(|s| s.source.picture.get_pixel(0, 0).0[0]).collect::<Vec<_>>();
+        t.swap(&ctx, 8, Some(Arc::new(source(3))));
+        // Made once more, the way back is still to the user's own.
+        t.swap(&ctx, 8, Some(Arc::new(source(4))));
+        assert_eq!((look(&t), t.change, t.all[1].name.as_str()), (vec![1, 4], 2, "b"));
+        t.swap(&ctx, 8, None);
+        assert!(look(&t) == [1, 2] && t.all[1].original.is_none());
+        // Whoever was taken off meanwhile is left alone, and a stop ends all of them.
+        t.swap(&ctx, 9, None);
+        (t.facing, t.turned) = (Some(7), vec![8]);
+        assert!(t.is_busy());
+        t.failed();
+        assert!(!t.is_busy() && t.change == 3);
+        let head = mix::headshot(&source(5), [64, 80]);
+        assert_eq!((head.dimensions(), head.get_pixel(32, 40).0), ((64, 80), [5; 3]));
     }
 
     #[test]

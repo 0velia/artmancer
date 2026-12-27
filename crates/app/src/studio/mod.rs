@@ -100,6 +100,8 @@ pub struct Blend {
     pub light: Light,
     /// The styles for the whole image.
     pub styles: Vec<Styled>,
+    /// What the whole image is made with, such as oil paint.
+    pub medium: Option<&'static Medium>,
     /// All of them go into one image, instead of one image for each.
     pub mix: bool,
     /// Whether each image becomes larger, and how many times. `None` if there is no upscaler, or
@@ -117,6 +119,51 @@ pub struct Blend {
     pub flavour: Flavour,
 }
 
+/// What an image is made with. A style says how, and can come on top.
+#[derive(Debug, PartialEq)]
+pub struct Medium {
+    pub name: &'static str,
+    /// With its article, for a sentence.
+    a: &'static str,
+    how: &'static str,
+}
+
+pub const MEDIA: [Medium; 17] = [
+    Medium { name: "Photograph", a: "a photograph", how: "real skin, real fabric and real materials, with natural light and fine photographic detail" },
+    Medium { name: "Oil painting", a: "an oil painting on canvas", how: "visible brushwork, layered paint and rich, blended colours" },
+    Medium { name: "Watercolour", a: "a watercolour painting", how: "translucent washes, soft blooms of pigment, diffuse edges and textured paper that shines through" },
+    Medium { name: "Gouache", a: "a gouache painting", how: "flat, matt, opaque colours, simple shapes and dry brush marks" },
+    Medium { name: "Pastel", a: "a pastel drawing", how: "powdery pigment, visible strokes, soft edges and textured paper" },
+    Medium { name: "Pencil drawing", a: "a pencil drawing", how: "visible graphite strokes, light hatching and textured paper, in grey only" },
+    Medium { name: "Charcoal", a: "a charcoal drawing", how: "deep black strokes, smudged shadows and erased highlights, in black and white only" },
+    Medium { name: "Ink drawing", a: "an ink drawing", how: "clean black lines, bold contours and hatched shadows on white paper" },
+    Medium { name: "Comic", a: "a comic-book drawing", how: "bold ink outlines, flat colours, graphic shadows and a fine halftone pattern" },
+    Medium { name: "Anime", a: "a frame of a hand-drawn anime film", how: "clean, expressive lines, cel shading and a painted background" },
+    Medium { name: "Digital painting", a: "a digital painting", how: "smooth, painted shapes, controlled light and fine painted detail" },
+    Medium { name: "3D render", a: "a 3D render of an animated film", how: "rounded, modelled forms, polished materials and soft light" },
+    Medium { name: "Clay", a: "a photo of a clay animation set", how: "everybody and everything is modelled in clay by hand, with fingerprints and small uneven spots" },
+    Medium { name: "Papercut", a: "a papercut picture", how: "stacked layers of cut paper, clean edges and small shadows between the layers" },
+    Medium { name: "Linocut", a: "a linocut print", how: "carved lines, rough edges, few flat colours and the texture of printing ink" },
+    Medium { name: "Collage", a: "a paper collage", how: "torn paper, printed textures, painted marks and overlapping edges" },
+    Medium { name: "Pixel art", a: "pixel art", how: "clearly visible square pixels, hard edges and a small palette" },
+];
+
+impl Medium {
+    pub fn called(name: &str) -> Option<&'static Self> {
+        MEDIA.iter().find(|m| m.name == name)
+    }
+
+    /// A scene is one already, so it takes no step of its own.
+    pub fn is_photo(&self) -> bool {
+        self.name == "Photograph"
+    }
+
+    /// For the words of the scene.
+    pub fn says(&self) -> String {
+        format!(" The whole image is {}: {}.", self.a, self.how)
+    }
+}
+
 /// A style that was picked.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Styled {
@@ -128,6 +175,11 @@ pub struct Styled {
 }
 
 impl Blend {
+    /// The medium, if it takes a step of its own at the end.
+    pub fn remade(&self) -> Option<&'static Medium> {
+        self.medium.filter(|m| !m.is_photo() || !self.styles.is_empty())
+    }
+
     /// The styles of each image to make. Without any there is one image, as it is.
     pub fn takes(&self) -> Vec<&[Styled]> {
         if self.mix || self.styles.len() < 2 { vec![&self.styles] } else { self.styles.chunks(1).collect() }
@@ -308,10 +360,19 @@ fn wish(words: &str, people: &str, family: Family, light: Light) -> String {
 
 /// The last step: a finished scene in another style. It is for all of the image, or people would
 /// stay photographs in a painting.
-pub fn restyled(looks: &[Styled]) -> String {
+pub fn restyled(looks: &[Styled], medium: Option<&Medium>) -> String {
     let each: Vec<&str> = looks.iter().map(|l| l.words.as_str()).collect();
     let how = if each.len() > 1 { "in one style that mixes these" } else { "in one style" };
-    format!("Make <image_1> again in another style. Everything in it stays where it is and as large: the same people with the same faces, hair, clothes and poses, the same objects, the same place and the same view. Only the style changes. The whole new image, with its people, its objects and its background, is made {how}: {}.", each.join("; "))
+    let style = format!("{how}: {}.", each.join("; "));
+    const SAME: &str = "Everything in it stays where it is and as large: the same people with the same faces, hair, clothes and poses, the same objects, the same place and the same view.";
+    let Some(Medium { a, how, .. }) = medium else {
+        return format!("Make <image_1> again in another style. {SAME} Only the style changes. The whole new image, with its people, its objects and its background, is made {style}");
+    };
+    let mut words = format!("Make <image_1> again as {a}. {SAME} Only what it is made with changes. The whole new image is {a}, the faces, the skin, the hair and the clothes of the people just like the objects and the background: {how}.");
+    if !each.is_empty() {
+        words += &format!(" It is made {style} Whatever that style is usually made with, this image is {a}.");
+    }
+    words
 }
 
 /// The mannequins that can be seen, from left to right.
@@ -1677,6 +1738,25 @@ impl Studio {
                 if button.inner.clicked() {
                     by.styling = !by.styling;
                 }
+                ui.add_space(12.0);
+                ui.label(theme::muted("Medium").size(14.5));
+                let button = dropdown(ui, by.medium.map_or("As it is", |m| m.name), theme::TEXT).on_hover_text("What the whole image is made with, people included. A style can come on top.");
+                #[cfg(debug_assertions)]
+                if std::env::var_os("APP_DEMO_MEDIUM").is_some() {
+                    Popup::open_id(ui.ctx(), Popup::default_response_id(&button));
+                }
+                Popup::menu(&button).align(egui::RectAlign::TOP_START).gap(6.0).show(|ui| {
+                    ui.set_width(220.0);
+                    egui::ScrollArea::vertical().max_height(560.0).show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        for m in std::iter::once(None).chain(MEDIA.iter().map(Some)) {
+                            if choice_row(ui, m.map_or("As it is", |m| m.name), "", m == by.medium).clicked() {
+                                by.medium = m;
+                                ui.close();
+                            }
+                        }
+                    });
+                });
                 if let Some((on, times)) = by.larger {
                     ui.add_space(12.0);
                     ui.label(theme::muted("Upscale").size(14.5));
@@ -1691,7 +1771,17 @@ impl Studio {
                         (Light::Natural, "Natural", "They take on the light of the background"),
                         (Light::Strong, "Strong", "Strong coloured light, for neon, a stage or the night. It makes the whole scene darker."),
                     ];
-                    by.light = choices(ui, by.light, &all).unwrap_or(by.light);
+                    let button = dropdown(ui, all.iter().find(|l| l.0 == by.light).map_or("", |l| l.1), theme::TEXT).on_hover_text("How the light of the background falls on people and things");
+                    Popup::menu(&button).align(egui::RectAlign::TOP_START).gap(6.0).show(|ui| {
+                        ui.set_width(200.0);
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        for (light, name, hint) in all {
+                            if choice_row(ui, name, "", light == by.light).on_hover_text(hint).clicked() {
+                                by.light = light;
+                                ui.close();
+                            }
+                        }
+                    });
                 }
             });
             #[cfg(debug_assertions)]
@@ -1734,7 +1824,7 @@ impl Studio {
             };
             let idea = own.split_whitespace().collect::<Vec<_>>().join(" ");
             let idea = if idea.is_empty() { "the scene as it is described above".into() } else { idea };
-            self.pencil = Writing { ask: Some(Ask { task: task(&facts, self.fresh, !by.styles.is_empty()), idea }), own: Some((own, None)) };
+            self.pencil = Writing { ask: Some(Ask { task: task(&facts, self.fresh, !by.styles.is_empty() || by.medium.is_some()), idea }), own: Some((own, None)) };
         }
         if self.pencil.own.is_some() && icon_button(ui, "Back to your own words", &icons::UNDO).clicked() {
             self.own_words();
@@ -2894,8 +2984,8 @@ impl Studio {
                         join = Some(f.clone());
                     }
                 }
-                if let Some(f) = made.file.as_ref().filter(|_| !by.styles.is_empty() && by.family.is_some()) {
-                    if action(ui, &icons::BRUSH, if by.styles.len() > 1 && !by.mix { "Add the styles" } else { "Add the style" }, true).on_hover_text("Only the style is made, in one step. The scene stays as it is, without the style it had before.").clicked() {
+                if let Some(f) = made.file.as_ref().filter(|_| (by.remade().is_some() || !by.styles.is_empty()) && by.family.is_some()) {
+                    if action(ui, &icons::BRUSH, if by.styles.is_empty() { "Change the medium" } else if by.styles.len() > 1 && !by.mix { "Add the styles" } else { "Add the style" }, true).on_hover_text("Only the medium and the style are made, in one step. The scene stays as it is, without the ones it had before.").clicked() {
                         self.restyle = Some(f.clone());
                     }
                 }
@@ -3637,7 +3727,7 @@ mod tests {
                 l.set_cut(mask);
             }
         }
-        let by = Blend { larger: None, flavour: Flavour::default(), styles: vec![], mix: false, styling: false, ready: vec![], files: vec![], file: None, painters: vec![], missing: "", writes: None, family: None, light: Light::Own, refmods: vec![], loras: vec![], person: String::new() };
+        let by = Blend { larger: None, medium: None, flavour: Flavour::default(), styles: vec![], mix: false, styling: false, ready: vec![], files: vec![], file: None, painters: vec![], missing: "", writes: None, family: None, light: Light::Own, refmods: vec![], loras: vec![], person: String::new() };
         let (words, pictures, _) = s.anew(&by, 4).unwrap();
         println!("{words}\n{pictures:?}");
     }
@@ -3680,9 +3770,9 @@ mod tests {
         assert_eq!(facts(&s.scene, &[], false).lines().collect::<Vec<_>>(), ["- The ground is wet cobblestones.", "- The wall on the right is a mossy stone wall."]);
         assert!(facts(&s.scene, &[], true).contains("- The wall is a mossy stone wall."));
         let look = |words: &str| Styled { name: "", words: words.into(), strength: 1.0 };
-        assert!(restyled(&[look("a watercolour")]).ends_with("is made in one style: a watercolour."));
-        assert!(restyled(&[look("a watercolour"), look("neon")]).ends_with("mixes these: a watercolour; neon."));
-        let mut by = Blend { larger: None, flavour: Flavour::default(), styles: vec![look("a"), look("b")], mix: false, styling: false, ready: vec![], files: vec![], file: None, painters: vec![], missing: "", writes: None, family: None, light: Light::Own, refmods: vec![], loras: vec![], person: String::new() };
+        assert!(restyled(&[look("a watercolour")], None).ends_with("is made in one style: a watercolour."));
+        assert!(restyled(&[look("a watercolour"), look("neon")], None).ends_with("mixes these: a watercolour; neon."));
+        let mut by = Blend { larger: None, medium: None, flavour: Flavour::default(), styles: vec![look("a"), look("b")], mix: false, styling: false, ready: vec![], files: vec![], file: None, painters: vec![], missing: "", writes: None, family: None, light: Light::Own, refmods: vec![], loras: vec![], person: String::new() };
         assert_eq!(by.takes().iter().map(|t| t.len()).collect::<Vec<_>>(), [1, 1]);
         by.mix = true;
         assert_eq!(by.takes()[0].len(), 2);
@@ -3719,7 +3809,7 @@ mod tests {
     fn a_new_scene_needs_words() {
         let mut s = Studio::default();
         let id = s.scene.add_figure("A".into(), Figure::new(figure::pose(0).0));
-        let by = Blend { larger: None, flavour: Flavour::default(), styles: vec![], mix: false, styling: false, ready: vec![], files: vec![], file: None, painters: vec![], missing: "", writes: None, family: None, light: Light::Own, refmods: vec![], loras: vec![], person: String::new() };
+        let by = Blend { larger: None, medium: None, flavour: Flavour::default(), styles: vec![], mix: false, styling: false, ready: vec![], files: vec![], file: None, painters: vec![], missing: "", writes: None, family: None, light: Light::Own, refmods: vec![], loras: vec![], person: String::new() };
         assert!(s.anew(&by, 3).is_err());
         s.words = "two friends  drink coffee".into();
         s.scene.layer_mut(id).unwrap().who = "a man in a red jacket.".into();
@@ -3893,6 +3983,22 @@ mod tests {
     }
 
     #[test]
+    fn a_medium_is_made_at_the_end() {
+        let oil = Medium::called("Oil painting").unwrap();
+        let look = Styled { name: "x", words: "amber light".into(), strength: 1.0 };
+        let both = restyled(std::slice::from_ref(&look), Some(oil));
+        assert!(both.contains("again as an oil painting") && both.contains("amber light. Whatever") && both.ends_with("is an oil painting on canvas."), "{both}");
+        assert!(!restyled(&[], Some(oil)).contains("style"));
+        assert!(restyled(std::slice::from_ref(&look), None).ends_with("in one style: amber light."));
+        let mut by = Blend { larger: None, medium: Medium::called("Photograph"), flavour: Flavour::default(), styles: vec![], mix: false, styling: false, ready: vec![], files: vec![], file: None, painters: vec![], missing: "", writes: None, family: None, light: Light::Own, refmods: vec![], loras: vec![], person: String::new() };
+        // The scene is a photograph already.
+        assert!(by.remade().is_none());
+        by.styles.push(look);
+        assert!(by.remade().is_some());
+        assert!(Medium::called("As it is").is_none() && MEDIA.iter().all(|m| Medium::called(m.name) == Some(m)));
+    }
+
+    #[test]
     fn undo_goes_back_and_forth() {
         let ctx = Context::default();
         let mut s = Studio { began: true, ..Default::default() };
@@ -3931,7 +4037,7 @@ mod tests {
             let input = egui::RawInput { screen_rect: Some(window), time: Some(time.get()), focused: true, events, ..Default::default() };
             let mut out = ctx.run_ui(input, |ui| {
                 let go = Rect::from_min_size(Pos2::new(1484.0, 740.0), Vec2::new(92.0, 236.0));
-                s.show(ui, window.shrink(24.0).with_min_y(76.0), go, &mut Blend { larger: None, flavour: Flavour::default(), styles: vec![], mix: false, styling: false, ready: vec![], files: vec![], file: None, painters: vec![], missing: "", writes: None, family: None, refmods: vec![], loras: vec![], person: String::new(), light: Light::Natural }, &mut None, None);
+                s.show(ui, window.shrink(24.0).with_min_y(76.0), go, &mut Blend { larger: None, medium: None, flavour: Flavour::default(), styles: vec![], mix: false, styling: false, ready: vec![], files: vec![], file: None, painters: vec![], missing: "", writes: None, family: None, refmods: vec![], loras: vec![], person: String::new(), light: Light::Natural }, &mut None, None);
                 s.settle(ui.ctx());
             });
             out.textures_delta.clear();

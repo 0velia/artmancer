@@ -1213,6 +1213,7 @@ impl App {
             family,
             light: self.settings.studio_light,
             styles: self.settings.studio_styles.iter().filter_map(|(id, strength)| self.library.called(id).map(|s| studio::Styled { name: &s.name, words: s.look().trim_end_matches(['.', ',', ' ']).into(), strength: *strength })).collect(),
+            medium: self.settings.studio_medium.as_deref().and_then(studio::Medium::called),
             mix: self.settings.studio_mix,
             larger: self.capabilities().upscale.then(|| (self.settings.studio_upscale, self.upscale_by(self.times()).map(|u| u.times))),
             styling: self.studio_drawer == Some(Drawer::Styles),
@@ -1222,6 +1223,7 @@ impl App {
                 styles: self.settings.studio_styles.clone(),
                 mix: self.settings.studio_mix,
                 light: self.settings.studio_light,
+                medium: self.settings.studio_medium.clone(),
                 model: self.settings.studio_family,
                 new_scene: false,
             },
@@ -1270,6 +1272,9 @@ impl App {
                 return;
             }
         };
+        if let Some(m) = with.medium.filter(|m| m.is_photo()) {
+            order.prompt += &m.says();
+        }
         // Everything is put together first, and then everybody becomes who they are. A style on the
         // way made RefMods and LoRAs weak.
         self.casting.clear();
@@ -1288,11 +1293,12 @@ impl App {
     /// One more step for each style, on the same finished scene and with the same seed, so that
     /// nothing but the style differs. The upscaler comes at the very end.
     fn add_styles(&mut self, order: &Order, with: &studio::Blend) {
-        for looks in with.takes().into_iter().filter(|l| !l.is_empty()) {
+        let medium = with.remade();
+        for looks in with.takes().into_iter().filter(|l| !l.is_empty() || medium.is_some()) {
             let look = looks.iter().map(|l| (l.words.clone(), l.strength)).collect();
             // With the noise of the scene, parts of it would stay as they were.
             let seed = (order.seed as u32).wrapping_add(1).into();
-            self.casting.push_back((Step::Style, Order { prompt: studio::restyled(looks), style: looks.first().map(|l| l.name), look, seed, edit: Vec::new(), painted: None, ..order.clone() }));
+            self.casting.push_back((Step::Style, Order { prompt: studio::restyled(looks, medium), style: looks.first().map(|l| l.name).or(medium.map(|m| m.name)), look, seed, edit: Vec::new(), painted: None, ..order.clone() }));
         }
         if self.settings.studio_upscale {
             match self.upscale_by(self.times()).filter(|_| self.capabilities().upscale) {
@@ -5804,6 +5810,10 @@ impl App {
             self.remembered.insert(part, new);
             self.save_settings();
         }
+        if by.medium.map(|m| m.name) != self.settings.studio_medium.as_deref() {
+            self.settings.studio_medium = by.medium.map(|m| m.name.to_string());
+            self.save_settings();
+        }
         if (by.family, by.light) != before {
             // A model that was not picked may make room for a better one later.
             self.settings.studio_family = by.family.filter(|f| Some(*f) != before.0).or(self.settings.studio_family);
@@ -5833,6 +5843,7 @@ impl App {
         self.studio_drawers(ui, out, high);
         if let Some(f) = self.studio.flavour.take() {
             (self.settings.studio_styles, self.settings.studio_mix, self.settings.studio_light) = (f.styles, f.mix, f.light);
+            self.settings.studio_medium = f.medium;
             (self.settings.studio_family, self.studio.fresh) = (f.model, f.new_scene);
             self.save_settings();
         }

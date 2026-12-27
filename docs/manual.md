@@ -380,6 +380,8 @@ The second step can't spoil the first one, and you can add as many steps as you 
 
 Everything keeps its place, its size and its pose. **New scene**, beside Blend, does the opposite: your layers only show who and what is in it, and your words say what happens.
 
+**Medium** is what the whole image is made with: a photograph, an oil painting, a watercolour, a pencil drawing, clay and more. It is made in the last step, so the people change along with the place. A style can come on top: oil painting with a style of warm light gives you just that. **As it is** leaves the image alone.
+
 A **style** comes last: the scene is put together first, everybody becomes who they are, and then the finished image gets its style. With several styles, only that last step is made for each. **Add the style**, on a finished image, does only that step.
 
 **Upscale**, beside the style, makes each finished image larger and sharper, once everybody in it is done. A finished image has its own **Upscale** button, too, so you can look at it first.
@@ -429,7 +431,7 @@ The button to save at the top keeps only the scene, also as JSON, a text file th
 
 The Splicer makes a person who doesn't exist, from parts of several faces. It is the first card in RECIPES.
 
-1. **Add faces**: two to four close-ups, seen from the front. Glasses, beards and hair over the face get in the way.
+1. **Add faces**: two to four close-ups, seen from the front. Glasses, beards and hair over the face get in the way. If somebody looks to the side, **From the front** below the picture makes a frontal close-up, and the parts come from that one. What your picture doesn't show, such as the far cheek, is invented. **Original** brings your picture back.
 2. Click whose skin and hair, brows, eyes, nose, lips and jaw you want. **Surprise me** chooses for you.
 3. **Splice** makes a real portrait of it. Qwen Image 2.1 keeps the face best.
 4. **Make the other angles**, then look at each. **Make again** tries once more, and **Leave out** drops one that went wrong.
