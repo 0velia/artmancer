@@ -197,7 +197,9 @@ fn people(scene: &Scene, refmods: &[RefMod]) -> String {
     }
     let count = all.len();
     let one = count == 1;
-    let mut text = format!("The grey mannequin{} only {} in: turn {} into a real person with skin, hair on the head, a face of their own and clothes instead of the grey suit, in exactly the same pose, at the same place and as large. Nothing of the mannequin{} is left.", if one { "" } else { "s" }, if one { "stands" } else { "stand" }, if one { "it" } else { "each of them" }, if one { "" } else { "s" });
+    // Their feet are bare like the mannequins' otherwise.
+    let bare = all.iter().any(|(l, _)| l.who.to_lowercase().contains("bare"));
+    let mut text = format!("The grey mannequin{} only {} in: turn {} into a real person with skin, hair on the head, a face of their own, and clothes{} instead of the grey suit, in exactly the same pose, at the same place and as large. Nothing of the mannequin{} is left.", if one { "" } else { "s" }, if one { "stands" } else { "stand" }, if one { "it" } else { "each of them" }, if bare { "" } else { " and shoes" }, if one { "" } else { "s" });
     for (i, (l, figure)) in all.into_iter().enumerate() {
         let cast = of_file(&l.cast, refmods);
         let words = l.who.trim().trim_end_matches('.');
@@ -264,8 +266,17 @@ fn things(scene: &Scene) -> String {
                     Form::Area => "area on the ground".to_string(),
                     form => form.name().to_lowercase(),
                 };
+                // Klein set a bench beside its box, which had become a block of concrete.
+                let whole = match solid.form {
+                    _ if what.is_empty() => String::new(),
+                    Form::Wall | Form::Panel | Form::Area => String::new(),
+                    _ => {
+                        let hard = ["stone", "concrete", "brick", "rock", "marble", "granite"].iter().any(|w| what.to_lowercase().contains(w));
+                        format!(" It takes the place of the whole grey {name}: nothing of the {name} is left{}.", if hard { "" } else { ", neither as concrete nor as stone" })
+                    }
+                };
                 let what = if what.is_empty() { "whatever fits the scene there" } else { what };
-                grey.push(format!("The grey {name} {place} is {what}."));
+                grey.push(format!("The grey {name} {place} is {what}.{whole}"));
             }
             (_, Some(Ground::Solid)) => grey.push(format!("The grey ground is {}.", if what.is_empty() { "a ground that fits the scene" } else { what })),
             _ if what.is_empty() => {}
@@ -2659,6 +2670,12 @@ mod tests {
         let ground = s.scene.add_ground();
         s.scene.layer_mut(ground).unwrap().who = "wet cobblestones".into();
         s.scene.arrange(true);
+        let mut bench = s.scene.clone();
+        for (who, says) in [("a park bench", true), ("a block of Marble", false)] {
+            bench.layers.iter_mut().find(|l| l.solid.is_some_and(|s| s.form == Form::Box)).unwrap().who = who.into();
+            let text = things(&bench);
+            assert!(text.contains(&format!("is {who}. It takes the place of the whole grey box: nothing of the box is left")) && text.contains("neither as concrete") == says, "{text}");
+        }
         let text = things(&s.scene);
         assert!(text.starts_with("The ground is wet cobblestones. The grey shapes") && text.contains("The grey wall on the right is a mossy stone wall. The grey box on the left is whatever fits"), "{text}");
         let look = |words: &str| Styled { name: "", words: words.into(), strength: 1.0 };
