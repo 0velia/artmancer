@@ -118,13 +118,13 @@ pub struct Fill {
     pub painted: Painted,
 }
 
-const FILL: &str = "Something was taken out of <image_1>, and the flat grey shape is the hole it left. Fill the hole with what is behind it: go on with the background from all around it, with the same lines, surfaces, light, sharpness and grain. Nobody and nothing new stands there. No grey is left, and everything else stays as it is.";
+const FILL: &str = "Something was taken out of <image_1>, and the flat grey shape is the hole it left. Paint only the background there, as if nothing had ever stood in front of it: the surface that lies right beside the hole on its left and right runs straight through it, with the same colour, brightness, pattern, sharpness and grain. The outline of the hole can't be made out any more. No object, no person, no island, no shadow and no reflection of what was there. No grey is left, and everything else stays as it is.";
 /// How far around a thing its background is made new, too: its shadow and the last of its edge.
 const HOLE: f32 = 0.012;
 /// What a picture for the model has at most on its longer side.
 const SHOT: u32 = 1536;
 const FRESH: &str = "Make one new image, a real scene in which all of this comes together:";
-const FRESH_KEEP: &str = "People keep their faces, hair, bodies and clothes, and things keep their shape and colours. But everything has a new place, a new pose and a new angle that fit the scene, in one light for all. Flat grey around something means nothing and doesn't appear. It is no collage.";
+const FRESH_KEEP: &str = "People keep their faces, hair, bodies and clothes, and things keep their shape and colours. But everything has a new place, a new pose and a new angle that fit the scene, in one light for all. Of a cut-out, only the one in front counts, not what is blurred behind. A name is only a name: nothing else of that name appears. It is no collage.";
 
 /// What the painting window is open for.
 #[derive(Clone, Copy, PartialEq)]
@@ -426,17 +426,19 @@ impl Studio {
         if words.is_empty() {
             return Err("Write below what happens in the new scene. The layers only show who and what is in it.".into());
         }
+        // Flat grey behind a cut-out came back as a grey wall.
+        let place = self.scene.layers.iter().find(|l| l.shown && l.opacity > 0.0).filter(|l| l.figure.is_none() && l.cut.is_none()).map(|l| l.shot(64, None));
         let (mut shown, mut others, mut pictures, mut loras) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for (i, l) in self.scene.layers.iter().filter(|l| l.shown && l.opacity > 0.0).enumerate() {
             let who = l.who.trim().trim_end_matches('.');
             if l.figure.is_none() {
                 let file = store::home().join(format!("user/scene-part-{i}.png"));
-                let img = l.shot(SHOT);
+                let img = l.shot(SHOT, place.as_ref());
                 std::fs::create_dir_all(store::home().join("user")).map_err(|e| e.to_string())?;
                 store::write_png(&file, &img, img.width(), img.height(), "", "", "").map_err(|e| e.to_string())?;
                 pictures.push(file);
-                let what = if i == 0 && l.cut.is_none() { "the place" } else { "what is shown" };
-                shown.push(format!("{what} in <image_{}> ({})", pictures.len(), l.name.trim()));
+                let n = pictures.len();
+                shown.push(if i == 0 && l.cut.is_none() { format!("the place in <image_{n}>") } else { format!("the one in <image_{n}>, called \"{}\"", l.name.trim()) });
                 continue;
             }
             let mut who = who.to_string();
@@ -796,7 +798,7 @@ impl Studio {
 
     fn choose_to_take(&mut self, ctx: &Context, lift: bool) {
         if let Some(l) = self.picked.and_then(|id| self.scene.layer(id)) {
-            let task = if lift { "Click on what gets a layer of its own. When you are done, the model paints what was behind it." } else { "Click on everybody and everything that should go. When you are done, the model paints what was behind." };
+            let task = if lift { "Click on what gets a layer of its own. When you are done, the model paints what was behind it." } else { "Click on everybody and everything that should go. Brush over shadows and reflections, too. When you are done, the model paints what was behind." };
             self.painter = Some((l.id, Painter::choosing(ctx, rgb(&l.picture), None, task).clicking(), Why::Take { lift }));
         }
     }

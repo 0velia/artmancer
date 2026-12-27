@@ -178,13 +178,16 @@ impl Layer {
         self.picture = Arc::new(picture);
     }
 
-    /// For a model to look at: only what can be seen, on grey.
-    pub fn shot(&self, most: u32) -> image::RgbImage {
+    /// For a model to look at: only what can be seen. Behind it is this small picture, so large
+    /// that nothing in it can be made out, or grey.
+    pub fn shot(&self, most: u32, behind: Option<&image::RgbImage>) -> image::RgbImage {
         let look = self.small(most).look();
-        image::RgbImage::from_fn(look.width(), look.height(), |x, y| {
+        let (w, h) = look.dimensions();
+        let back = behind.map(|b| image::imageops::resize(&image::imageops::blur(b, 5.0), w, h, image::imageops::FilterType::Triangle));
+        image::RgbImage::from_fn(w, h, |x, y| {
             let [r, g, b, a] = look.get_pixel(x, y).0;
-            let rest = BACK as u32 * (255 - a as u32) / 255;
-            image::Rgb([r, g, b].map(|c| (c as u32 + rest).min(255) as u8))
+            let back = back.as_ref().map_or([BACK; 3], |b| b.get_pixel(x, y).0);
+            image::Rgb([0, 1, 2].map(|c| ([r, g, b][c] as u32 + back[c] as u32 * (255 - a as u32) / 255).min(255) as u8))
         })
     }
 
