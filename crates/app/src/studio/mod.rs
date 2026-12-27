@@ -56,7 +56,7 @@ pub enum Light {
     Own,
     #[default]
     Natural,
-    /// Neon, a stage, a sunset. In daylight it's too much.
+    /// Neon, a stage, the night. It turns a morning into dusk.
     Strong,
 }
 
@@ -580,7 +580,7 @@ impl Studio {
                     let all = [
                         (Light::Own, "As it is", "People and things keep the light of their own photo"),
                         (Light::Natural, "Natural", "They take on the light of the background"),
-                        (Light::Strong, "Strong", "Strong coloured light, for neon, a stage or a sunset. The background may change a little, too."),
+                        (Light::Strong, "Strong", "Strong coloured light, for neon, a stage or the night. It makes the whole scene darker."),
                     ];
                     by.light = choices(ui, by.light, &all).unwrap_or(by.light);
                 }
