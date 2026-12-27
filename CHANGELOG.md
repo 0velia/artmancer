@@ -8,7 +8,7 @@ Every version that is sent out for testing gets its own number. It is in the win
 
 - Studio, beside Canvas: put a scene together from your pictures, mannequins, walls and objects, and FLUX.2 Klein or Qwen Image 2.1 makes one image of it. The idea to compose first and blend later is Pixaroma's (Image Composer) and VNCCS's (UniCanvas)
 - Mannequins in 3D: pull their joints, choose a pose card, or take the pose from a photo, with its hands down to the fingers, the look on the face and the person's own proportions. Each can become one of your RefMods, wear clothes from another, or use a LoRA of its own. The body comes from MakeHuman (CC0)
-- Without a mannequin: a person you cut out of a photo can become one of your RefMods or LoRAs, in the same pose and the same clothes
+- Without a mannequin: a person you cut out of a photo can become one of your RefMods or LoRAs, in the same pose and the same clothes. With a RefMod, the head is painted once more from close up, as a small face has too few pixels to look like anybody
 - Ground, walls and objects in 3D. Say what each one is and render it on its own, again and again until it's right. Finished parts stay as they are in the final image, and are saved with the scene
 - Remove the background of a picture, cut out what you click on, or take people and things out of it
 - Your own textures on walls and the ground, with a tile size, repeated or mirrored

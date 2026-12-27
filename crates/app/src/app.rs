@@ -1281,9 +1281,9 @@ impl App {
         self.composed = None;
         self.casting.push_back((Step::Scene, order.clone()));
         // The image to change is there once the one before is done.
-        for r in roles {
+        for (n, r) in roles.into_iter().enumerate() {
             let loras = order.loras.iter().filter(|l| r.lora.as_ref().is_none_or(|own| own.0 != l.0)).cloned().chain(r.lora.clone()).collect();
-            self.casting.push_back((Step::Person, Order { prompt: r.words, edit: r.pictures, painted: Some(r.painted), loras, ..order.clone() }));
+            self.casting.push_back((Step::Person, Order { prompt: r.words, edit: r.pictures, painted: Some(r.painted), loras, seed: (order.seed as u32).wrapping_add(n as u32).into(), ..order.clone() }));
         }
         self.add_styles(&order, &with);
         let Some((_, first)) = self.casting.pop_front() else { return };

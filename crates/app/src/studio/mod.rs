@@ -731,6 +731,27 @@ fn role(words: &str, whom: Option<Whom>, faces: usize, whole: bool, clothes: usi
     text
 }
 
+/// The same for the head alone, once the rest is right.
+fn head_role(whom: Option<Whom>, faces: usize) -> String {
+    let who = match whom {
+        Some(Whom::Woman) => "woman",
+        Some(Whom::Man) => "man",
+        None => "person",
+    };
+    let all: Vec<String> = (2..2 + faces).map(|n| format!("<image_{n}>")).collect();
+    let all = all.join(" and ");
+    format!("Give the person in <image_1> the head of the {who} shown in {all}: exactly the same face with the same eyes, eyebrows, nose, mouth, jaw and ears, the same age, the same skin with its marks, and the same hair in colour and cut. Anybody who knows this {who} recognises them at once. Keep the direction and the tilt of the head, its place and size, the neck, the clothes, the light and the background of <image_1>.")
+}
+
+/// Whether the head is only a small part of all that is painted.
+fn is_small(head: &GrayImage, all: &GrayImage) -> bool {
+    let high = |m: &GrayImage| {
+        let on = |y: &u32| (0..m.width()).any(|x| m.get_pixel(x, *y).0[0] > 127);
+        (0..m.height()).filter(on).count()
+    };
+    high(head) * 2 < high(all)
+}
+
 /// Whether the words say what somebody wears.
 fn names_clothes(words: &str) -> bool {
     let words = format!(" {} ", words.to_lowercase());
@@ -1018,11 +1039,20 @@ impl Studio {
             // mustn't be seen.
             let stand = if cast.is_none() && lora.is_some() { self.scene.absent(l) } else { None };
             let words = role(own, cast.and_then(|r| r.whom), pictures.len(), whole && clothes.is_empty() && own.is_empty(), clothes.len());
+            // In a whole body the face has too few pixels to look like anybody. So it's made once
+            // more, from near by.
+            let near = if pictures.is_empty() { None } else { self.scene.head(l).filter(|h| is_small(h, &self.scene.around(l))) }.map(|mask| {
+                let mien = match (&l.absent, face_of(l)) {
+                    (Some((_, m)), f) if f.is_empty() && !m.is_empty() => format!(" The expression on the face: {m}."),
+                    (_, f) => f,
+                };
+                Role { words: head_role(cast.and_then(|r| r.whom), pictures.len()) + &mien, pictures: pictures.clone(), lora: lora.map(|(l, strength)| (l.path.clone(), strength)), painted: Painted { mask: Mask(mask), soft: 8.0, close: true, alone: true, stand: None } }
+            });
             let front = if self.scene.is_covered(l) { " Whatever is in front of this person stays in front, exactly as it is, and hides the same parts of the new one." } else { "" };
             let face = match (face_of(l), pictures.is_empty()) {
                 (f, _) if f.is_empty() => f,
                 (f, true) => f,
-                (f, false) => f + " It is this one, and not that of the other images.",
+                (f, false) => f + " Only the expression changes: every feature of the face stays that of the other images.",
             };
             let Some(figure) = figure else {
                 let there = stand.is_some();
@@ -1034,12 +1064,14 @@ impl Studio {
                 } else { " The new face has the same expression and looks the same way as the face in <image_1>.".to_string() };
                 pictures.extend(clothes);
                 all.push(Role { words: words + kept + &look + front, pictures, lora: lora.map(|(l, strength)| (l.path.clone(), strength)), painted: Painted { mask: Mask(self.scene.around(l)), soft: 6.0, close: true, alone: true, stand: stand.map(Arc::new) } });
+                all.extend(near);
                 continue;
             };
             let edge = cut_at(&self.scene, l, &figure).map_or(String::new(), |at| format!(" The lower edge of the image cuts this person off {at}, and that stays so: the feet and shoes can't be seen."));
             let words = words + &face + &edge + &behind(l, &figure, "The person") + front;
             pictures.extend(clothes);
             all.push(Role { words, pictures, lora: lora.map(|(l, strength)| (l.path.clone(), strength)), painted: Painted { mask: Mask(self.scene.around(l)), soft: 6.0, close: true, alone: true, stand: None } });
+            all.extend(near);
         }
         Ok(all)
     }
@@ -3893,10 +3925,19 @@ mod tests {
         assert!(first.contains("on the left is a man. The mannequin in the middle is a person. The tight grey") && first.contains("on the right is a woman. The tight grey"), "{first}");
         let roles = s.roles(&shelf.all, &[]).unwrap();
         std::fs::remove_dir_all(dir).unwrap();
-        let [bram, petunia] = &roles[..] else { panic!("{}", roles.len()) };
+        let [bram, his_head, petunia, her_head] = &roles[..] else { panic!("{}", roles.len()) };
         assert_eq!((bram.pictures.len(), petunia.pictures.len()), (3, 1));
         for (role, part) in [(bram, "the man shown in <image_2> and <image_3>. These are"), (bram, "skin and body as in"), (bram, "clothes shown in <image_4>, but"), (petunia, "the woman shown in <image_2>. Keep"), (petunia, "skin, body and clothes as in <image_2>.")] {
             assert!(role.words.contains(part), "{part}\n{}", role.words);
+        }
+        // Then the head alone, with the same pictures but not those of clothes.
+        assert_eq!((his_head.pictures.len(), her_head.pictures.len()), (2, 1));
+        assert!(his_head.words.contains("the man shown in <image_2> and <image_3>:") && her_head.words.contains("the woman shown in <image_2>:"));
+        for (role, all) in [(his_head, bram), (her_head, petunia)] {
+            let count = |r: &Role| r.painted.mask.0.iter().filter(|v| **v > 0).count();
+            assert!(count(role) > 300 && count(role) * 4 < count(all), "{} {}", count(role), count(all));
+            let inside = role.painted.mask.0.iter().zip(all.painted.mask.0.iter()).filter(|(h, a)| **h > 0 && **a == 0).count();
+            assert!(inside * 3 < count(role), "{inside}");
         }
         // Each only where it stands, with some room around it.
         let whole = s.scene.size;

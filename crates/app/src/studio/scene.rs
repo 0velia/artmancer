@@ -925,17 +925,50 @@ impl Scene {
             image::imageops::invert(&mut out);
             out
         };
+        self.uncover(&mut out, l);
+        out
+    }
+
+    /// The head of a mannequin or of somebody who left a picture, with room for hair.
+    pub fn head(&self, l: &Layer) -> Option<GrayImage> {
+        let bust = l.figure.map(|f| f.bust());
+        let mut mask = Mask::new(self.size).0;
+        let step = self.size.w as f32 / mask.width() as f32;
+        let (mut top, mut bottom) = (u32::MAX, 0);
+        for (x, y, p) in mask.enumerate_pixels_mut() {
+            let Some((px, py)) = l.pixel_in([(x as f32 + 0.5) * step, (y as f32 + 0.5) * step]) else { continue };
+            let is = match (&bust, &l.absent) {
+                (Some(b), _) => b.get_pixel(px, py).0[3] > 127,
+                (None, Some((stand, _))) => stand.get_pixel(px, py).0[3] > 127,
+                _ => false,
+            };
+            if is {
+                p.0 = [255];
+                (top, bottom) = (top.min(y), bottom.max(y));
+            }
+        }
+        if top >= bottom {
+            return None;
+        }
+        let mut out = grown(&mask, ((bottom - top) as f32 * 0.3).round() as i64);
+        self.uncover(&mut out, l);
+        Some(out)
+    }
+
+    /// Takes what lies in front of this layer out of a mask.
+    fn uncover(&self, out: &mut GrayImage, l: &Layer) {
+        let (w, h) = out.dimensions();
+        let step = self.size.w as f32 / w as f32;
         let above: Vec<&Layer> = self.layers.iter().skip_while(|o| o.id != l.id).skip(1).filter(|o| o.shown && o.opacity > 0.5).collect();
         if !above.is_empty() {
-            let front = GrayImage::from_fn(w, mask.height(), |x, y| {
+            let front = GrayImage::from_fn(w, h, |x, y| {
                 let at = [(x as f32 + 0.5) * step, (y as f32 + 0.5) * step];
                 Luma([if above.iter().any(|o| o.is_at(at)) { 255 } else { 0 }])
             });
             // The edge of the new part is soft, and would reach into it.
-            let room = (w.max(mask.height()) as f32 * 0.004).ceil() as i64;
+            let room = (w.max(h) as f32 * 0.004).ceil() as i64;
             out.iter_mut().zip(grown(&front, room).iter()).for_each(|(o, f)| *o = (*o).min(255 - f));
         }
-        out
     }
 
     /// Who stands at the place of somebody in a picture while the model looks. What lies in
