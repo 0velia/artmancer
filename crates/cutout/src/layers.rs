@@ -106,7 +106,11 @@ pub enum Layer {
     /// Zeros around it.
     Pad,
     Logistic,
-    Reshape,
+    /// What is below zero goes, or gets smaller by a number for each channel.
+    Relu,
+    Less,
+    /// To this shape, if the layer isn't given another one.
+    Reshape(Vec<f32>),
     Transpose,
     Sum,
     Softmax(f32),
@@ -133,8 +137,10 @@ impl Layer {
             34 => Layer::Pad,
             3 if near(&need()?)? => Layer::Conv(Moves::read(&need()?)?, ending(3)?),
             4 if need()?.int(3, 0)? == 1 && need()?.int(5, 1)? == 1 && need()?.int(6, 1)? == 1 => Layer::Depthwise(Moves::read(&need()?)?, ending(4)?),
+            19 => Layer::Relu,
+            54 => Layer::Less,
             18 => Layer::Mul(ending(0)?),
-            22 => Layer::Reshape,
+            22 => Layer::Reshape(t.map_or(Ok(Vec::new()), |t| t.ints(0))?.into_iter().map(|n| n as f32).collect()),
             23 => Layer::Smooth { corners: need()?.byte(2)? != 0, half: need()?.byte(3)? != 0 },
             25 => Layer::Softmax(f32::from_bits(need()?.int(0, 0)? as u32)),
             39 => Layer::Transpose,
@@ -158,10 +164,13 @@ impl Layer {
             (Layer::Unfold(n), [x]) => unfold(x, *n),
             (Layer::Pad, [x, by]) => pad(x, &by.numbers()),
             (Layer::Logistic, [x]) => Array::new(x.shape.clone(), x.data.iter().map(|v| 1.0 / (1.0 + (-v).exp())).collect()),
-            (Layer::Reshape, [x, shape]) => {
+            (Layer::Relu, [x]) => Array::new(x.shape.clone(), x.data.iter().map(|v| v.max(0.0)).collect()),
+            (Layer::Less, [x, by]) => each(x, by, |x, by| if x < 0.0 { x * by } else { x }),
+            (Layer::Reshape(own), [x, given @ ..]) => {
+                let shape = given.first().map_or(own, |g| &g.data);
                 // One of them can be left open, as -1.
-                let known: usize = shape.data.iter().filter(|n| **n > 0.0).map(|n| *n as usize).product();
-                let shape = shape.data.iter().map(|n| if *n > 0.0 { *n as usize } else { x.data.len() / known.max(1) }).collect();
+                let known: usize = shape.iter().filter(|n| **n > 0.0).map(|n| *n as usize).product();
+                let shape = shape.iter().map(|n| if *n > 0.0 { *n as usize } else { x.data.len() / known.max(1) }).collect();
                 Array::new(shape, x.data.clone())
             }
             (Layer::Transpose, [x, order]) => transpose(x, &order.numbers()),

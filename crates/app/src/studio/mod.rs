@@ -2,6 +2,7 @@
 //! image of it. The idea to compose first and to blend later is Pixaroma's (Image Composer,
 //! MIT) and VNCCS's (UniCanvas, MIT). The code is our own.
 
+mod mix;
 mod poses;
 mod scene;
 

@@ -7,6 +7,7 @@
 //! The files are read as they come from Google, and their layers are done one after the other.
 
 mod click;
+mod face;
 mod file;
 mod layers;
 mod mask;
@@ -19,6 +20,7 @@ use std::path::Path;
 use candle_core::{bail, Result};
 use layers::{Array, Layer};
 pub use click::{Click, Seen};
+pub use face::{Face, Faces, OVAL};
 pub use mask::{refined, Wanted};
 use net::Net;
 pub use people::{People, Person};

@@ -63,15 +63,15 @@ impl Person {
 
 /// A square in the picture, turned clockwise.
 #[derive(Clone, Copy)]
-struct Square {
-    middle: [f32; 2],
-    side: f32,
-    turn: f32,
+pub(crate) struct Square {
+    pub middle: [f32; 2],
+    pub side: f32,
+    pub turn: f32,
 }
 
 impl Square {
     /// From 0 to 1 in the square, to the picture.
-    fn out(&self, [x, y]: [f32; 2]) -> [f32; 2] {
+    pub fn out(&self, [x, y]: [f32; 2]) -> [f32; 2] {
         let (x, y) = ((x - 0.5) * self.side, (y - 0.5) * self.side);
         let (sin, cos) = self.turn.sin_cos();
         [self.middle[0] + x * cos - y * sin, self.middle[1] + x * sin + y * cos]
@@ -80,7 +80,7 @@ impl Square {
     /// What the picture shows there, from 0 to 1. Like Google's runner, it counts pixels from
     /// their corners. `looks`: how many places are taken along each pixel. `on`: whether the
     /// picture's edge goes on outside of it; black otherwise.
-    fn cut(&self, picture: &RgbImage, side: usize, looks: usize, on: bool) -> Vec<f32> {
+    pub fn cut(&self, picture: &RgbImage, side: usize, looks: usize, on: bool) -> Vec<f32> {
         let n = (side * looks) as f32;
         let last = [picture.width() as i64 - 1, picture.height() as i64 - 1];
         let get = |x: i64, y: i64, c: usize| {
@@ -107,7 +107,7 @@ impl Square {
     }
 }
 
-fn sure(v: f32) -> f32 {
+pub(crate) fn sure(v: f32) -> f32 {
     1.0 / (1.0 + (-v.clamp(-100.0, 100.0)).exp())
 }
 
@@ -124,7 +124,7 @@ fn places() -> Vec<[f32; 2]> {
 }
 
 /// How much two boxes share, of what they cover together.
-fn shared(a: &[f32; 4], b: &[f32; 4]) -> f32 {
+pub(crate) fn shared(a: &[f32; 4], b: &[f32; 4]) -> f32 {
     let area = |b: &[f32; 4]| b[2] * b[3];
     let along = |i: usize| ((a[i] + a[i + 2] / 2.0).min(b[i] + b[i + 2] / 2.0) - (a[i] - a[i + 2] / 2.0).max(b[i] - b[i + 2] / 2.0)).max(0.0);
     let both = along(0) * along(1);
