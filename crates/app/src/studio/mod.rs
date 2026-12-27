@@ -511,6 +511,8 @@ pub struct Studio {
     /// The layers only show who and what is in a new scene.
     pub fresh: bool,
     made: Option<Made>,
+    /// The file of the last image of this scene, for the card of its recipe.
+    last_made: Option<PathBuf>,
     /// The last scene was asked for.
     began: bool,
     /// When it changed, if that is not kept yet.
@@ -784,6 +786,7 @@ impl Studio {
             }
             return;
         }
+        self.last_made = file.clone().or(self.last_made.take());
         self.made = Some(Made { texture, file });
     }
 
@@ -842,7 +845,7 @@ impl Studio {
         self.file = file;
         (self.before, self.after) = (Vec::new(), Vec::new());
         (self.picked, self.grab, self.naming, self.made, self.finder, self.poses, self.pen, self.camera) = (None, None, None, None, None, None, None, None);
-        (self.zoom, self.offset) = (None, Vec2::ZERO);
+        (self.zoom, self.offset, self.last_made) = (None, Vec2::ZERO, None);
         self.looks.clear();
     }
 
@@ -1117,7 +1120,7 @@ impl Studio {
         let file = own.unwrap_or_else(|| kitchen::free(&name, ENDING));
         let mut scene = self.with_words();
         scene.flavour = Some(Flavour { new_scene: self.fresh, ..flavour });
-        scene.cover = self.made.as_ref().and_then(|m| Some(Arc::new(gallery::open(m.file.as_ref()?).ok()?.into_rgb8())));
+        scene.cover = self.last_made.as_ref().and_then(|f| gallery::open(f).ok()).map(|i| i.into_rgb8()).or_else(|| scene::small_picture(&file)).map(Arc::new);
         self.saving = Some(save(ctx, scene, file.clone()));
         self.recipe = Some(file);
     }
@@ -1214,7 +1217,7 @@ impl Studio {
             self.scene.layers.clear();
             self.scene.name.clear();
             self.scene.size = size;
-            (self.file, self.picked, self.made) = (None, None, None);
+            (self.file, self.picked, self.made, self.last_made) = (None, None, None, None);
         }
         if let Some((words, when)) = self.said {
             let left = 2.5 - when.elapsed().as_secs_f32();
@@ -1423,7 +1426,8 @@ impl Studio {
         if tool(ui, &icons::LOAD, "Add image", "Pictures from your computer, each as a layer. You can also drop them on the window.", true).clicked() {
             self.ask_for_files(&ctx);
         }
-        if tool(ui, &icons::HUMAN, "Mannequin", "A figure that you can pose. In the image it becomes a person.", self.made.is_none()).clicked() {
+        if tool(ui, &icons::HUMAN, "Mannequin", "A figure that you can pose. In the image it becomes a person.", true).clicked() {
+            self.made = None;
             let name = self.next_mannequin();
             let (pose, around) = figure::pose(0);
             let ground = self.scene.has_set();
@@ -1434,11 +1438,12 @@ impl Studio {
             }
             self.picked = Some(id);
         }
-        if tool(ui, &icons::CAMERA, "Camera", "Go around the scene, nearer or aside. Only the camera moves. The one that makes the image waits until you say so.", self.made.is_none() && !self.scene.layers.is_empty()).clicked() {
+        if tool(ui, &icons::CAMERA, "Camera", "Go around the scene, nearer or aside. Only the camera moves. The one that makes the image waits until you say so.", !self.scene.layers.is_empty()).clicked() {
+            self.made = None;
             self.camera = if self.camera.is_some() { None } else { Some(self.start_camera()) };
         }
-        let set = tool(ui, &icons::GROUND, "Ground", "A ground, walls and shapes in 3D. Mannequins stand on them, and throw shadows.", self.made.is_none());
-        if self.made.is_none() {
+        let set = tool(ui, &icons::GROUND, "Ground", "A ground, walls and shapes in 3D. Mannequins stand on them, and throw shadows.", true);
+        {
             let (mut ground, mut new, mut pen) = (false, None, None);
             Popup::menu(&set).align(egui::RectAlign::RIGHT_START).gap(8.0).show(|ui| {
                 ui.set_width(190.0);
@@ -1456,6 +1461,10 @@ impl Studio {
                     }
                 }
             });
+            if ground || new.is_some() || pen.is_some() {
+                // Whoever adds something wants to see the scene, not the last image.
+                self.made = None;
+            }
             if ground {
                 self.picked = Some(self.scene.add_ground());
             }
