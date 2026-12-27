@@ -1255,7 +1255,7 @@ impl App {
             // The image to change is there once the one before is done.
             for r in &roles {
                 let loras = order.loras.iter().filter(|l| r.lora.as_ref().is_none_or(|own| own.0 != l.0)).cloned().chain(r.lora.clone()).collect();
-                self.casting.push_back((false, styled(Order { prompt: r.words.clone(), edit: r.pictures.clone(), painted: Some(r.painted.clone()), loras, ..order.clone() })));
+                self.casting.push_back((false, Order { prompt: studio::in_same_style(&r.words, looks), style: looks.first().map(|l| l.name), edit: r.pictures.clone(), painted: Some(r.painted.clone()), loras, ..order.clone() }));
             }
         }
         let Some((_, first)) = self.casting.pop_front() else { return };

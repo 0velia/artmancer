@@ -220,16 +220,83 @@ impl Patch {
         if right <= left || bottom <= top {
             return;
         }
-        let new = image::imageops::resize(new, right - left, bottom - top, image::imageops::FilterType::Lanczos3);
+        let mut new = image::imageops::resize(new, right - left, bottom - top, image::imageops::FilterType::Lanczos3);
+        let part = |x: f32, y: f32| self.share((x + left as f32) / w as f32, (y + top as f32) / h as f32);
+        if self.alone {
+            let old = image::imageops::crop_imm(into, left, top, right - left, bottom - top).to_image();
+            match_light(&old, &mut new, part);
+        }
         for (i, j, Rgb(new)) in new.enumerate_pixels() {
             let (x, y) = (left + i, top + j);
-            let share = self.share((x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32);
+            let share = part(i as f32 + 0.5, j as f32 + 0.5);
             if share > 0.0 {
                 let Rgb(old) = into.get_pixel_mut(x, y);
                 for (old, new) in old.iter_mut().zip(new) {
                     *old = (*old as f32 + (*new as f32 - *old as f32) * share).round() as u8;
                 }
             }
+        }
+    }
+}
+
+/// A part that was made new as a whole is often a little darker or of another tint, which shows as
+/// an outline around it. What is around the mask is the same in both, so it says how much. `share`
+/// is how much of the new one shows at a pixel.
+fn match_light(old: &RgbImage, new: &mut RgbImage, share: impl Fn(f32, f32) -> f32) {
+    /// Of the longer side: large enough that what moved a little doesn't matter.
+    const CELLS: f32 = 48.0;
+    /// As a logarithm. More than `APART` is something else and not the same in another light.
+    const APART: f32 = 0.3;
+    const MOST: f32 = 0.55;
+    let (w, h) = old.dimensions();
+    let cell = (w.max(h) as f32 / CELLS).max(1.0);
+    let (columns, rows) = ((w as f32 / cell).ceil().max(1.0) as u32, (h as f32 / cell).ceil().max(1.0) as u32);
+    let small = |i: &RgbImage| image::imageops::resize(i, columns, rows, image::imageops::FilterType::Triangle);
+    let (a, b) = (small(old), small(new));
+    let at = |x: u32, y: u32| [(x as f32 + 0.5) * w as f32 / columns as f32, (y as f32 + 0.5) * h as f32 / rows as f32];
+    // How much brighter each cell was, and how far it can be trusted.
+    let mut cells: Vec<([f32; 2], [f32; 3], f32)> = Vec::new();
+    for (x, y, Rgb(a)) in a.enumerate_pixels() {
+        let (place, b) = (at(x, y), b.get_pixel(x, y).0);
+        let sure = 1.0 - share(place[0], place[1]);
+        if sure > 0.5 {
+            cells.push((place, [0, 1, 2].map(|i| ((a[i] as f32 + 6.0) / (b[i] as f32 + 6.0)).ln()), sure));
+        }
+    }
+    if cells.len() < 12 {
+        return;
+    }
+    let middle = [0, 1, 2].map(|i| {
+        let mut all: Vec<f32> = cells.iter().map(|c| c.1[i]).collect();
+        all.sort_by(f32::total_cmp);
+        all[all.len() / 2]
+    });
+    if middle.iter().any(|m| m.abs() > MOST) {
+        return; // Nothing is the same there.
+    }
+    cells.retain(|c| (0..3).all(|i| (c.1[i] - middle[i]).abs() < APART));
+    // Near the edge, what is right beside it counts, and far inside, all of it.
+    let near = (w.max(h) as f32 * 0.05).powi(2);
+    let field: Vec<[f32; 3]> = (0..rows).flat_map(|y| (0..columns).map(move |x| (x, y))).map(|(x, y)| {
+        let place = at(x, y);
+        let (mut sum, mut all) = (middle.map(|m| m * 0.02), 0.02);
+        for (p, by, sure) in &cells {
+            let far = (p[0] - place[0]).powi(2) + (p[1] - place[1]).powi(2);
+            let counts = sure / (1.0 + far / near).powi(2);
+            all += counts;
+            (0..3).for_each(|i| sum[i] += by[i] * counts);
+        }
+        sum.map(|s| (s / all).clamp(-MOST, MOST))
+    }).collect();
+    let of = |x: u32, y: u32| field[(y.min(rows - 1) * columns + x.min(columns - 1)) as usize];
+    for (x, y, Rgb(pixel)) in new.enumerate_pixels_mut() {
+        let u = ((x as f32 + 0.5) * columns as f32 / w as f32 - 0.5).max(0.0);
+        let v = ((y as f32 + 0.5) * rows as f32 / h as f32 - 0.5).max(0.0);
+        let (i, j) = (u as u32, v as u32);
+        let (all, u, v) = ([of(i, j), of(i + 1, j), of(i, j + 1), of(i + 1, j + 1)], u.fract(), v.fract());
+        for (c, value) in pixel.iter_mut().enumerate() {
+            let by = (all[0][c] * (1.0 - u) + all[1][c] * u) * (1.0 - v) + (all[2][c] * (1.0 - u) + all[3][c] * u) * v;
+            *value = ((*value as f32 + 6.0) * by.exp() - 6.0).round().clamp(0.0, 255.0) as u8;
         }
     }
 }
@@ -295,6 +362,39 @@ mod tests {
         let mut all = RgbImage::new(1664, 1248);
         p.put(&RgbImage::from_pixel(p.size.w, p.size.h, Rgb([255; 3])), &mut all);
         assert_eq!((all.get_pixel(1130, 700).0[0], all.get_pixel(x + 4, y + 4).0[0]), (255, 0));
+    }
+
+    #[test]
+    fn a_darker_part_leaves_no_outline() {
+        let picture = Size { w: 1184, h: 1776 };
+        // Snow above and a meadow below, with some detail.
+        let scene = |x: u32, y: u32| {
+            let some = ((x * 7 + y * 13) % 31) as f32 - 15.0;
+            if y < 700 { [205.0 + some, 203.0 + some, 200.0 + some] } else { [96.0 + some, 128.0 + some, 34.0 + some * 0.5] }
+        };
+        let person = |x: u32, y: u32| (x as f32 - 650.0).abs() < 170.0 && y > 700;
+        let old = RgbImage::from_fn(1184, 1776, |x, y| Rgb(if person(x, y) { [128; 3] } else { scene(x, y).map(|v| v as u8) }));
+        let mut mask = Mask::new(picture);
+        mask.line(Pos2::new(650.0, 800.0), Pos2::new(650.0, 1700.0), 290.0, false);
+        let p = Patch::new(&Painted { mask, soft: 6.0, close: true, alone: true }, picture, 1184 * 1776).expect("painted");
+        let [left, top, w, h] = p.crop;
+        // The model made all of it darker and warmer, and the person larger.
+        let whole = RgbImage::from_fn(1184, 1776, |x, y| Rgb(if (x as f32 - 650.0).abs() < 200.0 && y > 680 { [30, 26, 24] } else { let [r, g, b] = scene(x, y); [r * 0.86, g * 0.82, b * 0.76].map(|v| v as u8) }));
+        let new = image::imageops::resize(&image::imageops::crop_imm(&whole, left, top, w, h).to_image(), p.size.w, p.size.h, image::imageops::FilterType::Triangle);
+        let mut all = old.clone();
+        p.put(&new, &mut all);
+        let mean = |i: &RgbImage, x: u32, y: u32| {
+            let mut sum = [0.0; 3];
+            (0..900).for_each(|n| (0..3).for_each(|c| sum[c] += i.get_pixel(x + n % 30, y + n / 30).0[c] as f32 / 900.0));
+            sum
+        };
+        // Beside the person, but inside what was made new.
+        for (x, y) in [(400, 900), (400, 1300), (870, 900), (870, 1500), (640, 560)] {
+            let (is, was) = (mean(&all, x, y), mean(&old, x, y));
+            assert!((0..3).all(|c| (is[c] - was[c]).abs() < 5.0), "{x} {y}: {is:?}, not {was:?}");
+        }
+        // The person is still the new one.
+        assert!(mean(&all, 640, 1200)[0] < 60.0);
     }
 
     #[test]

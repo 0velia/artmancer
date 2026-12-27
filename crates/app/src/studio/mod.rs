@@ -255,6 +255,16 @@ pub fn in_style(words: &str, looks: &[Styled]) -> String {
     format!("{} The whole image, with its people, its objects and its background, {how}: {}.", words.trim_end(), each.join("; "))
 }
 
+/// The same for changing one person in an image that has the style already. All of its words once
+/// more would make that part darker or stronger than the rest.
+pub fn in_same_style(words: &str, looks: &[Styled]) -> String {
+    if looks.is_empty() {
+        return words.into();
+    }
+    let names: Vec<&str> = looks.iter().map(|l| l.name).collect();
+    format!("{} The new person is made in exactly the same style as the rest of <image_1> ({}), with the same colours, brightness, contrast and grain. Nothing gets darker or brighter.", words.trim_end(), names.join(", "))
+}
+
 /// The mannequins that can be seen, from left to right.
 fn mannequins(scene: &Scene) -> Vec<(&Layer, Figure)> {
     let mut all: Vec<_> = scene.layers.iter().filter(|l| l.shown && l.opacity > 0.0).filter_map(|l| Some((l, l.figure?))).collect();
@@ -3443,6 +3453,8 @@ mod tests {
         let look = |words: &str| Styled { name: "", words: words.into(), strength: 1.0 };
         assert_eq!(in_style("A duck.", &[]), "A duck.");
         assert!(in_style(&text, &[look("a watercolour")]).ends_with("made in one style: a watercolour."));
+        let same = in_same_style("A duck.", &[Styled { name: "Analog", ..look("strong shadows") }]);
+        assert!(same.contains("same style as the rest of <image_1> (Analog)") && !same.contains("strong shadows") && in_same_style("A duck.", &[]) == "A duck.");
         assert!(in_style(&text, &[look("a watercolour"), look("neon")]).ends_with("mixes these: a watercolour; neon."));
         let mut by = Blend { flavour: Flavour::default(), styles: vec![look("a"), look("b")], mix: false, styling: false, ready: vec![], files: vec![], file: None, painters: vec![], missing: "", writes: None, family: None, light: Light::Own, refmods: vec![], loras: vec![], person: String::new() };
         assert_eq!(by.takes().iter().map(|t| t.len()).collect::<Vec<_>>(), [1, 1]);
