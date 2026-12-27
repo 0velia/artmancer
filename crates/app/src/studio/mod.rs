@@ -358,12 +358,10 @@ fn wish(words: &str, people: &str, family: Family, light: Light) -> String {
     [BLEND, KEEP, people, light, &words].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
-/// How much of the finished scene may change for its style, as in a remix. From pure noise the
-/// people came out smaller and with other arms, whatever the words said. Clay or a pencil drawing
-/// needs more room than a photo with other colours.
-pub fn held(medium: Option<&Medium>) -> f64 {
-    if medium.is_some() { 0.85 } else { 0.75 }
-}
+/// How much of the finished scene may change for its style, as in a remix. With Qwen Image, 0.75
+/// showed nothing of a style and 0.85 left a watercolour a photo, and at 0.95 everybody still
+/// stood where they were.
+pub const HELD: f64 = 0.95;
 
 /// The words of a style without what they say about where things stand and how near they are. In a
 /// finished scene that is settled, and "centered frames using wide shots" moved people away.

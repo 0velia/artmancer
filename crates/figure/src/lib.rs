@@ -785,7 +785,7 @@ impl Figure {
                 near(if long > 0.0 { long } else { common }, 0.1)
             }); 2]
         };
-        Sizes { shoulders: near(shoulders, 0.15), hips: near(hips, 0.15), head: (1.0 + common) / 2.0, arms: both(arms), legs: both(legs) }
+        Sizes { shoulders: near(shoulders, 0.22), hips: near(hips, 0.22), head: (1.0 + common) / 2.0, arms: both(arms), legs: both(legs) }
     }
 
     /// Turns the limbs until what can be seen of them lies where the picture has it.

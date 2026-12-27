@@ -1298,7 +1298,7 @@ impl App {
             let look = looks.iter().map(|l| (l.words.clone(), l.strength)).collect();
             // With the noise of the scene, parts of it would stay as they were.
             let seed = (order.seed as u32).wrapping_add(1).into();
-            self.casting.push_back((Step::Style, Order { prompt: [studio::restyled(looks, medium), self.studio.edges()].join(" ").trim_end().into(), style: looks.first().map(|l| l.name).or(medium.map(|m| m.name)), look, seed, edit: Vec::new(), over: self.has_own_engine().then(|| (PathBuf::new(), studio::held(medium))), painted: None, ..order.clone() }));
+            self.casting.push_back((Step::Style, Order { prompt: [studio::restyled(looks, medium), self.studio.edges()].join(" ").trim_end().into(), style: looks.first().map(|l| l.name).or(medium.map(|m| m.name)), look, seed, edit: Vec::new(), over: self.has_own_engine().then(|| (PathBuf::new(), studio::HELD)), painted: None, ..order.clone() }));
         }
         if self.settings.studio_upscale {
             match self.upscale_by(self.times()).filter(|_| self.capabilities().upscale) {
