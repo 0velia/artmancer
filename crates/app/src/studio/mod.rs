@@ -15,7 +15,7 @@ use cutout::{Person, Wanted};
 use eframe::egui::{
     self, Align, Align2, Color32, ColorImage, Context, CursorIcon, FontId, Key, Layout, Modifiers, PointerButton, Popup, Pos2, Rect, RichText, Sense, Stroke, TextureHandle, TextureOptions, UiBuilder, Vec2,
 };
-use figure::{Figure, Joint};
+use figure::{Figure, Grip, Joint};
 use image::{GrayImage, RgbImage, RgbaImage};
 use serde::{Deserialize, Serialize};
 
@@ -160,7 +160,7 @@ fn people(scene: &Scene, refmods: &[RefMod]) -> String {
     }
     let count = all.len();
     let one = count == 1;
-    let mut text = format!("The grey mannequin{} only {} in: turn {} into a real person with skin, hair, a face and clothes, in exactly the same pose, at the same place and as large. Nothing of the mannequin{} is left.", if one { "" } else { "s" }, if one { "stands" } else { "stand" }, if one { "it" } else { "each of them" }, if one { "" } else { "s" });
+    let mut text = format!("The grey mannequin{} only {} in: turn {} into a real person with skin, hair on the head, a face of their own and clothes instead of the grey suit, in exactly the same pose, at the same place and as large. Nothing of the mannequin{} is left.", if one { "" } else { "s" }, if one { "stands" } else { "stand" }, if one { "it" } else { "each of them" }, if one { "" } else { "s" });
     for (i, (l, figure)) in all.into_iter().enumerate() {
         let cast = of_file(&l.cast, refmods);
         let words = l.who.trim().trim_end_matches('.');
@@ -1700,9 +1700,26 @@ fn figure_choices(ui: &mut egui::Ui, l: &mut Layer, by: &Blend, cards: &mut Card
         }
         *problem = trouble.or(problem.take());
     });
+    for (i, name) in ["Left hand", "Right hand"].into_iter().enumerate() {
+        choice(ui, name, |ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let turn = egui::DragValue::new(&mut f.pose.palms[i]).range(-180.0..=180.0).suffix("°").max_decimals(0);
+                ui.add_sized([58.0, 30.0], turn).on_hover_text("Turns the palm. Drag to the left or right, or click to type.");
+                let button = dropdown(ui, f.pose.hands[i].name(), theme::TEXT).on_hover_text("What the fingers do. Left and right are the mannequin's own.");
+                Popup::menu(&button).align(egui::RectAlign::BOTTOM_START).gap(6.0).show(|ui| {
+                    ui.set_width(200.0);
+                    for grip in Grip::ALL {
+                        if choice_row(ui, grip.name(), "", f.pose.hands[i] == grip).clicked() {
+                            f.pose.hands[i] = grip;
+                        }
+                    }
+                });
+            });
+        });
+    }
     slide(ui, "Turn", egui::Slider::new(&mut f.around, -180.0..=180.0).suffix("°").max_decimals(0), "Turns the figure around");
     slide(ui, "Above", egui::Slider::new(&mut f.above, -80.0..=80.0).suffix("°").max_decimals(0), "Seen from above, or from below");
-    for (name, value, hint) in [("Shape", &mut f.shape, "From a man's shape to a woman's"), ("Build", &mut f.build, "From slim to heavy"), ("Age", &mut f.age, "From a small child to a grown-up")] {
+    for (name, value, hint) in [("Shape", &mut f.shape, "From a man's shape to a woman's"), ("Build", &mut f.build, "From slim to heavy"), ("Muscles", &mut f.muscles, "From soft to strong. Children have none."), ("Age", &mut f.age, "From a small child to a grown-up")] {
         let mut v = *value * 100.0;
         slide(ui, name, egui::Slider::new(&mut v, 0.0..=100.0).max_decimals(0), hint);
         if (v - *value * 100.0).abs() > 0.01 {

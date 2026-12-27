@@ -1,7 +1,11 @@
 //! A mannequin with joints. A pose is made of directions, so that no bone changes its length.
-//! It's drawn from rounded shapes that melt into each other (signed distances).
+//! The body around them is a net of corners (`body`), drawn on the processor (`draw`).
 
-use image::{Rgba, RgbaImage};
+mod body;
+mod draw;
+
+pub use body::Grip;
+use body::Rest;
 use serde::{Deserialize, Serialize};
 
 type V = [f32; 3];
@@ -70,6 +74,15 @@ pub struct Pose {
     pub arms: [[V; 2]; 2],
     pub legs: [[V; 2]; 2],
     pub feet: [V; 2],
+    #[serde(default)]
+    pub hands: [Grip; 2],
+    /// How far each hand is turned about its arm, in degrees. At 0 the thumb is in front or on top.
+    #[serde(default)]
+    pub palms: [f32; 2],
+}
+
+fn half() -> f32 {
+    0.5
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -79,6 +92,8 @@ pub struct Figure {
     pub shape: f32,
     pub build: f32,
     pub age: f32,
+    #[serde(default = "half")]
+    pub muscles: f32,
     /// Turned around, and seen from above, in degrees.
     pub around: f32,
     pub above: f32,
@@ -138,15 +153,16 @@ impl Joint {
 /// The lengths of a body.
 struct Bones {
     back: f32,
+    /// How far the middle of the head is above the neck, and in front of it.
     neck: f32,
+    front: f32,
     head: f32,
     shoulders: f32,
-    hips: f32,
     arm: [f32; 2],
     leg: [f32; 2],
+    /// From the ankle down to the toes, and on to them.
+    sole: f32,
     foot: f32,
-    /// How thick everything is, against the usual.
-    thick: f32,
 }
 
 /// Where the joints are in the world.
@@ -189,72 +205,40 @@ impl Camera {
     }
 }
 
-/// A capsule with two ends of different size. `melt`: how softly it joins the others.
-struct Piece {
-    a: V,
-    b: V,
-    ra: f32,
-    rb: f32,
-    melt: f32,
-    /// Joints and the eyes are a little darker.
-    tone: f32,
-}
-
-impl Piece {
-    fn far(&self, p: V) -> f32 {
-        let (along, to) = (sub(self.b, self.a), sub(p, self.a));
-        let h = (dot(to, along) / dot(along, along).max(1e-6)).clamp(0.0, 1.0);
-        len(sub(to, mul(along, h))) - (self.ra + (self.rb - self.ra) * h)
-    }
-}
-
-fn far(pieces: &[&Piece], p: V) -> f32 {
-    pieces.iter().fold(9.0, |r, c| {
-        let d = c.far(p);
-        let h = (0.5 + 0.5 * (d - r) / c.melt).clamp(0.0, 1.0);
-        d + (r - d) * h - c.melt * h * (1.0 - h)
-    })
-}
-
 impl Figure {
     pub fn new(pose: Pose) -> Self {
-        Self { pose, shape: 0.4, build: 0.4, age: 1.0, around: 20.0, above: 0.0 }
+        Self { pose, shape: 0.4, build: 0.4, age: 1.0, muscles: 0.5, around: 20.0, above: 0.0 }
     }
 
     fn bones(&self) -> Bones {
-        let (body, limb) = (mix(0.58, 1.0, self.age), mix(0.48, 1.0, self.age));
-        let wide = mix(0.94, 1.12, self.build);
+        let r = Rest::of(self);
+        let far = |a: V, b: V| len(sub(a, b));
         Bones {
-            back: 0.5 * body,
-            neck: 0.13 * mix(0.8, 1.0, self.age),
-            // A child's head is nearly as large.
-            head: mix(0.92, 1.0, self.age),
-            shoulders: mix(0.195, 0.165, self.shape) * body * wide,
-            hips: mix(0.088, 0.102, self.shape) * body * wide,
-            arm: [0.28 * limb, 0.25 * limb],
-            leg: [0.43 * limb, 0.42 * limb],
-            foot: 0.17 * limb,
-            thick: mix(0.8, 1.3, self.build) * mix(0.72, 1.0, self.age),
+            back: r.neck()[1] - r.hips[1],
+            neck: r.head[1] - r.neck()[1],
+            front: r.head[2] - r.neck()[2],
+            head: r.size,
+            shoulders: r.shoulder(0)[0],
+            arm: [far(r.shoulder(0), r.elbow(0)), far(r.elbow(0), r.wrist(0))],
+            leg: [far(r.hip(0), r.knee(0)), far(r.knee(0), r.ankle(0))],
+            sole: r.ankle(0)[1] - r.toes(0)[1],
+            foot: r.toes(0)[2] - r.ankle(0)[2],
         }
     }
 
     fn points(&self) -> Points {
-        let (p, b) = (&self.pose, self.bones());
-        let up = p.back;
-        let left = unit(cross(up, p.chest_to));
-        let neck = add(p.hips, mul(up, b.back));
-        let head = add(neck, mul(p.head, b.neck));
-        let sides = [1.0, -1.0];
-        let high = add(p.hips, mul(up, b.back * 0.86));
-        let shoulders = sides.map(|s| add(high, mul(left, s * b.shoulders)));
-        let low = unit(cross(up, p.hips_to));
-        let hip = sides.map(|s| add(add(p.hips, mul(up, -0.04)), mul(low, s * b.hips)));
+        let (p, b, r) = (&self.pose, self.bones(), Rest::of(self));
+        let (low, high) = self.trunk();
+        let neck = add(p.hips, mul(p.back, b.back));
+        let head = add(add(neck, mul(p.head, b.neck)), mul(self.gaze(), b.front));
+        let shoulders = [0, 1].map(|i| add(neck, Self::turned(high, sub(r.shoulder(i), r.neck()))));
+        let hip = [0, 1].map(|i| add(p.hips, Self::turned(low, sub(r.hip(i), r.hips))));
         let on = |from: [V; 2], all: &[[V; 2]; 2], part: usize, long: f32| [0, 1].map(|i| add(from[i], mul(all[i][part], long)));
         let elbows = on(shoulders, &p.arms, 0, b.arm[0]);
         let hands = on(elbows, &p.arms, 1, b.arm[1]);
         let knees = on(hip, &p.legs, 0, b.leg[0]);
         let feet = on(knees, &p.legs, 1, b.leg[1]);
-        let toes = [0, 1].map(|i| add(add(feet[i], mul(p.legs[i][1], 0.05)), mul(p.feet[i], b.foot)));
+        let toes = [0, 1].map(|i| add(add(feet[i], mul(p.legs[i][1], b.sole)), mul(p.feet[i], b.foot)));
         let face = add(add(head, mul(p.head, 0.01)), mul(self.gaze(), 0.12 * b.head));
         Points { hips: p.hips, neck, head, face, shoulders, elbows, hands, hip, knees, feet, toes }
     }
@@ -335,7 +319,7 @@ impl Figure {
                 }
             }
             Joint::Head => {
-                let new = aim(p.neck, b.neck + 0.1 * b.head, pose.head);
+                let new = aim(add(p.neck, mul(gaze, b.front)), b.neck + 0.1 * b.head, pose.head);
                 let old = std::mem::replace(&mut pose.head, new);
                 pose.face = unit(carry(pose.face, old, new));
             }
@@ -366,7 +350,7 @@ impl Figure {
                 pose.legs[i] = bend(p.hip[i], target, b.leg, pose.legs[i][0], pose.hips_to);
                 pose.feet[i] = unit(carry(pose.feet[i], old, pose.legs[i][1]));
             }
-            Joint::Toes(i) => pose.feet[i] = aim(add(p.feet[i], mul(pose.legs[i][1], 0.05)), b.foot, pose.feet[i]),
+            Joint::Toes(i) => pose.feet[i] = aim(add(p.feet[i], mul(pose.legs[i][1], b.sole)), b.foot, pose.feet[i]),
         }
     }
 
@@ -384,197 +368,6 @@ impl Figure {
         };
         *v = unit(sub(*v, mul(to, 2.0 * dot(*v, to))));
     }
-
-    fn pieces(&self) -> Vec<Piece> {
-        let (b, p, pose) = (self.bones(), self.points(), &self.pose);
-        let k = b.thick;
-        let mut all = Vec::new();
-        let mut put = |a: V, b: V, ra: f32, rb: f32, melt: f32, tone: f32| all.push(Piece { a, b, ra, rb, melt, tone });
-        let up = pose.back;
-        let (chest, hips) = (unit(beside(pose.chest_to, up)), unit(beside(pose.hips_to, up)));
-        let left = cross(up, chest);
-        let on = |h: f32| add(p.hips, mul(up, b.back * h));
-        let deep = b.back / 0.5;
-        let waist = mix(0.108, 0.088, self.shape) * k;
-        let half = |i: usize| mul(sub(p.hip[i], add(p.hips, mul(up, -0.04))), 0.75);
-        put(add(p.hips, half(0)), add(p.hips, half(1)), mix(0.092, 0.1, self.shape) * k, mix(0.092, 0.1, self.shape) * k, 0.01, 0.72);
-        put(on(0.14), on(0.42), waist, waist * 1.02, 0.09, 1.0);
-        // Broad above, and a little deeper in front.
-        let ribs = b.shoulders * 0.46;
-        put(add(on(0.7), mul(left, ribs)), add(on(0.7), mul(left, -ribs)), 0.1 * k * deep, 0.1 * k * deep, 0.09, 1.0);
-        put(add(on(0.64), mul(chest, 0.025)), on(0.88), 0.09 * k * deep, 0.07 * k * deep, 0.08, 1.0);
-        if self.shape > 0.5 {
-            let size = (self.shape - 0.5) * 2.0 * self.age.powi(4);
-            for s in [1.0, -1.0] {
-                let at = add(add(on(0.66), mul(left, s * 0.07 * deep)), mul(chest, 0.075 * k));
-                put(at, at, 0.055 * size * k + 0.005, 0.055 * size * k + 0.005, 0.03, 1.0);
-            }
-        }
-        put(on(0.86), p.neck, 0.07 * k, 0.05 * k, 0.07, 1.0);
-        let h = b.head;
-        put(p.neck, p.head, 0.046 * k.min(1.1), 0.05 * h, 0.02, 0.72);
-        let gaze = self.gaze();
-        let top = add(p.head, mul(pose.head, 0.045 * h));
-        let chin = add(add(p.head, mul(pose.head, -0.04 * h)), mul(gaze, 0.024 * h));
-        put(top, chin, 0.095 * h, 0.066 * h, 0.012, 1.0);
-        // The nose shows where it looks. So does a band across the eyes, see `shade`.
-        let nose = add(add(p.head, mul(pose.head, -0.008 * h)), mul(gaze, 0.094 * h));
-        put(nose, add(nose, mul(pose.head, -0.014 * h)), 0.009 * h, 0.014 * h, 0.02, 1.0);
-        for i in 0..2 {
-            let (s, e, w) = (p.shoulders[i], p.elbows[i], p.hands[i]);
-            let limb = b.arm[0] / 0.28;
-            put(s, s, 0.057 * k, 0.057 * k, 0.04, 1.0);
-            put(s, e, 0.052 * k, 0.04 * k, 0.008, 1.0);
-            put(e, e, 0.043 * k, 0.043 * k, 0.004, 0.72);
-            put(e, w, 0.041 * k, 0.027 * k, 0.004, 1.0);
-            let to = pose.arms[i][1];
-            let palm = add(w, mul(to, 0.07 * limb));
-            put(w, palm, 0.025 * k, 0.037 * limb, 0.012, 1.0);
-            put(palm, add(palm, mul(to, 0.08 * limb)), 0.032 * limb, 0.017 * limb, 0.012, 1.0);
-            // The thumb is in front.
-            let thumb = unit(add(to, mul(beside(chest, to), 0.9)));
-            put(add(w, mul(to, 0.03 * limb)), add(w, mul(thumb, 0.095 * limb)), 0.016 * limb, 0.012 * limb, 0.01, 1.0);
-            let (hip, knee, foot) = (p.hip[i], p.knees[i], p.feet[i]);
-            put(hip, knee, 0.085 * k, 0.056 * k, 0.012, 1.0);
-            put(knee, knee, 0.058 * k, 0.058 * k, 0.004, 0.72);
-            // The calf.
-            let down = pose.legs[i][1];
-            let calf = add(add(knee, mul(down, b.leg[1] * 0.3)), mul(unit(beside(hips, down)), -0.012));
-            put(knee, foot, 0.052 * k, 0.034 * k, 0.004, 1.0);
-            put(calf, add(calf, mul(down, b.leg[1] * 0.12)), 0.054 * k, 0.047 * k, 0.03, 1.0);
-            put(foot, foot, 0.039 * k, 0.039 * k, 0.004, 0.72);
-            let sole = add(foot, mul(down, 0.045));
-            let back = add(sole, mul(pose.feet[i], -0.03));
-            put(back, add(sole, mul(pose.feet[i], b.foot * 0.8)), 0.036 * limb.max(0.7), 0.03 * limb, 0.015, 1.0);
-        }
-        all
-    }
-
-    /// Grey, on nothing. `fine` takes four looks at each pixel instead of one.
-    pub fn draw(&self, fine: bool) -> RgbaImage {
-        /// Only the pieces near a square of this many pixels are looked at there.
-        const TILE: u32 = 32;
-        let (camera, pieces) = (self.camera(), self.pieces());
-        // Around each piece, with room for what melts, in pixels; and how near it comes.
-        let around: Vec<([f32; 4], f32)> = pieces
-            .iter()
-            .map(|c| {
-                let ends = [(c.a, c.ra), (c.b, c.rb)].map(|(p, r)| {
-                    let ([x, y], far) = camera.see(p);
-                    let r = (r + 0.1) * SIDE as f32 * FAR / WIDE / (far - r);
-                    ([x - r, y - r, x + r, y + r], far)
-                });
-                let [(a, fa), (b, fb)] = ends;
-                ([a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])], fa.min(fb) - c.ra.max(c.rb) - 0.1)
-            })
-            .collect();
-        // Like a lamp above the viewer's left.
-        let sun = unit(add(add(mul(camera.right, -0.5), mul(camera.up, 0.9)), mul(camera.to, -0.8)));
-        let eyes = Eyes { at: add(self.points().head, mul(self.pose.head, 0.028 * self.bones().head)), up: self.pose.head, to: self.gaze(), size: self.bones().head };
-        let looks: &[[f32; 2]] = if fine { &[[0.25, 0.25], [0.75, 0.25], [0.25, 0.75], [0.75, 0.75]] } else { &[[0.5, 0.5]] };
-        let all: Vec<&Piece> = pieces.iter().collect();
-        let tiles = SIDE / TILE;
-        let mut rows: Vec<Vec<u8>> = vec![Vec::new(); tiles as usize];
-        let next = std::sync::atomic::AtomicUsize::new(0);
-        let done = std::sync::Mutex::new(&mut rows);
-        let work = || loop {
-            let ty = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed) as u32;
-            if ty >= tiles {
-                return;
-            }
-            let mut part = vec![0u8; (SIDE * TILE * 4) as usize];
-            for tx in 0..tiles {
-                let [l, t] = [(tx * TILE) as f32, (ty * TILE) as f32];
-                let side = TILE as f32;
-                let near: Vec<usize> = (0..pieces.len()).filter(|i| around[*i].0[0] < l + side && around[*i].0[2] > l && around[*i].0[1] < t + side && around[*i].0[3] > t).collect();
-                if near.is_empty() {
-                    continue;
-                }
-                let begin = near.iter().map(|i| around[*i].1).fold(f32::MAX, f32::min).max(0.5);
-                let here: Vec<&Piece> = near.iter().map(|i| &pieces[*i]).collect();
-                for y in 0..TILE {
-                    for x in 0..TILE {
-                        let (mut light, mut solid) = (0.0, 0.0);
-                        for o in looks {
-                            let way = unit(sub(camera.at([l + x as f32 + o[0], t + y as f32 + o[1]], 1.0), camera.eye));
-                            if let Some(v) = shade(&here, &all, &camera, &eyes, way, begin, sun, fine) {
-                                light += v;
-                                solid += 1.0;
-                            }
-                        }
-                        if solid > 0.0 {
-                            let at = (((y * SIDE) + tx * TILE + x) * 4) as usize;
-                            let v = ((light / solid).clamp(0.0, 1.0) * 255.0) as u8;
-                            part[at..at + 4].copy_from_slice(&[v, v, v, (solid / looks.len() as f32 * 255.0) as u8]);
-                        }
-                    }
-                }
-            }
-            done.lock().expect("no thread fails")[ty as usize] = part;
-        };
-        std::thread::scope(|s| {
-            for _ in 0..std::thread::available_parallelism().map_or(4, |n| n.get()) {
-                s.spawn(work);
-            }
-        });
-        let img = RgbaImage::from_raw(SIDE, SIDE, rows.concat()).expect("the size fits");
-        debug_assert!(img.pixels().any(|p| *p != Rgba([0; 4])));
-        img
-    }
-}
-
-/// Where the band across the eyes is.
-struct Eyes {
-    at: V,
-    up: V,
-    to: V,
-    size: f32,
-}
-
-/// How bright the figure is in this direction, if it is there.
-#[allow(clippy::too_many_arguments)]
-fn shade(here: &[&Piece], all: &[&Piece], camera: &Camera, eyes: &Eyes, way: V, begin: f32, sun: V, fine: bool) -> Option<f32> {
-    let mut t = begin;
-    let mut p = add(camera.eye, mul(way, t));
-    for _ in 0..90 {
-        let d = far(here, p);
-        if d < 0.0008 {
-            break;
-        }
-        t += d * 0.95;
-        if t > FAR + 2.0 {
-            return None;
-        }
-        p = add(camera.eye, mul(way, t));
-    }
-    if far(here, p) > 0.004 {
-        return None;
-    }
-    // Four looks around are enough for which way the surface faces.
-    const E: f32 = 0.0015;
-    let around = [[1.0, -1.0, -1.0], [-1.0, -1.0, 1.0], [-1.0, 1.0, -1.0], [1.0, 1.0, 1.0]];
-    let face = unit(around.iter().fold([0.0; 3], |n, a| add(n, mul(*a, far(here, add(p, mul(*a, E)))))));
-    let near = |a: f32, up: f32| (a - far(here, add(p, mul(face, a)))).max(0.0) * up;
-    let hidden = (1.0 - 3.0 * (near(0.03, 0.6) + near(0.06, 0.4) + near(0.1, 0.25))).clamp(0.3, 1.0);
-    let mut lit = dot(face, sun).max(0.0);
-    if fine && lit > 0.0 {
-        let (mut open, mut z) = (1f32, 0.02);
-        for _ in 0..24 {
-            let d = far(all, add(add(p, mul(face, 0.004)), mul(sun, z)));
-            open = open.min(9.0 * d / z);
-            if open < 0.02 || z > 1.5 {
-                break;
-            }
-            z += d.clamp(0.015, 0.2);
-        }
-        lit *= mix(0.35, 1.0, open.clamp(0.0, 1.0));
-    }
-    let tone = here.iter().min_by(|a, b| a.far(p).total_cmp(&b.far(p))).map_or(1.0, |c| c.tone);
-    let from = mul(sub(p, eyes.at), 1.0 / eyes.size);
-    let tone = if dot(from, eyes.up).abs() < 0.02 && dot(from, eyes.to) > 0.045 && len(from) < 0.13 { 0.78 } else { tone };
-    let shine = dot(face, unit(sub(sun, way))).max(0.0).powi(40) * 0.12;
-    let v = (0.58 * lit + 0.34 * (0.5 + 0.5 * dot(face, camera.up)) * hidden + 0.08) * 0.9 + shine;
-    Some((v * tone).clamp(0.0, 1.0).powf(0.87))
 }
 
 /// An arm or a leg from `from` that ends at `to`, or as near as it comes. It bends the way it
@@ -601,6 +394,8 @@ struct Made {
     arms: [[V; 2]; 2],
     legs: [[V; 2]; 2],
     feet: [V; 2],
+    hands: [Grip; 2],
+    palms: [f32; 2],
     high: f32,
 }
 
@@ -620,6 +415,8 @@ fn ready() -> Vec<Ready> {
         arms: [[[0.16, -1.0, 0.0], [0.06, -1.0, 0.16]], [[-0.16, -1.0, 0.0], [-0.06, -1.0, 0.16]]],
         legs: [[[0.05, -1.0, 0.03], [0.03, -1.0, -0.04]], [[-0.05, -1.0, 0.03], [-0.03, -1.0, -0.04]]],
         feet: [[0.25, -0.1, 1.0], [-0.25, -0.1, 1.0]],
+        hands: [Grip::Relaxed; 2],
+        palms: [0.0; 2],
         high: 0.94,
     };
     vec![
@@ -636,6 +433,8 @@ fn ready() -> Vec<Ready> {
                 arms: [[[0.75, -0.8, -0.2], [-0.6, -0.75, 0.2]], [[-0.12, -1.0, 0.05], [-0.02, -1.0, 0.25]]],
                 legs: [[[0.2, -1.0, 0.25], [0.05, -1.0, -0.2]], [[-0.02, -1.0, 0.0], [-0.02, -1.0, -0.03]]],
                 feet: [[0.5, -0.1, 1.0], [-0.15, -0.1, 1.0]],
+                hands: [Grip::Relaxed; 2],
+                palms: [0.0; 2],
                 high: 0.93,
             },
         ),
@@ -665,6 +464,8 @@ fn ready() -> Vec<Ready> {
                 arms: [[[0.25, -0.65, -0.85], [0.0, -0.85, 0.6]], [[-0.2, -0.65, 0.7], [0.15, 0.8, 0.7]]],
                 legs: [[[0.05, -0.45, 1.0], [0.0, -1.0, -0.15]], [[-0.05, -0.9, -0.5], [0.0, -0.2, -1.0]]],
                 feet: [[0.0, 0.1, 1.0], [0.0, -1.0, -0.1]],
+                hands: [Grip::Fist; 2],
+                palms: [0.0; 2],
                 high: 0.95,
             },
         ),
@@ -676,6 +477,7 @@ fn ready() -> Vec<Ready> {
                 arms: [[[0.18, -0.95, 0.3], [-0.1, -0.35, 1.0]], [[-0.18, -0.95, 0.3], [0.1, -0.35, 1.0]]],
                 legs: [[[0.18, -0.08, 1.0], [0.02, -1.0, 0.0]], [[-0.18, -0.08, 1.0], [-0.02, -1.0, 0.0]]],
                 feet: [[0.1, -0.05, 1.0], [-0.1, -0.05, 1.0]],
+                palms: [80.0, 80.0],
                 high: 0.7,
                 ..stand()
             },
@@ -687,6 +489,7 @@ fn ready() -> Vec<Ready> {
                 arms: [[[0.2, -0.9, 0.5], [-0.15, -0.4, 0.9]], [[-0.18, -1.0, 0.0], [0.0, -1.0, 0.2]]],
                 legs: [[[0.12, -0.1, 1.0], [0.0, -1.0, 0.0]], [[-0.06, -1.0, 0.02], [0.0, -0.12, -1.0]]],
                 feet: [[0.05, -0.05, 1.0], [0.0, -0.9, -0.35]],
+                palms: [80.0, 0.0],
                 high: 0.62,
                 ..stand()
             },
@@ -713,6 +516,8 @@ fn ready() -> Vec<Ready> {
                 face: [0.5, 0.05, 1.0],
                 arms: [[[0.8, 0.05, 0.6], [0.75, 0.08, 0.65]], [[-0.75, -0.8, -0.2], [0.6, -0.75, 0.2]]],
                 legs: [[[0.16, -1.0, 0.1], [0.04, -1.0, -0.06]], [[-0.12, -1.0, -0.02], [-0.03, -1.0, -0.05]]],
+                hands: [Grip::Pointing, Grip::Relaxed],
+                palms: [60.0, 0.0],
                 high: 0.92,
                 ..stand()
             },
@@ -723,6 +528,8 @@ fn ready() -> Vec<Ready> {
             Made {
                 head: [0.08, 1.0, 0.0],
                 arms: [[[0.16, -1.0, 0.0], [0.05, -1.0, 0.2]], [[-0.95, 0.1, 0.2], [-0.15, 1.0, 0.15]]],
+                hands: [Grip::Relaxed, Grip::Open],
+                palms: [0.0, -80.0],
                 ..stand()
             },
         ),
@@ -737,6 +544,7 @@ fn ready() -> Vec<Ready> {
                 arms: [[[0.25, -0.6, 0.75], [-0.1, 0.75, 0.65]], [[-0.25, -0.9, 0.35], [0.35, 0.8, 0.5]]],
                 legs: [[[0.15, -0.85, 0.5], [0.05, -1.0, -0.15]], [[-0.3, -0.9, -0.2], [-0.05, -0.9, -0.45]]],
                 feet: [[0.05, -0.1, 1.0], [-0.6, -0.15, 0.8]],
+                hands: [Grip::Fist; 2],
                 high: 0.86,
                 ..stand()
             },
@@ -753,6 +561,8 @@ fn ready() -> Vec<Ready> {
                 arms: [[[0.5, -0.05, 0.85], [0.1, 0.0, 1.0]], [[-0.6, 0.0, -0.75], [0.55, 0.15, -0.8]]],
                 legs: [[[0.08, 0.0, 1.0], [0.02, 0.0, 1.0]], [[-0.1, 0.62, 0.8], [0.0, -0.75, 0.65]]],
                 feet: [[0.3, 0.9, 0.3], [0.0, -0.05, 1.0]],
+                hands: [Grip::Relaxed; 2],
+                palms: [0.0; 2],
                 high: 0.3,
             },
         ),
@@ -769,7 +579,7 @@ pub fn pose(n: usize) -> (Pose, f32) {
     let (_, around, m) = ready().swap_remove(n);
     let two = |v: [[V; 2]; 2]| v.map(|a| a.map(unit));
     let (hips_to, chest_to) = (unit(m.hips), unit(m.chest));
-    (Pose { hips: [0.0, m.high, 0.0], hips_to, chest_to, back: unit(m.back), head: unit(m.head), face: unit(m.face), arms: two(m.arms), legs: two(m.legs), feet: m.feet.map(unit) }, around)
+    (Pose { hips: [0.0, m.high, 0.0], hips_to, chest_to, back: unit(m.back), head: unit(m.head), face: unit(m.face), arms: two(m.arms), legs: two(m.legs), feet: m.feet.map(unit), hands: m.hands, palms: m.palms }, around)
 }
 
 /// The pose of a person of whom these points are known, seen from the front: 33 in the order
@@ -810,7 +620,7 @@ pub fn copied(points: &[V; 33], seen: &[f32; 33]) -> Pose {
             feet[i] = unit(add(hips_to, mul(side, 0.25)));
         }
     }
-    let mut pose = Pose { hips: [0.0; 3], hips_to, chest_to: across(11, 12, back), back, head, face, arms, legs, feet };
+    let mut pose = Pose { hips: [0.0; 3], hips_to, chest_to: across(11, 12, back), back, head, face, arms, legs, feet, hands: [Grip::default(); 2], palms: [0.0; 2] };
     // Its middle comes to the middle of the picture.
     let p = Figure::new(pose).points();
     let all: Vec<V> = [p.head, p.hips].into_iter().chain([p.hands, p.elbows, p.knees, p.feet, p.toes].into_iter().flatten()).collect();
@@ -931,6 +741,33 @@ mod tests {
             assert_eq!(img.get_pixel(x as u32, y as u32).0[3], 255);
             assert_eq!(img.get_pixel(3, 3).0[3], 0);
         }
+    }
+
+    /// `BODIES=a.png cargo test -p figure bodies -- --ignored`
+    #[test]
+    #[ignore = "writes a picture to look at"]
+    fn bodies() {
+        let f = |shape: f32, build: f32, muscles: f32, age: f32, around: f32| Figure { shape, build, muscles, age, around, ..figure(0) };
+        let mut all = vec![f(0.0, 0.4, 0.5, 1.0, 20.0), f(0.0, 0.4, 1.0, 1.0, 20.0), f(0.0, 0.4, 1.0, 1.0, 200.0), f(1.0, 0.4, 0.5, 1.0, 20.0), f(1.0, 0.9, 0.5, 1.0, 35.0), f(0.5, 0.4, 0.5, 0.0, 20.0)].into_iter().map(|f| (f, Joint::Hips, 700)).collect::<Vec<_>>();
+        for grip in Grip::ALL {
+            let mut f = figure(8);
+            f.pose.hands = [grip; 2];
+            all.push((Figure { above: 10.0, ..f }, Joint::Hand(1), 170));
+        }
+        all.push((figure(4), Joint::Hand(0), 260));
+        let mut out = image::RgbImage::from_pixel(6 * 330, 2 * 660, image::Rgb([60, 60, 66]));
+        for (n, (f, j, wide)) in all.into_iter().enumerate() {
+            let img = f.draw(true);
+            let [x, y] = f.joint(j);
+            let (w, h) = (wide / 2, wide.min(1000));
+            let part = image::imageops::crop_imm(&img, (x as u32).saturating_sub(w / 2), (y as u32).saturating_sub(h / 2).min(1024 - h), w, h).to_image();
+            let part = image::imageops::resize(&part, 330, 660, image::imageops::FilterType::CatmullRom);
+            for (x, y, p) in part.enumerate_pixels() {
+                let at = out.get_pixel_mut(n as u32 % 6 * 330 + x, n as u32 / 6 * 660 + y);
+                (0..3).for_each(|c| at.0[c] = ((p.0[c] as u32 * p.0[3] as u32 + at.0[c] as u32 * (255 - p.0[3] as u32)) / 255) as u8);
+            }
+        }
+        out.save(std::env::var("BODIES").expect("the file in BODIES")).unwrap();
     }
 
     /// `FIGURES=a.png cargo test -p figure all_poses -- --ignored`

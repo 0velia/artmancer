@@ -819,7 +819,15 @@ mod tests {
     #[ignore = "needs a scene"]
     fn flat_of_a_scene() {
         let file = std::path::PathBuf::from(std::env::var("SCENE").expect("the file in SCENE"));
-        Scene::open(&file).unwrap().flat().save(file.with_extension("png")).unwrap();
+        let mut scene = Scene::open(&file).unwrap();
+        // The mannequins as they are drawn now.
+        for l in &mut scene.layers {
+            if let Some(f) = l.figure {
+                l.set_figure(f, true);
+            }
+        }
+        scene.save(&file).unwrap();
+        scene.flat().save(file.with_extension("png")).unwrap();
     }
 
     #[test]

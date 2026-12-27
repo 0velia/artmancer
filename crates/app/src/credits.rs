@@ -59,6 +59,7 @@ const CREDITS: [(&str, &[Credit]); 5] = [
             ("CUTLASS", "NVIDIA", "Fast matrix products", "BSD 3-Clause", "https://github.com/NVIDIA/cutlass"),
             ("Candle", "Hugging Face", "Runs the models in Rust", "MIT or Apache 2.0", "https://github.com/huggingface/candle"),
             ("Diffusers", "Hugging Face", "The code that ours for Qwen Image 2.1, Z-Image and FLUX.2 Klein follows", "Apache 2.0", "https://github.com/huggingface/diffusers"),
+            ("MakeHuman", "The MakeHuman team: Data Collection AB, Joel Palmius, Jonas Hauquier", "The body of the mannequin", "CC0 1.0", "https://github.com/makehumancommunity/makehuman"),
             ("Many Rust packages", "their authors", "Everything below the models and the window", "See the licences folder", "https://crates.io"),
             ("egui", "Emil Ernerfeldt and contributors", "The window and everything in it", "MIT or Apache 2.0", "https://github.com/emilk/egui"),
         ],
