@@ -1550,6 +1550,111 @@ impl Studio {
         }
     }
 
+    /// All that stands in the scene, seen from one side.
+    fn view_from(&mut self, turn: f32, tilt: f32) {
+        let (middle, wide) = self.scene.center();
+        let (w, h) = (self.scene.size.w as f32, self.scene.size.h as f32);
+        let far = (2.3 * wide * self.scene.eye.lens / w.min(h)).max(3.0);
+        self.scene.look(self.scene.eye.looking(middle, far, turn, tilt, [w, h]));
+        if self.camera.is_some() {
+            self.camera = Some(middle);
+        }
+    }
+
+    /// The camera in the upper right corner: a ball to go around with, whose axes are the sides
+    /// to look from, and below it one handle to go aside and one to go nearer.
+    fn gizmo(&mut self, ui: &mut egui::Ui, area: Rect, zoom: f32) {
+        if !self.scene.has_set() && self.scene.layers.iter().all(|l| l.figure.is_none()) {
+            return;
+        }
+        const LONG: f32 = 36.0;
+        let middle = Pos2::new(area.right() - 64.0, area.top() + 64.0);
+        let ball = ui.interact(Rect::from_center_size(middle, Vec2::splat(104.0)), egui::Id::unique("camera ball"), Sense::click_and_drag());
+        let p = ui.painter().clone();
+        p.circle_filled(middle, 52.0, Color32::from_black_alpha(if ball.hovered() || ball.dragged() { 215 } else { 150 }));
+        let eye = self.scene.eye;
+        let mut ends: Vec<_> = [("F", "Front", [0.0, 0.0, 1.0], 0.0, 0.0), ("R", "Right", [1.0, 0.0, 0.0], 90.0, 0.0), ("T", "Top", [0.0, 1.0, 0.0], 0.0, 89.9), ("", "Back", [0.0, 0.0, -1.0], 180.0, 0.0), ("", "Left", [-1.0, 0.0, 0.0], -90.0, 0.0)]
+            .into_iter()
+            .map(|(letter, name, way, turn, tilt)| {
+                let [x, y, near] = eye.points(way);
+                (letter, name, middle + Vec2::new(x, -y) * LONG, near, turn, tilt)
+            })
+            .collect();
+        ends.sort_by(|a, b| a.3.total_cmp(&b.3));
+        let over = ball.hover_pos().filter(|_| !ball.dragged()).and_then(|at| ends.iter().rposition(|e| e.2.distance(at) < 11.0));
+        for (i, (letter, _, at, near, ..)) in ends.iter().enumerate() {
+            let ink = if over == Some(i) { theme::TEXT } else { theme::YELLOW.gamma_multiply(0.62 + 0.38 * near.max(-1.0)) };
+            if letter.is_empty() {
+                p.circle_filled(*at, 7.0, theme::INK);
+                p.circle_stroke(*at, 6.0, Stroke::new(1.5, ink));
+            } else {
+                p.line_segment([middle, *at], Stroke::new(2.0, ink));
+                p.circle_filled(*at, 10.0, ink);
+                p.text(*at, Align2::CENTER_CENTER, letter, FontId::proportional(13.0), theme::INK);
+            }
+        }
+        let chosen = over.map(|i| (ends[i].1, ends[i].4, ends[i].5));
+        let hint = chosen.map_or("Drag to go around the scene. Click on an end to look from there.".to_string(), |c| c.0.to_string());
+        let handle = |ui: &egui::Ui, i: f32, icon, name: &'static str| {
+            let place = Rect::from_center_size(middle + Vec2::new(i * 20.0, 74.0), Vec2::splat(34.0));
+            let r = ui.interact(place, egui::Id::unique(name), Sense::click_and_drag());
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+            let on = r.hovered() || r.dragged();
+            ui.painter().rect_filled(place, 0.0, Color32::from_black_alpha(if on { 215 } else { 150 }));
+            theme::icon(ui.painter(), icon, place.center(), 24.0, if on { theme::TEXT } else { theme::YELLOW });
+            let by = r.drag_delta();
+            r.on_hover_text(name);
+            by
+        };
+        let aside = handle(ui, -1.0, &icons::PAN, "Drag to go aside");
+        let nearer = handle(ui, 1.0, &icons::ZOOM, "Drag up to go nearer, down to go away").y;
+        let around = ball.drag_delta();
+        let clicked = chosen.filter(|_| ball.clicked());
+        ball.on_hover_text(hint);
+        if clicked.is_none() && aside == Vec2::ZERO && nearer == 0.0 && around == Vec2::ZERO {
+            return;
+        }
+        let place = self.camera.unwrap_or_else(|| if self.scene.has_set() { self.scene.center().0 } else { self.start_camera() });
+        let eye = self.scene.eye;
+        if let Some((_, turn, tilt)) = clicked {
+            self.view_from(turn, tilt);
+        } else if aside != Vec2::ZERO {
+            let (new, far) = eye.aside([aside.x / zoom, aside.y / zoom], place);
+            self.scene.look(new);
+            if let Some(c) = &mut self.camera {
+                *c = [place[0] + far[0], place[1] + far[1], place[2] + far[2]];
+            }
+        } else if nearer != 0.0 {
+            self.scene.look(eye.nearer(place, (-nearer * 0.012).exp()));
+        } else {
+            self.scene.look(eye.orbit(place, around.x * 0.9, around.y * 0.7));
+        }
+    }
+
+    /// The camera that makes the image, as it stands in the scene, for whoever looks around.
+    fn show_shot(&self, p: &egui::Painter, to_screen: impl Fn([f32; 2]) -> Pos2) {
+        let (Some(shot), eye) = (self.scene.shot, self.scene.eye) else { return };
+        let (w, h) = (self.scene.size.w as f32, self.scene.size.h as f32);
+        let from = shot.at();
+        let frame = shot.frame([w, h], 0.45);
+        if frame.iter().chain([&from]).any(|c| eye.far(*c) < 0.2) {
+            return;
+        }
+        let on = |v| to_screen(eye.see(v));
+        let (from, frame) = (on(from), frame.map(on));
+        let line = Stroke::new(2.0, theme::YELLOW);
+        p.add(egui::Shape::closed_line(frame.to_vec(), line));
+        for c in frame {
+            p.line_segment([from, c], line);
+        }
+        // Which side is up.
+        let (a, b) = (frame[0], frame[1]);
+        let up = (a - frame[3]) * 0.3;
+        p.add(egui::Shape::convex_polygon(vec![a + (b - a) * 0.3, a + (b - a) * 0.5 + up, a + (b - a) * 0.7], theme::YELLOW, Stroke::NONE));
+        let low = frame.iter().map(|c| c.y).fold(from.y, f32::max);
+        p.text(Pos2::new(frame[2].lerp(frame[3], 0.5).x, low + 6.0), Align2::CENTER_TOP, "Shot", FontId::proportional(13.0), theme::YELLOW);
+    }
+
     /// The buttons of the camera, over the lower edge of the stage.
     fn camera_bar(&mut self, ui: &mut egui::Ui, area: Rect) {
         let looks = self.scene.shot.is_some();
@@ -1573,13 +1678,7 @@ impl Studio {
             }
         });
         if let Some((turn, tilt)) = view {
-            let (middle, wide) = self.scene.center();
-            let (w, h) = (self.scene.size.w as f32, self.scene.size.h as f32);
-            let far = (2.3 * wide * self.scene.eye.lens / w.min(h)).max(3.0);
-            self.scene.look(self.scene.eye.looking(middle, far, turn, tilt, [w, h]));
-            if self.camera.is_some() {
-                self.camera = Some(middle);
-            }
+            self.view_from(turn, tilt);
         }
         if keep {
             (self.scene.shot, self.camera) = (None, None);
@@ -1666,6 +1765,8 @@ impl Studio {
             p.galley(around.min + Vec2::new(10.0, 5.0), text, theme::TEXT);
         }
 
+        self.show_shot(&inside, to_screen);
+        self.gizmo(ui, canvas.intersect(area), zoom);
         if self.camera.is_some() {
             if let Some(at) = ui.ctx().pointer_latest_pos() {
                 self.move_camera(ui, &r, to_scene(at), zoom);
@@ -2052,6 +2153,9 @@ impl Studio {
                 "studio-set-around" => {
                     self.camera = Some(middle);
                     self.scene.look(self.scene.eye.orbit(middle, 55.0, 22.0));
+                }
+                "studio-set-away" => {
+                    self.scene.look(self.scene.eye.orbit(middle, 118.0, 24.0).nearer(middle, 0.42));
                 }
                 "studio-set-top" => {
                     self.camera = Some(middle);
@@ -2687,6 +2791,16 @@ mod tests {
         assert_eq!((s.before.len(), s.scene.layer(who).unwrap().stand), (steps, stand));
         // From there it can still be put elsewhere, and that is a step.
         s.camera = None;
+        // The ball in the corner turns the view, too, and one of its ends is the top.
+        let ball = Pos2::new(canvas.right() - 64.0, canvas.top() + 64.0);
+        let back = |at: Pos2| [(at.x - canvas.min.x) / zoom, (at.y - canvas.min.y) / zoom];
+        let before = s.scene.eye;
+        drag(&mut s, back(ball + Vec2::new(0.0, 42.0)), back(ball + Vec2::new(30.0, 42.0)));
+        assert!(s.scene.eye.turn != before.turn && s.scene.layer(who).unwrap().stand == stand);
+        let [x, y, _] = s.scene.eye.points([0.0, 1.0, 0.0]);
+        let top = back(ball + Vec2::new(x, -y) * 36.0);
+        drag(&mut s, top, top);
+        assert!(s.scene.eye.tilt > 89.0 && s.before.len() == steps);
         let hips = place(&s, Joint::Hips);
         let l = s.scene.layer(who).unwrap().clone();
         s.scene.move_by(&l, [hips[0] - 700.0, 60.0]);

@@ -52,8 +52,18 @@ impl Eye {
         round([v[0], v[1] * c + v[2] * s, v[2] * c - v[1] * s], self.turn)
     }
 
+    /// Where a direction in the world points for this eye: to the right, up, and to the viewer.
+    pub fn points(&self, way: V) -> V {
+        self.inside(way)
+    }
+
+    /// The corners of a picture this large, held up so far in front of the eye.
+    pub fn frame(&self, [w, h]: [f32; 2], far: f32) -> [V; 4] {
+        [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]].map(|p| add(self.at(), mul(self.way(p), far)))
+    }
+
     /// How far in front of the eye a place is.
-    fn far(&self, p: V) -> f32 {
+    pub fn far(&self, p: V) -> f32 {
         -self.inside(sub(p, self.at()))[2]
     }
 
