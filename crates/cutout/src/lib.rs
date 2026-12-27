@@ -6,19 +6,23 @@
 //!
 //! The files are read as they come from Google, and their layers are done one after the other.
 
+mod click;
 mod file;
 mod layers;
 mod mask;
 mod net;
 mod people;
+mod things;
 
 use std::path::Path;
 
 use candle_core::{bail, Result};
 use layers::{Array, Layer};
+pub use click::{Click, Seen};
 pub use mask::{refined, Wanted};
 use net::Net;
 pub use people::{People, Person};
+pub use things::Things;
 
 /// The sides of the picture that the model sees.
 pub const SIDE: usize = 256;

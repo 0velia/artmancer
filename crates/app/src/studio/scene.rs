@@ -36,6 +36,8 @@ pub struct Layer {
     /// The files of the RefMods that show who it becomes, and what it wears.
     pub cast: Option<String>,
     pub wears: Option<String>,
+    /// The file of a LoRA that knows this character, and how strong it is.
+    pub lora: Option<(String, f32)>,
     pub shown: bool,
     pub opacity: f32,
     /// How far its edge fades, in hundredths of the shorter side.
@@ -165,6 +167,27 @@ impl Layer {
         Self { picture: Arc::new(picture), cut, frame: [0, 0, w, h], ..self.clone() }
     }
 
+    /// Other colours for the same picture. What is clear in it stays clear.
+    pub fn repaint(&mut self, new: &image::RgbImage) {
+        let mut picture = (*self.picture).clone();
+        let (w, h) = picture.dimensions();
+        let other = (new.dimensions() != (w, h)).then(|| image::imageops::resize(new, w, h, image::imageops::FilterType::Lanczos3));
+        for (p, n) in picture.pixels_mut().zip(other.as_ref().unwrap_or(new).pixels()) {
+            p.0[..3].copy_from_slice(&n.0);
+        }
+        self.picture = Arc::new(picture);
+    }
+
+    /// For a model to look at: only what can be seen, on grey.
+    pub fn shot(&self, most: u32) -> image::RgbImage {
+        let look = self.small(most).look();
+        image::RgbImage::from_fn(look.width(), look.height(), |x, y| {
+            let [r, g, b, a] = look.get_pixel(x, y).0;
+            let rest = BACK as u32 * (255 - a as u32) / 255;
+            image::Rgb([r, g, b].map(|c| (c as u32 + rest).min(255) as u8))
+        })
+    }
+
     /// Whether both look and lie the same. Pictures are compared by where they are kept.
     pub fn same(&self, other: &Self) -> bool {
         let cut = match (&self.cut, &other.cut) {
@@ -172,7 +195,7 @@ impl Layer {
             (a, b) => a.is_none() && b.is_none(),
         };
         let rest = |l: &Self| (l.id, l.frame, l.place, l.figure, l.shown, l.opacity, l.soft);
-        cut && Arc::ptr_eq(&self.picture, &other.picture) && rest(self) == rest(other) && self.name == other.name && (&self.who, &self.cast, &self.wears) == (&other.who, &other.cast, &other.wears)
+        cut && Arc::ptr_eq(&self.picture, &other.picture) && rest(self) == rest(other) && self.name == other.name && (&self.who, &self.cast, &self.wears, &self.lora) == (&other.who, &other.cast, &other.wears, &other.lora)
     }
 
     /// As it is drawn: cut out, with its soft edge, and each colour times how solid it is.
@@ -233,7 +256,7 @@ impl Default for Scene {
 }
 
 /// What is white in a mask reaches so many pixels further, as with a round brush.
-fn grown(mask: &GrayImage, far: i64) -> GrayImage {
+pub fn grown(mask: &GrayImage, far: i64) -> GrayImage {
     let (w, h) = (mask.width() as i64, mask.height() as i64);
     let mut out = GrayImage::new(mask.width(), mask.height());
     // How far a line reaches at each height of the brush.
@@ -285,6 +308,7 @@ impl Scene {
             who: String::new(),
             cast: None,
             wears: None,
+            lora: None,
             shown: true,
             opacity: 1.0,
             soft: 0.0,
@@ -386,8 +410,8 @@ impl Scene {
         self.size = new;
     }
 
-    /// All layers as one picture.
     /// White where this layer is, and a little around it: room for hair and a coat.
+    /// What lies in front of it stays as it is.
     pub fn around(&self, l: &Layer) -> GrayImage {
         let mut mask = Mask::new(self.size).0;
         let w = mask.width();
@@ -405,9 +429,37 @@ impl Scene {
         image::imageops::invert(&mut out);
         out = grown(&out, gap);
         image::imageops::invert(&mut out);
+        let above: Vec<&Layer> = self.layers.iter().skip_while(|o| o.id != l.id).skip(1).filter(|o| o.shown && o.opacity > 0.5).collect();
+        if !above.is_empty() {
+            let front = GrayImage::from_fn(w, mask.height(), |x, y| {
+                let at = [(x as f32 + 0.5) * step, (y as f32 + 0.5) * step];
+                Luma([if above.iter().any(|o| o.is_at(at)) { 255 } else { 0 }])
+            });
+            // The edge of the new part is soft, and would reach into it.
+            let room = (w.max(mask.height()) as f32 * 0.004).ceil() as i64;
+            out.iter_mut().zip(grown(&front, room).iter()).for_each(|(o, f)| *o = (*o).min(255 - f));
+        }
         out
     }
 
+    /// Something taken out of a picture as a layer of its own, right above it. `mask` has the
+    /// size of the picture.
+    pub fn lift(&mut self, id: u64, mask: &GrayImage) -> Option<u64> {
+        let i = self.layers.iter().position(|l| l.id == id)?;
+        let mut new = self.layers[i].clone();
+        let mut cut = mask.clone();
+        if let Some(old) = &new.cut {
+            cut.iter_mut().zip(old.iter()).for_each(|(c, o)| *c = (*c).min(*o));
+        }
+        new.id = self.new_id();
+        new.name = format!("Out of {}", new.name);
+        new.set_cut(Some(cut));
+        let id = new.id;
+        self.layers.insert(i + 1, new);
+        Some(id)
+    }
+
+    /// All layers as one picture.
     pub fn flat(&self) -> image::RgbImage {
         let (w, h) = (self.size.w as usize, self.size.h as usize);
         let mut out = vec![BACK as f32; w * h * 3];
@@ -475,7 +527,7 @@ impl Scene {
             version: 1,
             name: self.name.clone(),
             size: [self.size.w, self.size.h],
-            layers: self.layers.iter().map(|l| LayerNote { name: l.name.clone(), frame: l.frame, place: l.place, figure: l.figure, who: l.who.clone(), cast: l.cast.clone(), wears: l.wears.clone(), shown: l.shown, opacity: l.opacity, soft: l.soft, cut: l.cut.is_some() }).collect(),
+            layers: self.layers.iter().map(|l| LayerNote { name: l.name.clone(), frame: l.frame, place: l.place, figure: l.figure, who: l.who.clone(), cast: l.cast.clone(), wears: l.wears.clone(), lora: l.lora.clone(), shown: l.shown, opacity: l.opacity, soft: l.soft, cut: l.cut.is_some() }).collect(),
         };
         // The pictures are small already.
         let how = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored).large_file(true);
@@ -532,7 +584,7 @@ impl Scene {
             }
             let id = scene.new_id();
             let (opacity, soft) = (l.opacity.clamp(0.0, 1.0), l.soft.clamp(0.0, 100.0));
-            scene.layers.push(Layer { id, name: l.name, picture: Arc::new(picture), cut: cut.map(Arc::new), frame: l.frame, place: l.place, figure: l.figure, who: l.who, cast: l.cast, wears: l.wears, shown: l.shown, opacity, soft });
+            scene.layers.push(Layer { id, name: l.name, picture: Arc::new(picture), cut: cut.map(Arc::new), frame: l.frame, place: l.place, figure: l.figure, who: l.who, cast: l.cast, wears: l.wears, lora: l.lora.filter(|l| l.1.is_finite()), shown: l.shown, opacity, soft });
         }
         Ok(scene)
     }
@@ -568,6 +620,8 @@ struct LayerNote {
     cast: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     wears: Option<String>,
+    #[serde(default)]
+    lora: Option<(String, f32)>,
     shown: bool,
     opacity: f32,
     soft: f32,
@@ -769,6 +823,34 @@ mod tests {
         let at = |x: u32, y: u32| mask.get_pixel(x, y).0[0];
         assert_eq!((at(500, 700), at(500, 300), at(370, 500), at(630, 500)), (255, 255, 255, 255));
         assert_eq!((at(340, 500), at(660, 500), at(500, 40), at(500, 960)), (0, 0, 0, 0));
+    }
+
+    #[test]
+    fn what_is_in_front_stays() {
+        let mut s = Scene { size: Size { w: 1000, h: 1000 }, ..Default::default() };
+        let square = |side: u32| RgbaImage::from_pixel(side, side, Rgba([90, 90, 90, 255]));
+        let at = |x: f32| Place { at: [x, 500.0], scale: 1.0, turn: 0.0, flip: false };
+        let (behind, body, sword) = (s.add("B".into(), square(900)), s.add("M".into(), square(300)), s.add("S".into(), square(100)));
+        s.layer_mut(behind).unwrap().place = at(500.0);
+        s.layer_mut(body).unwrap().place = at(500.0);
+        s.layer_mut(sword).unwrap().place = at(600.0);
+        let mask = s.around(s.layer(body).unwrap());
+        assert_eq!((mask.get_pixel(450, 500).0[0], mask.get_pixel(600, 500).0[0], mask.get_pixel(600, 400).0[0]), (255, 0, 255));
+        s.layer_mut(sword).unwrap().shown = false;
+        assert_eq!(s.around(s.layer(body).unwrap()).get_pixel(600, 500).0[0], 255);
+    }
+
+    #[test]
+    fn a_thing_becomes_a_layer_of_its_own() {
+        let mut s = Scene { size: Size { w: 400, h: 400 }, ..Default::default() };
+        let id = s.add("Street".into(), RgbaImage::from_pixel(400, 400, Rgba([10, 20, 30, 255])));
+        s.add("Top".into(), RgbaImage::from_pixel(40, 40, Rgba([1, 1, 1, 255])));
+        let new = s.lift(id, &GrayImage::from_fn(400, 400, |x, y| Luma([if x > 300 && y > 300 { 255 } else { 0 }]))).unwrap();
+        s.layer_mut(id).unwrap().repaint(&image::RgbImage::from_pixel(200, 200, image::Rgb([200, 0, 0])));
+        assert_eq!(s.layers.iter().map(|l| l.id).collect::<Vec<_>>()[..2], [id, new]);
+        // It stays where it was, and the picture behind it is another one now.
+        assert!(s.layer(new).unwrap().is_at([350.0, 350.0]) && !s.layer(new).unwrap().is_at([200.0, 200.0]));
+        assert_eq!((s.layer(id).unwrap().picture.get_pixel(350, 350).0, s.layer(new).unwrap().picture.get_pixel(350, 350).0), ([200, 0, 0, 255], [10, 20, 30, 255]));
     }
 
     #[test]

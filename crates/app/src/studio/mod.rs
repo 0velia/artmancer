@@ -2,6 +2,7 @@
 //! image of it. The idea to compose first and to blend later is Pixaroma's (Image Composer,
 //! MIT) and VNCCS's (UniCanvas, MIT). The code is our own.
 
+mod poses;
 mod scene;
 
 use std::collections::BTreeMap;
@@ -31,6 +32,7 @@ use crate::sizes::{self, Size};
 use crate::store;
 use crate::theme;
 use crate::worker;
+use poses::Cards;
 use scene::{Layer, Scene};
 
 /// How many times one can go back.
@@ -86,6 +88,50 @@ pub struct Blend {
     pub light: Light,
     /// All that can be given to a mannequin.
     pub refmods: Vec<RefMod>,
+    /// The LoRAs for the model in use.
+    pub loras: Vec<Lora>,
+    /// The one from the Character panel, in words.
+    pub person: String,
+}
+
+pub struct Lora {
+    pub path: PathBuf,
+    pub name: String,
+    /// What to say so that it does something.
+    pub triggers: Vec<String>,
+}
+
+impl Lora {
+    /// How a scene names it.
+    fn file(&self) -> String {
+        refmods::file_name(&self.path)
+    }
+}
+
+/// The words, the pictures and the LoRAs with their strengths.
+type Anew = (String, Vec<PathBuf>, Vec<(PathBuf, f64)>);
+
+/// Something is taken out of the picture of a layer, and the model paints what was behind it.
+pub struct Fill {
+    pub words: String,
+    pub picture: PathBuf,
+    pub painted: Painted,
+}
+
+const FILL: &str = "Something was taken out of <image_1>, and the flat grey shape is the hole it left. Fill the hole with what is behind it: go on with the background from all around it, with the same lines, surfaces, light, sharpness and grain. Nobody and nothing new stands there. No grey is left, and everything else stays as it is.";
+/// How far around a thing its background is made new, too: its shadow and the last of its edge.
+const HOLE: f32 = 0.012;
+/// What a picture for the model has at most on its longer side.
+const SHOT: u32 = 1536;
+const FRESH: &str = "Make one new image, a real scene in which all of this comes together:";
+const FRESH_KEEP: &str = "People keep their faces, hair, bodies and clothes, and things keep their shape and colours. But everything has a new place, a new pose and a new angle that fit the scene, in one light for all. Flat grey around something means nothing and doesn't appear. It is no collage.";
+
+/// What the painting window is open for.
+#[derive(Clone, Copy, PartialEq)]
+enum Why {
+    Cut,
+    /// It goes away, or it becomes a layer of its own.
+    Take { lift: bool },
 }
 
 /// What is asked of the model that blends.
@@ -152,6 +198,8 @@ pub struct Role {
     pub words: String,
     /// Those of the RefMods, after the image itself.
     pub pictures: Vec<PathBuf>,
+    /// Only for this one.
+    pub lora: Option<(PathBuf, f64)>,
     pub painted: Painted,
 }
 
@@ -177,6 +225,8 @@ fn role(words: &str, whom: Option<Whom>, faces: usize, whole: bool, clothes: usi
         let all = list(2, faces);
         let same = if faces > 1 { " These are pictures of one and the same person." } else { "" };
         format!("Replace the person in the middle of <image_1> with the {who} shown in {all}.{same} {KEPT} The new person must be recognised at once: the same face, the same sex and age, the same hair in colour, length and curls, the same skin{} as in {all}.", if whole { ", body and clothes" } else { " and body" })
+    } else if clothes == 0 {
+        format!("Replace the person in the middle of <image_1> with somebody else. {KEPT}")
     } else {
         format!("Change only the clothes of the person in the middle of <image_1>. {KEPT} The person stays the same.")
     };
@@ -271,7 +321,13 @@ pub struct Studio {
     finder: Option<(u64, Masks)>,
     /// Looks for people in the picture of a layer, or in a photo for this mannequin.
     poses: Option<(u64, Poses)>,
-    painter: Option<(u64, Painter)>,
+    painter: Option<(u64, Painter, Why)>,
+    cards: Cards,
+    /// What the model should fill next, and the layer it does that for.
+    fill: Option<Fill>,
+    filling: Option<u64>,
+    /// The layers only show who and what is in a new scene.
+    pub fresh: bool,
     made: Option<Made>,
     /// The last scene was asked for.
     began: bool,
@@ -342,21 +398,111 @@ impl Studio {
     }
 
     /// What is changed afterwards, one after the other.
-    pub fn roles(&self, refmods: &[RefMod]) -> Result<Vec<Role>, String> {
+    pub fn roles(&self, refmods: &[RefMod], loras: &[Lora]) -> Result<Vec<Role>, String> {
         let mut all = Vec::new();
         for (i, (l, _)) in mannequins(&self.scene).into_iter().enumerate() {
             let (cast, wears) = (of_file(&l.cast, refmods), of_file(&l.wears, refmods));
             let get = |r: Option<&RefMod>, most, name: &str| r.map_or(Ok((Vec::new(), true)), |r| views(r, most, &format!("{i}-{name}")));
             let ((mut pictures, whole), (clothes, _)) = (get(cast, VIEWS, "who")?, get(wears, 1, "wears")?);
-            if pictures.is_empty() && clothes.is_empty() {
+            let lora = l.lora.as_ref().and_then(|(file, strength)| Some((loras.iter().find(|o| o.file() == *file)?, *strength as f64)));
+            if pictures.is_empty() && clothes.is_empty() && lora.is_none() {
                 continue;
             }
             let own = l.who.trim().trim_end_matches('.');
+            // Its trigger words are what a LoRA listens to.
+            let own = &lora.iter().flat_map(|(l, _)| l.triggers.iter().map(String::as_str)).chain(Some(own).filter(|o| !o.is_empty())).collect::<Vec<_>>().join(", ");
             let words = role(own, cast.and_then(|r| r.whom), pictures.len(), whole && clothes.is_empty() && own.is_empty(), clothes.len());
             pictures.extend(clothes);
-            all.push(Role { words, pictures, painted: Painted { mask: Mask(self.scene.around(l)), soft: 6.0, close: true, alone: true } });
+            all.push(Role { words, pictures, lora: lora.map(|(l, strength)| (l.path.clone(), strength)), painted: Painted { mask: Mask(self.scene.around(l)), soft: 6.0, close: true, alone: true } });
         }
         Ok(all)
+    }
+
+    /// For a new scene: what to ask, the pictures it is about, and the LoRAs of its mannequins.
+    pub fn anew(&self, by: &Blend, most: usize) -> Result<Anew, String> {
+        let words = self.words.split_whitespace().collect::<Vec<_>>().join(" ");
+        if words.is_empty() {
+            return Err("Write below what happens in the new scene. The layers only show who and what is in it.".into());
+        }
+        let (mut shown, mut others, mut pictures, mut loras) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for (i, l) in self.scene.layers.iter().filter(|l| l.shown && l.opacity > 0.0).enumerate() {
+            let who = l.who.trim().trim_end_matches('.');
+            if l.figure.is_none() {
+                let file = store::home().join(format!("user/scene-part-{i}.png"));
+                let img = l.shot(SHOT);
+                std::fs::create_dir_all(store::home().join("user")).map_err(|e| e.to_string())?;
+                store::write_png(&file, &img, img.width(), img.height(), "", "", "").map_err(|e| e.to_string())?;
+                pictures.push(file);
+                let what = if i == 0 && l.cut.is_none() { "the place" } else { "what is shown" };
+                shown.push(format!("{what} in <image_{}> ({})", pictures.len(), l.name.trim()));
+                continue;
+            }
+            let mut who = who.to_string();
+            if let Some((lora, strength)) = l.lora.as_ref().and_then(|(f, s)| Some((by.loras.iter().find(|o| o.file() == *f)?, *s))) {
+                loras.push((lora.path.clone(), strength as f64));
+                who = lora.triggers.iter().cloned().chain(Some(who).filter(|w| !w.is_empty())).collect::<Vec<_>>().join(", ");
+            }
+            let mut picture = |file: &Option<String>, what: &str| -> Result<Option<String>, String> {
+                let Some(r) = of_file(file, &by.refmods) else { return Ok(None) };
+                pictures.extend(views(r, 1, &format!("{i}-{what}"))?.0);
+                Ok(Some(format!("<image_{}>", pictures.len())))
+            };
+            let (cast, wears) = (picture(&l.cast, "who")?, picture(&l.wears, "wears")?);
+            let mut text = match (&cast, who.is_empty()) {
+                (Some(p), true) => format!("the person in {p}"),
+                (Some(p), false) => format!("the person in {p} ({who})"),
+                (None, false) => who,
+                (None, true) => "a person".into(),
+            };
+            if let Some(p) = wears {
+                text += &format!(", who wears the clothes shown in {p}");
+            }
+            others.push(text);
+        }
+        if pictures.is_empty() && others.is_empty() {
+            return Err("All layers are hidden. Show at least one.".into());
+        }
+        if pictures.len() > most {
+            return Err(format!("This model takes at most {most} pictures for a new scene, and there are {}. Hide some layers with their eye.", pictures.len()));
+        }
+        shown.extend(others);
+        Ok((format!("{FRESH} {}. {FRESH_KEEP} {words}", shown.join("; ")), pictures, loras))
+    }
+
+    /// What is to be filled next, if something is.
+    pub fn next_fill(&mut self) -> Option<Fill> {
+        self.fill.take()
+    }
+
+    /// The last image did not come.
+    pub fn failed(&mut self) {
+        self.filling = None;
+    }
+
+    /// Takes the painted part out of the picture of a layer.
+    fn take_out(&mut self, id: u64, mask: GrayImage, lift: bool) {
+        let Some(l) = self.scene.layer(id) else { return };
+        let (w, h) = l.picture.dimensions();
+        let far = (mask.width().max(mask.height()) as f32 * HOLE).ceil() as i64;
+        let hole = scene::grown(&GrayImage::from_fn(mask.width(), mask.height(), |x, y| image::Luma([if mask.get_pixel(x, y).0[0] > 60 { 255 } else { 0 }])), far);
+        let mut picture = rgb(&l.picture);
+        for (x, y, p) in picture.enumerate_pixels_mut() {
+            if hole.get_pixel(x * hole.width() / w, y * hole.height() / h).0[0] > 0 {
+                p.0 = [scene::BACK; 3];
+            }
+        }
+        let file = store::home().join("user/scene-hole.png");
+        let done = std::fs::create_dir_all(store::home().join("user")).map_err(|e| e.to_string()).and_then(|()| store::write_png(&file, &picture, w, h, "", "", "").map_err(|e| e.to_string()));
+        if let Err(e) = done {
+            self.problem = Some(format!("The image could not be written: {e}"));
+            return;
+        }
+        if lift {
+            let whole = if mask.dimensions() == (w, h) { mask } else { image::imageops::resize(&mask, w, h, image::imageops::FilterType::Triangle) };
+            self.picked = self.scene.lift(id, &whole).or(self.picked);
+        }
+        self.fill = Some(Fill { words: FILL.into(), picture: file, painted: Painted { mask: Mask(hole), soft: 5.0, close: true, alone: false } });
+        self.filling = Some(id);
     }
 
     /// The scene as a file, for the model.
@@ -369,6 +515,14 @@ impl Studio {
     }
 
     pub fn made(&mut self, texture: TextureHandle, file: Option<PathBuf>) {
+        if let Some(id) = self.filling.take() {
+            match (file.ok_or("it was not saved".to_string()).and_then(|f| gallery::open(&f).map_err(|e| e.to_string())), self.scene.layer_mut(id)) {
+                (Ok(img), Some(l)) => l.repaint(&img.into_rgb8()),
+                (Err(e), _) => self.problem = Some(format!("The new image can't be read: {e}")),
+                (_, None) => {}
+            }
+            return;
+        }
         self.made = Some(Made { texture, file });
     }
 
@@ -454,9 +608,13 @@ impl Studio {
         }
         self.tend_finder(ctx);
         self.tend_poses(ctx);
-        if let Some((id, mut painter)) = self.painter.take() {
+        if let Some((id, mut painter, why)) = self.painter.take() {
             if painter.show(ctx) {
-                self.painter = Some((id, painter));
+                self.painter = Some((id, painter, why));
+            } else if let Why::Take { lift } = why {
+                if let Some(p) = painter.done().1 {
+                    self.take_out(id, p.mask.0, lift);
+                }
             } else {
                 let mask = painter.done().1.map(|p| p.mask.0);
                 if let Some(l) = self.scene.layer_mut(id) {
@@ -616,10 +774,28 @@ impl Studio {
         }
     }
 
-    fn cut_by_hand(&mut self, ctx: &Context) {
+    /// Whatever stands out in the picture stays.
+    fn cut_background(&mut self, ctx: &Context) {
         if let Some(l) = self.picked.and_then(|id| self.scene.layer(id)) {
-            let old = l.cut.as_ref().map(|c| GrayImage::clone(c));
-            self.painter = Some((l.id, Painter::choosing(ctx, rgb(&l.picture), old, "Paint over what stays. The rest is cut away, and can come back.")));
+            self.problem = None;
+            self.finder = Some((l.id, Masks::things(ctx, rgb(&l.picture))));
+        }
+    }
+
+    /// `click`: whole things are chosen with a click, to begin with.
+    fn cut_by_hand(&mut self, ctx: &Context, click: bool) {
+        if let Some(l) = self.picked.and_then(|id| self.scene.layer(id)) {
+            let old = l.cut.as_ref().filter(|_| !click).map(|c| GrayImage::clone(c));
+            let task = if click { "Click on everything that stays. The rest is cut away, and can come back." } else { "Paint over what stays. The rest is cut away, and can come back." };
+            let painter = Painter::choosing(ctx, rgb(&l.picture), old, task);
+            self.painter = Some((l.id, if click { painter.clicking() } else { painter }, Why::Cut));
+        }
+    }
+
+    fn choose_to_take(&mut self, ctx: &Context, lift: bool) {
+        if let Some(l) = self.picked.and_then(|id| self.scene.layer(id)) {
+            let task = if lift { "Click on what gets a layer of its own. When you are done, the model paints what was behind it." } else { "Click on everybody and everything that should go. When you are done, the model paints what was behind." };
+            self.painter = Some((l.id, Painter::choosing(ctx, rgb(&l.picture), None, task).clicking(), Why::Take { lift }));
         }
     }
 
@@ -728,12 +904,12 @@ impl Studio {
         self.keys(ui.ctx());
         let part = |name: &'static str, rect: Rect| UiBuilder::new().id_salt(name).max_rect(rect);
         let tools = Rect::from_min_size(area.min, Vec2::new(TOOLS, area.height() - WORDS));
-        ui.scope_builder(part("studio tools", tools), |ui| self.tools(ui));
+        ui.scope_builder(part("studio tools", tools), |ui| self.tools(ui, making.is_some()));
         let right = Rect::from_min_max(Pos2::new(area.right() - LAYERS, area.top()), Pos2::new(area.right(), go.top() - 18.0));
         ui.painter().rect_filled(right, 0.0, theme::PANEL);
         ui.scope_builder(part("studio layers", right.shrink2(Vec2::new(16.0, 14.0))), |ui| {
             ui.shrink_clip_rect(right);
-            self.panel(ui, &by.refmods);
+            self.panel(ui, by);
         });
         let mut stage = Rect::from_min_max(Pos2::new(tools.right() + 16.0, area.top()), Pos2::new(right.left() - 20.0, area.bottom() - WORDS - 16.0));
         // Ours first: the notice may be about something older.
@@ -770,7 +946,10 @@ impl Studio {
                         }
                     }
                 });
-                if now.is_klein() {
+                ui.add_space(12.0);
+                let ways = [(false, "Blend", "Everything keeps its place, its size and its pose"), (true, "New scene", "The layers only show who and what is in it. Your words say what happens, and everything gets a new place, pose and angle.")];
+                self.fresh = choices(ui, self.fresh, &ways).unwrap_or(self.fresh);
+                if now.is_klein() && !self.fresh {
                     ui.add_space(12.0);
                     ui.label(theme::muted("Light").size(14.5));
                     let all = [
@@ -781,7 +960,7 @@ impl Studio {
                     by.light = choices(ui, by.light, &all).unwrap_or(by.light);
                 }
             });
-            let edit = egui::TextEdit::multiline(&mut self.words).hint_text("If you like, say what it is: two friends on a rainy neon street at night, a photograph").font(FontId::proportional(16.0)).desired_width(f32::INFINITY).desired_rows(3).margin(egui::Margin::symmetric(12, 8));
+            let edit = egui::TextEdit::multiline(&mut self.words).hint_text(if self.fresh { "Say what happens: Petunia drinks coffee in the old car, seen from behind, a photograph" } else { "If you like, say what it is: two friends on a rainy neon street at night, a photograph" }).font(FontId::proportional(16.0)).desired_width(f32::INFINITY).desired_rows(3).margin(egui::Margin::symmetric(12, 8));
             ui.add(edit);
         });
     }
@@ -828,7 +1007,7 @@ impl Studio {
         }
     }
 
-    fn tools(&mut self, ui: &mut egui::Ui) {
+    fn tools(&mut self, ui: &mut egui::Ui, busy: bool) {
         ui.spacing_mut().item_spacing.y = 6.0;
         let ctx = ui.ctx().clone();
         if tool(ui, &icons::LOAD, "Add image", "Pictures from your computer, each as a layer. You can also drop them on the window.", true).clicked() {
@@ -844,11 +1023,15 @@ impl Studio {
         let cut = tool(ui, &icons::SCISSORS, "Cut out", "Keeps a part of the layer and hides the rest", ready && picture && self.finder.is_none());
         if ready && picture {
             let mut wanted = None;
-            let mut hand = false;
+            let (mut hand, mut click, mut things) = (false, false, false);
             let whole = self.picked.and_then(|id| self.scene.layer(id)).is_some_and(|l| l.cut.is_some());
             let mut back = false;
             Popup::menu(&cut).align(egui::RectAlign::RIGHT_START).gap(8.0).show(|ui| {
-                ui.set_width(170.0);
+                ui.set_width(190.0);
+                let more = if finder::things_ready() { "" } else { " The first time, it fetches a small model (BiRefNet, 178 MB), free for any use." };
+                things = ui.button("Remove background").on_hover_text(format!("Keeps whatever stands out, a person or a thing. Takes some seconds.{more}")).clicked();
+                click = ui.button("Click on it…").on_hover_text("Keeps what you click on").clicked();
+                ui.separator();
                 for (what, name) in CUTS {
                     if ui.button(name).clicked() {
                         wanted = Some(what);
@@ -863,11 +1046,30 @@ impl Studio {
             if let Some(w) = wanted {
                 self.cut_out(&ctx, w);
             }
-            if hand {
-                self.cut_by_hand(&ctx);
+            if things {
+                self.cut_background(&ctx);
+            }
+            if hand || click {
+                self.cut_by_hand(&ctx, click);
             }
             if let (true, Some(l)) = (back, self.picked.and_then(|id| self.scene.layer_mut(id))) {
                 l.set_cut(None);
+            }
+        }
+        let take = tool(ui, &icons::ERASER, "Take out", "Removes people or things from the image, and paints what was behind them", ready && picture && !busy);
+        if ready && picture && !busy {
+            let mut how = None;
+            Popup::menu(&take).align(egui::RectAlign::RIGHT_START).gap(8.0).show(|ui| {
+                ui.set_width(190.0);
+                if ui.button("Remove it…").on_hover_text("Click on what should go, and the background closes behind it").clicked() {
+                    how = Some(false);
+                }
+                if ui.button("Give it its own layer…").on_hover_text("Then you can move it, and the background is whole behind it").clicked() {
+                    how = Some(true);
+                }
+            });
+            if let Some(lift) = how {
+                self.choose_to_take(&ctx, lift);
             }
         }
         if tool(ui, &icons::FLIP, "Flip", "Left becomes right", ready).clicked() {
@@ -897,7 +1099,7 @@ impl Studio {
         self.add_files(ctx, files.unwrap_or_default());
     }
 
-    fn panel(&mut self, ui: &mut egui::Ui, refmods: &[RefMod]) {
+    fn panel(&mut self, ui: &mut egui::Ui, by: &Blend) {
         let head = |ui: &mut egui::Ui, text: &str| {
             let text = theme::heavy(ui.painter(), text, 17.0, theme::YELLOW);
             let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), Sense::hover());
@@ -916,7 +1118,7 @@ impl Studio {
         });
         // The choices for one layer stay in sight below the list.
         let below = match self.picked.and_then(|id| self.scene.layer(id)) {
-            Some(l) if l.figure.is_some() => 460.0,
+            Some(l) if l.figure.is_some() => 500.0,
             Some(_) => 246.0,
             None => 0.0,
         };
@@ -930,7 +1132,7 @@ impl Studio {
         let (mut rough, mut photo, mut people) = (false, false, false);
         let free = self.poses.is_none();
         egui::ScrollArea::vertical().id_salt("choices for a layer").auto_shrink([false, true]).show(ui, |ui| {
-            (rough, photo) = figure_choices(ui, l, refmods);
+            (rough, photo) = figure_choices(ui, l, by, &mut self.cards, &mut self.problem);
             layer_choices(ui, l);
             if l.figure.is_none() {
                 ui.add_space(6.0);
@@ -1353,6 +1555,25 @@ impl Studio {
             l.place.at = [w as f32 * 0.33, h as f32 - l.sides()[1] * l.place.scale / 2.0];
             self.cut_out(ctx, Wanted::People);
         }
+        if mode == "studio-things" {
+            // Something lies in front of a mannequin.
+            let (pose, around) = figure::pose(0);
+            let id = self.scene.add_figure("Mannequin".into(), Figure { around, ..Figure::new(pose) });
+            self.scene.put(id, 1);
+            self.cut_background(ctx);
+        }
+        if mode == "studio-take" {
+            self.picked = self.scene.layers.first().map(|l| l.id);
+            self.choose_to_take(ctx, false);
+            if let Some((_, painter, _)) = &mut self.painter {
+                painter.demo_click(ctx, [0.5, 0.6]);
+            }
+        }
+        if mode == "studio-poses" {
+            let (pose, around) = figure::pose(3);
+            self.picked = Some(self.scene.add_figure("Mannequin".into(), Figure { around, ..Figure::new(pose) }));
+            self.cards.open = true;
+        }
         self.settled = self.scene.clone();
         self.changed = Some(Instant::now());
     }
@@ -1399,31 +1620,28 @@ fn layer_choices(ui: &mut egui::Ui, l: &mut Layer) {
 }
 
 /// Who a mannequin is and what it does. Says whether it was drawn again, quickly.
-/// One of the user's own of this kind, or none.
-fn refmod_choice(ui: &mut egui::Ui, name: &str, kind: Kind, now: &mut Option<String>, refmods: &[RefMod], hint: &str) {
-    let all: Vec<&RefMod> = refmods.iter().filter(|r| r.kind == kind).collect();
+/// One of these, by the file it is kept in, or none.
+fn one_of(ui: &mut egui::Ui, name: &str, now: &mut Option<String>, all: &[(String, &str)], none: &str, hint: &str) {
     choice(ui, name, |ui| {
         if all.is_empty() && now.is_none() {
-            ui.label(theme::muted("None yet")).on_hover_text("Make one from a few pictures of a character: Canvas, REFMODS");
+            ui.label(theme::muted("None yet")).on_hover_text(none);
             return;
         }
-        let picked = now.as_ref().map(|n| all.iter().find(|r| refmods::file_name(&r.file) == *n));
-        let words = match picked {
+        let words = match now.as_ref().map(|n| all.iter().find(|a| a.0 == *n)) {
             None => "None",
-            Some(None) => "Not there any more",
-            Some(Some(r)) => r.name.trim(),
+            Some(None) => "Not there",
+            Some(Some(a)) => a.1,
         };
         let button = dropdown(ui, words, theme::TEXT).on_hover_text(hint);
         Popup::menu(&button).align(egui::RectAlign::BOTTOM_START).gap(6.0).show(|ui| {
-            ui.set_width(200.0);
+            ui.set_width(220.0);
             egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
                 if choice_row(ui, "None", "", now.is_none()).clicked() {
                     *now = None;
                 }
-                for r in all {
-                    let file = refmods::file_name(&r.file);
-                    if choice_row(ui, r.name.trim(), "", now.as_ref() == Some(&file)).clicked() {
-                        *now = Some(file);
+                for (file, name) in all {
+                    if choice_row(ui, name, "", now.as_ref() == Some(file)).clicked() {
+                        *now = Some(file.clone());
                     }
                 }
             });
@@ -1431,46 +1649,52 @@ fn refmod_choice(ui: &mut egui::Ui, name: &str, kind: Kind, now: &mut Option<Str
     });
 }
 
-/// Whether it changed, and whether a photo was asked for.
-fn figure_choices(ui: &mut egui::Ui, l: &mut Layer, refmods: &[RefMod]) -> (bool, bool) {
+fn refmod_choice(ui: &mut egui::Ui, name: &str, kind: Kind, now: &mut Option<String>, refmods: &[RefMod], hint: &str) {
+    let all: Vec<_> = refmods.iter().filter(|r| r.kind == kind).map(|r| (refmods::file_name(&r.file), r.name.trim())).collect();
+    one_of(ui, name, now, &all, "Make one from a few pictures of a character: Canvas, REFMODS", hint);
+}
+
+/// Who a mannequin is and what it does. Says whether it was drawn again, quickly, and whether a
+/// photo was asked for.
+fn figure_choices(ui: &mut egui::Ui, l: &mut Layer, by: &Blend, cards: &mut Cards, problem: &mut Option<String>) -> (bool, bool) {
+    let refmods = &by.refmods;
     let Some(old) = l.figure else { return (false, false) };
     let mut f = old;
     let mut photo = false;
     choice(ui, "Who", |ui| {
-        let edit = egui::TextEdit::singleline(&mut l.who).hint_text(if l.cast.is_some() { "smiling, in a red jacket" } else { "a man in a red jacket" }).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(8, 6));
-        ui.add(edit).on_hover_text("Who it becomes in the image. Clothes and hair, too.");
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let ready = !by.person.is_empty();
+            let hint = if ready { format!("Take the one from your Character panel: {}", by.person) } else { "In Canvas, the Character panel (Ctrl+K) describes a person. This button brings those words here.".into() };
+            if ui.add_enabled_ui(ready, |ui| icon_button(ui, &hint, &icons::HUMAN)).inner.clicked() {
+                l.who = by.person.clone();
+            }
+            let hint = if l.cast.is_some() { "smiling, in a red jacket" } else { "a man in a red jacket" };
+            let edit = egui::TextEdit::singleline(&mut l.who).hint_text(hint).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(8, 6));
+            ui.add(edit).on_hover_text("Who it becomes in the image. Clothes and hair, too.");
+        });
     });
     refmod_choice(ui, "RefMod", Kind::Character, &mut l.cast, refmods, "One of your characters, whom it becomes. That takes one more step after the blend. FLUX.2 Klein keeps the pose best, Qwen Image likes to turn the face to the viewer.");
     if l.wears.is_some() || refmods.iter().any(|r| r.kind == Kind::Clothing) {
         refmod_choice(ui, "Wears", Kind::Clothing, &mut l.wears, refmods, "Clothes from one of your RefMods");
     }
+    let mut lora = l.lora.as_ref().map(|l| l.0.clone());
+    let all: Vec<_> = by.loras.iter().map(|l| (l.file(), l.name.as_str())).collect();
+    one_of(ui, "LoRA", &mut lora, &all, "LoRAs for the model you blend with appear here", "A LoRA of a character, only for this mannequin. Its trigger words from Canvas come along. That takes one more step after the blend.");
+    if lora != l.lora.as_ref().map(|l| l.0.clone()) {
+        l.lora = lora.map(|file| (file, 1.0));
+    }
+    if let Some((_, strength)) = &mut l.lora {
+        slide(ui, "Strength", egui::Slider::new(strength, 0.0..=2.0).step_by(0.05).fixed_decimals(2).clamping(egui::SliderClamping::Never), "How strong the LoRA is. 1 is the usual strength.");
+    }
     choice(ui, "Pose", |ui| {
-        let names = figure::poses();
-        let now = (0..names.len()).find(|n| figure::pose(*n).0 == f.pose);
-        let mut new = None;
-        let button = ui.scope(|ui| {
-            ui.set_max_width(170.0);
-            dropdown(ui, now.map_or("Your own", |n| names[n]), theme::TEXT)
-        });
-        Popup::menu(&button.inner).align(egui::RectAlign::BOTTOM_START).gap(6.0).show(|ui| {
-            ui.set_width(180.0);
-            for (n, name) in names.iter().enumerate() {
-                if choice_row(ui, name, "", now == Some(n)).clicked() {
-                    new = Some(n);
-                }
-            }
-            ui.separator();
-            photo = choice_row(ui, "From a photo…", "", false).on_hover_text("Finds the person in a photo and takes over the pose").clicked();
-        });
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if icon_button(ui, "Another pose", &icons::DICE).clicked() {
-                let n = crate::app::new_seed() as usize % (names.len() - 1);
-                new = Some(if Some(n) == now { names.len() - 1 } else { n });
-            }
-        });
-        if let Some(n) = new {
-            (f.pose, f.around) = figure::pose(n);
+        let name = cards.called(&f).unwrap_or("Your own").to_string();
+        let button = dropdown(ui, &name, theme::TEXT).on_hover_text("Pose cards: choose one, or save this pose as one");
+        let (card, wants_photo, trouble) = cards.show(ui, &button, &f);
+        photo = wants_photo;
+        if let Some(card) = card {
+            f = card.on(f);
         }
+        *problem = trouble.or(problem.take());
     });
     slide(ui, "Turn", egui::Slider::new(&mut f.around, -180.0..=180.0).suffix("°").max_decimals(0), "Turns the figure around");
     slide(ui, "Above", egui::Slider::new(&mut f.above, -80.0..=80.0).suffix("°").max_decimals(0), "Seen from above, or from below");
@@ -1603,7 +1827,7 @@ mod tests {
         }
         let first = s.wish(Family::Klein9, Light::Own, &shelf.all);
         assert!(first.ends_with("on the left is a man. The mannequin on the right is a woman."), "{first}");
-        let roles = s.roles(&shelf.all).unwrap();
+        let roles = s.roles(&shelf.all, &[]).unwrap();
         std::fs::remove_dir_all(dir).unwrap();
         let [bram, petunia] = &roles[..] else { panic!("{}", roles.len()) };
         assert_eq!((bram.pictures.len(), petunia.pictures.len()), (3, 1));
@@ -1628,7 +1852,7 @@ mod tests {
         let shelf = refmods::Shelf::new(std::env::var("REFMODS").expect("the folder in REFMODS").into());
         let s = Studio { scene: Scene::open(&file).unwrap(), ..Default::default() };
         println!("{}", s.wish(Family::Klein9, Light::Natural, &shelf.all));
-        for (n, r) in s.roles(&shelf.all).unwrap().into_iter().enumerate() {
+        for (n, r) in s.roles(&shelf.all, &[]).unwrap().into_iter().enumerate() {
             println!("{}\n{:?}", r.words, r.pictures);
             r.painted.mask.0.save(file.with_file_name(format!("{}-{}.png", file_stem(&file), n + 1))).unwrap();
         }
@@ -1636,6 +1860,82 @@ mod tests {
 
     fn file_stem(file: &Path) -> String {
         file.file_stem().unwrap_or_default().to_string_lossy().into_owned()
+    }
+
+    /// What the model gets for taking things out: PICTURE, and AT with a click for each, as
+    /// "0.5 0.6;0.2 0.4". Writes PICTURE.hole.png and PICTURE.mask.png, and prints the words.
+    #[test]
+    #[ignore]
+    fn hole_of_a_picture() {
+        let env = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name}"));
+        let file = env("PICTURE");
+        let picture = gallery::open(Path::new(&file)).unwrap().into_rgba8();
+        let click = cutout::Click::open(Path::new(&env("CLICK"))).unwrap();
+        let seen = click.look(&rgb(&picture)).unwrap();
+        let mut mask = GrayImage::new(picture.width(), picture.height());
+        for at in env("AT").split(';') {
+            let p: Vec<f32> = at.split_whitespace().map(|n| n.parse().unwrap()).collect();
+            let one = cutout::refined(&rgb(&picture), &click.mask(&seen, &[([p[0], p[1]], true)]).unwrap());
+            mask.iter_mut().zip(one.iter()).for_each(|(m, o)| *m = (*m).max(*o));
+        }
+        let mut s = Studio::default();
+        let id = s.scene.add("P".into(), picture);
+        s.take_out(id, mask, true);
+        let fill = s.next_fill().expect("a hole");
+        std::fs::copy(&fill.picture, format!("{file}.hole.png")).unwrap();
+        fill.painted.mask.0.save(format!("{file}.mask.png")).unwrap();
+        println!("{}\nsoft {}, close {}, alone {}", fill.words, fill.painted.soft, fill.painted.close, fill.painted.alone);
+    }
+
+    /// The words and pictures for a new scene: LAYERS as "a.jpg;b.jpg", and WORDS. With CUT, the
+    /// background of all but the first is taken away with this model.
+    #[test]
+    #[ignore]
+    fn a_new_scene_of_pictures() {
+        let env = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name}"));
+        let mut s = Studio { words: env("WORDS"), ..Default::default() };
+        let cut = std::env::var("CUT").ok().map(|f| cutout::Things::open(Path::new(&f)).unwrap());
+        for (i, f) in env("LAYERS").split(';').enumerate() {
+            let id = s.scene.add(name_for(Path::new(f)), gallery::open(Path::new(f)).unwrap().into_rgba8());
+            if let (true, Some(cut)) = (i > 0, &cut) {
+                let l = s.scene.layer_mut(id).unwrap();
+                let mask = cut.mask(&rgb(&l.picture)).unwrap();
+                l.set_cut(mask);
+            }
+        }
+        let by = Blend { ready: vec![], missing: "", family: None, light: Light::Own, refmods: vec![], loras: vec![], person: String::new() };
+        let (words, pictures, _) = s.anew(&by, 4).unwrap();
+        println!("{words}\n{pictures:?}");
+    }
+
+    #[test]
+    fn a_lora_is_only_for_its_mannequin() {
+        let mut s = Studio::default();
+        let grey = Figure::new(figure::pose(0).0);
+        s.scene.add_figure("A".into(), grey);
+        let id = s.scene.add_figure("B".into(), grey);
+        (s.scene.layer_mut(id).unwrap().who, s.scene.layer_mut(id).unwrap().lora) = ("smiling".into(), Some(("Old Knight.safetensors".into(), 0.8)));
+        let lora = Lora { path: "loras/Old Knight.safetensors".into(), name: "Old Knight".into(), triggers: vec!["0ldkn1ght".into(), "armour".into()] };
+        let roles = s.roles(&[], &[lora]).unwrap();
+        assert_eq!(roles.len(), 1);
+        assert!(roles[0].words.starts_with("Replace the person") && roles[0].words.ends_with("In the new image this is 0ldkn1ght, armour, smiling."), "{}", roles[0].words);
+        assert!(roles[0].lora.as_ref().is_some_and(|l| l.0.ends_with("Old Knight.safetensors") && (l.1 - 0.8).abs() < 1e-6));
+        // It is for another model.
+        assert!(s.roles(&[], &[]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_new_scene_needs_words() {
+        let mut s = Studio::default();
+        let id = s.scene.add_figure("A".into(), Figure::new(figure::pose(0).0));
+        let by = Blend { ready: vec![], missing: "", family: None, light: Light::Own, refmods: vec![], loras: vec![], person: String::new() };
+        assert!(s.anew(&by, 3).is_err());
+        s.words = "two friends  drink coffee".into();
+        s.scene.layer_mut(id).unwrap().who = "a man in a red jacket.".into();
+        let (words, pictures, _) = s.anew(&by, 3).unwrap();
+        assert!(words.contains("comes together: a man in a red jacket. ") && words.ends_with(" two friends drink coffee") && pictures.is_empty(), "{words}");
+        s.scene.layer_mut(id).unwrap().shown = false;
+        assert!(s.anew(&by, 3).is_err());
     }
 
     #[test]
@@ -1677,7 +1977,7 @@ mod tests {
             let input = egui::RawInput { screen_rect: Some(window), time: Some(time.get()), focused: true, events, ..Default::default() };
             let mut out = ctx.run_ui(input, |ui| {
                 let go = Rect::from_min_size(Pos2::new(1484.0, 740.0), Vec2::new(92.0, 236.0));
-                s.show(ui, window.shrink(24.0).with_min_y(76.0), go, &mut Blend { ready: vec![], missing: "", family: None, refmods: vec![], light: Light::Natural }, &mut None, None);
+                s.show(ui, window.shrink(24.0).with_min_y(76.0), go, &mut Blend { ready: vec![], missing: "", family: None, refmods: vec![], loras: vec![], person: String::new(), light: Light::Natural }, &mut None, None);
                 s.settle(ui.ctx());
             });
             out.textures_delta.clear();

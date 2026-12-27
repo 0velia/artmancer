@@ -1171,61 +1171,117 @@ impl App {
     fn blend_with(&self) -> studio::Blend {
         let families = self.capabilities().families;
         let ready: Vec<Family> = [Family::Klein9, Family::Qwen21, Family::Klein4, Family::QwenEdit2511].into_iter().filter(|f| families.contains(f) && f.parts().iter().all(|p| self.chosen(*p).is_some())).collect();
-        studio::Blend {
+        let mut with = studio::Blend {
             missing: if self.looking.is_some() { "Looking for your models…" } else { "Blending needs FLUX.2 Klein or Qwen Image 2.1. Settings, Downloads has them." },
             family: self.settings.studio_family.filter(|f| ready.contains(f)).or(ready.first().copied()),
             light: self.settings.studio_light,
             refmods: self.refmods.shelf.all.clone(),
+            loras: Vec::new(),
+            person: Character { on: true, outfit: None, ..self.settings.character.clone() }.words("", true, None, true),
             ready,
+        };
+        if let Some(family) = with.family.filter(|f| family_supports_lora(self.active_backend_kind(), *f)) {
+            with.loras = self.found.all(family.lora()).iter().map(|p| studio::Lora { path: p.clone(), name: models::name(p), triggers: self.settings.lora_triggers.get(p).map(|t| each_trigger(t)).unwrap_or_default() }).collect();
         }
+        with
     }
 
-    /// Makes one image of the scene in Studio.
+    /// Makes one image of the scene in Studio, or of a new scene with what is in it.
     fn blend(&mut self) {
+        let with = self.blend_with();
+        let Some(mut order) = self.studio_order(&with) else { return };
+        let done = if self.studio.fresh {
+            self.studio.anew(&with, order.family.most_pictures()).map(|(words, pictures, loras)| {
+                (order.prompt, order.edit) = (words, pictures);
+                order.loras.extend(loras);
+                Vec::new()
+            })
+        } else {
+            order.prompt = self.studio.wish(order.family, with.light, &with.refmods);
+            // Changing a part of an image needs our own engine.
+            let roles = if self.has_own_engine() { self.studio.roles(&with.refmods, &with.loras) } else { Ok(Vec::new()) };
+            self.studio.flat().and_then(|f| {
+                order.edit = vec![f];
+                roles
+            })
+        };
+        let roles = match done {
+            Ok(roles) => roles,
+            Err(e) => {
+                self.notice = Some(e);
+                return;
+            }
+        };
+        // The image to change is there once the one before is done.
+        self.casting = roles
+            .into_iter()
+            .map(|r| {
+                let loras = order.loras.iter().filter(|l| r.lora.as_ref().is_none_or(|own| own.0 != l.0)).cloned().chain(r.lora.clone()).collect();
+                Order { prompt: r.words, edit: r.pictures, painted: Some(r.painted), loras, ..order.clone() }
+            })
+            .collect();
+        self.start_studio(order);
+    }
+
+    /// Paints what was behind something that is taken out of a layer.
+    fn fill(&mut self, fill: studio::Fill) {
+        let with = self.blend_with();
+        let order = if self.has_own_engine() {
+            self.studio_order(&with)
+        } else {
+            self.notice = Some("Taking things out of an image needs Artmancer's own engine, which runs on NVIDIA cards.".into());
+            None
+        };
+        let Some(order) = order else { return self.studio.failed() };
+        self.casting.clear();
+        self.start_studio(Order { prompt: fill.words, edit: vec![fill.picture], painted: Some(fill.painted), ..order });
+    }
+
+    fn start_studio(&mut self, order: Order) {
+        (self.order, self.turn) = (None, (1, 1 + self.casting.len() as u32));
+        self.batch.begin(1);
+        self.studio.begin();
+        self.blending = true;
+        self.stage = Stage::Loading("the model", 0.0);
+        self.making = Some((order.size, order.steps));
+        self.worker.start_job(Job::Picture(Box::new(order)));
+    }
+
+    /// Everything but the words and the pictures. `None` if it can't be done, and then the user
+    /// knows why.
+    fn studio_order(&mut self, with: &studio::Blend) -> Option<Order> {
         self.notice = None;
         if let (None, Some(e)) = (self.backend_status.active, &self.backend_status.error) {
             self.notice = Some(e.clone());
-            return;
+            return None;
         }
-        let with = self.blend_with();
         let Some(family) = with.family else {
             if self.looking.is_some() {
                 self.notice = Some("Still looking for your models. Try again in a moment.".into());
             } else {
                 self.open_downloads();
             }
-            return;
+            return None;
         };
-        let [Some(model), Some(text), Some(vae)] = family.parts().map(|p| self.chosen(p).cloned()) else { return };
-        let prompt = self.studio.wish(family, with.light, &with.refmods);
-        // Changing a part of an image needs our own engine.
-        let roles = if self.has_own_engine() { self.studio.roles(&with.refmods) } else { Ok(Vec::new()) };
-        let (scene, roles) = match self.studio.flat().and_then(|f| Ok((f, roles?))) {
-            Ok(all) => all,
-            Err(e) => {
-                self.notice = Some(format!("The scene could not be written: {e}"));
-                return;
-            }
-        };
+        let [Some(model), Some(text), Some(vae)] = family.parts().map(|p| self.chosen(p).cloned()) else { return None };
         let loras = if family_supports_lora(self.active_backend_kind(), family) { self.loras_of(family).to_vec() } else { Vec::new() };
         // The user's own numbers are for the model in Canvas.
         let usual = family.usual(std::iter::once(&model).chain(loras.iter().map(|l| &l.0)).map(PathBuf::as_path));
         let (steps, guidance) = if family == self.family() { self.pace() } else { usual };
         self.seed = if self.keeps_seed() { self.seed } else { new_seed() };
         self.last_seed = Some(self.seed);
-        let size = self.studio.size();
-        let order = Order {
+        Some(Order {
             backend: self.settings.backend,
             attention_mode: self.settings.attention_mode,
             family,
             files: Files { image_model: model, text_encoder: vec![text], decoder: vae },
             loras,
-            prompt,
+            prompt: String::new(),
             recipe: String::new(),
             style: None,
             look: None,
             character: None,
-            size,
+            size: self.studio.size(),
             steps,
             guidance,
             negative: String::new(),
@@ -1233,21 +1289,12 @@ impl App {
             boost: 0.0,
             variety: 0.0,
             seed: self.seed.into(),
-            edit: vec![scene],
+            edit: Vec::new(),
             refmod: None,
             over: None,
             painted: None,
             upscale: None,
-        };
-        // The image to change is there once the one before is done.
-        self.casting = roles.into_iter().map(|r| Order { prompt: r.words, edit: r.pictures, painted: Some(r.painted), ..order.clone() }).collect();
-        (self.order, self.turn) = (None, (1, 1 + self.casting.len() as u32));
-        self.batch.begin(1);
-        self.studio.begin();
-        self.blending = true;
-        self.stage = Stage::Loading("the model", 0.0);
-        self.making = Some((size, steps));
-        self.worker.start_job(Job::Picture(Box::new(order)));
+        })
     }
 
     /// The next mannequin of the scene becomes the character of its RefMod, in this image.
@@ -1948,6 +1995,7 @@ impl App {
                     self.preview = None;
                     self.stage = Stage::Idle;
                     self.blending = false;
+                    self.studio.failed();
                     self.casting.clear();
                     // Stop is for all of them.
                     (self.order, self.turn) = (None, (1, 1));
@@ -2558,6 +2606,7 @@ impl App {
         let count = if studio { 1 } else { self.to_make() };
         let label = match count {
             _ if working => "STOP".to_string(),
+            _ if studio && self.studio.fresh => "GENERATE".into(),
             _ if studio => "BLEND".into(),
             1 => "GENERATE".into(),
             n => format!("GENERATE {n}"),
@@ -5368,6 +5417,9 @@ impl App {
             self.save_settings();
         }
         self.go_button(ui, go);
+        if let Some(fill) = self.studio.next_fill() {
+            self.fill(fill);
+        }
     }
 
     /// The picture itself, very dark and blurred, behind everything.

@@ -1,11 +1,11 @@
 //! Finds the face, hair or clothes in a picture, or how people stand in it, with small models
 //! that are fetched the first time.
 
-use std::sync::mpsc::{channel, Receiver, TryRecvError};
+use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::Arc;
 use std::time::Duration;
 
-use cutout::{Cutout, People, Person, Wanted};
+use cutout::{Click, Cutout, People, Person, Things, Wanted};
 use download::{Download, Model, Phase, RemoteFile};
 use eframe::egui::Context;
 use image::{GrayImage, RgbImage};
@@ -15,27 +15,33 @@ use crate::store;
 
 const FILE: &str = "segmentation/selfie_multiclass_256x256.tflite";
 const POSES: &str = "poses/pose_landmarker_heavy.task";
+const THINGS: &str = "segmentation/BiRefNet-general-bb_swin_v1_tiny-epoch_232.pth";
+const CLICKS: &str = "segmentation/mobile_sam.pt";
 
-fn model() -> Model {
-    let file = RemoteFile {
-        path: FILE.into(),
-        size: 16_371_837,
-        sha256: "c6748b1253a99067ef71f7e26ca71096cd449baefa8f101900ea23016507e0e0".into(),
-        elsewhere: None,
-        url: Some("https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite".into()),
-    };
+/// A model that is one file at an address of its own.
+fn single(path: &str, size: u64, sha256: &str, url: &str) -> Model {
+    let file = RemoteFile { path: path.into(), size, sha256: sha256.into(), elsewhere: None, url: Some(url.into()) };
     Model { repo: String::new(), commit: String::new(), files: vec![file] }
 }
 
+fn model() -> Model {
+    let url = "https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite";
+    single(FILE, 16_371_837, "c6748b1253a99067ef71f7e26ca71096cd449baefa8f101900ea23016507e0e0", url)
+}
+
 fn poses() -> Model {
-    let file = RemoteFile {
-        path: POSES.into(),
-        size: 30_664_242,
-        sha256: "64437af838a65d18e5ba7a0d39b465540069bc8aae8308de3e318aad31fcbc7b".into(),
-        elsewhere: None,
-        url: Some("https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_heavy/float16/latest/pose_landmarker_heavy.task".into()),
-    };
-    Model { repo: String::new(), commit: String::new(), files: vec![file] }
+    let url = "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_heavy/float16/latest/pose_landmarker_heavy.task";
+    single(POSES, 30_664_242, "64437af838a65d18e5ba7a0d39b465540069bc8aae8308de3e318aad31fcbc7b", url)
+}
+
+fn things() -> Model {
+    let url = "https://github.com/ZhengPeng7/BiRefNet/releases/download/v1/BiRefNet-general-bb_swin_v1_tiny-epoch_232.pth";
+    single(THINGS, 177_791_685, "6a1e050c6ec2697e5ed268455df544782b023acf8643ab771250979094875ab1", url)
+}
+
+fn clicks() -> Model {
+    let url = "https://raw.githubusercontent.com/ChaoningZhang/MobileSAM/f706ad9c4eb7f219c00d9050e46328518ffb65d2/weights/mobile_sam.pt";
+    single(CLICKS, 40_728_226, "6dbb90523a35330fedd7f1d3dfc66f995213d81b29a5ca8108dbcdd4e37d6c2f", url)
 }
 
 /// Whether the model is there already.
@@ -46,6 +52,15 @@ pub fn ready() -> bool {
 /// The same for the one that finds poses.
 pub fn poses_ready() -> bool {
     is_here(&poses())
+}
+
+/// The same for the one that takes the background away.
+pub fn things_ready() -> bool {
+    is_here(&things())
+}
+
+pub fn clicks_ready() -> bool {
+    is_here(&clicks())
 }
 
 fn is_here(model: &Model) -> bool {
@@ -96,6 +111,15 @@ impl Masks {
             }))
         });
         Self::with(ctx, pictures, &model(), open)
+    }
+
+    /// Whatever stands out, a person or a thing, without its background.
+    pub fn things(ctx: &Context, picture: RgbImage) -> Self {
+        let open: Open<_> = Arc::new(|| {
+            let model = Things::open(&store::models().join(THINGS)).map_err(|e| e.to_string())?;
+            Ok(Box::new(move |picture: &RgbImage| model.mask(picture).map_err(|e| e.to_string())))
+        });
+        Self::with(ctx, vec![picture], &things(), open)
     }
 }
 
@@ -174,4 +198,113 @@ fn look<T: Send + 'static>(ctx: &Context, pictures: Vec<RgbImage>, open: Open<T>
         }
     });
     Step::Look(inbox)
+}
+
+/// Gives the picture, and is asked once, on another thread.
+pub type Source = Box<dyn FnOnce() -> Result<RgbImage, String> + Send>;
+/// A click from 0 to 1 on both sides, and whether what is there is taken away.
+type Asked = ([f32; 2], bool);
+type Answer = Result<Option<(GrayImage, bool)>, String>;
+
+/// Finds the thing under each click in one picture.
+pub struct Clicks {
+    fetch: Option<(Download, Source)>,
+    asks: Sender<Asked>,
+    /// Until it looks at the picture.
+    inbox: Option<Receiver<Asked>>,
+    answers: Receiver<Answer>,
+    out: Sender<Answer>,
+    /// It has looked at the picture.
+    ready: bool,
+    open: usize,
+}
+
+impl Clicks {
+    pub fn new(ctx: &Context, picture: Source) -> Self {
+        let ((asks, inbox), (out, answers)) = (channel(), channel());
+        let mut new = Self { fetch: None, asks, inbox: Some(inbox), answers, out, ready: false, open: 0 };
+        if clicks_ready() {
+            new.look(ctx, picture);
+        } else {
+            new.fetch = Some((Download::start(&clicks(), store::models()), picture));
+        }
+        new
+    }
+
+    fn look(&mut self, ctx: &Context, picture: Source) {
+        let (Some(inbox), out, ctx) = (self.inbox.take(), self.out.clone(), ctx.clone()) else { return };
+        std::thread::spawn(move || {
+            let say = |what: Answer| {
+                if let Err(e) = &what {
+                    store::log(&format!("clicking on a thing failed: {e}"));
+                }
+                let heard = out.send(what).is_ok();
+                ctx.request_repaint();
+                heard
+            };
+            let begin = || {
+                let picture = picture()?;
+                let model = Click::open(&store::models().join(CLICKS)).map_err(|e| e.to_string())?;
+                let seen = model.look(&picture).map_err(|e| e.to_string())?;
+                Ok((picture, model, seen))
+            };
+            let (picture, model, seen) = match begin() {
+                Ok(all) => all,
+                Err(e) => {
+                    say(Err(e));
+                    return;
+                }
+            };
+            say(Ok(None));
+            // Until the window closes.
+            for (at, erase) in inbox {
+                let mask = model.mask(&seen, &[(at, true)]).map(|m| Some((cutout::refined(&picture, &m), erase)));
+                if !say(mask.map_err(|e| e.to_string())) {
+                    return;
+                }
+            }
+        });
+    }
+
+    pub fn ask(&mut self, at: [f32; 2], erase: bool) {
+        if self.asks.send((at, erase)).is_ok() {
+            self.open += 1;
+        }
+    }
+
+    /// What it does right now, if that takes a while.
+    pub fn words(&self) -> Option<String> {
+        if let Some((d, _)) = &self.fetch {
+            let p = d.progress();
+            return Some(format!("Fetching the small model, {}%…", 100 * p.done / p.total.max(1)));
+        }
+        (!self.ready).then(|| "Looking at the image…".into()).or((self.open > 0).then(|| "Looking…".into()))
+    }
+
+    /// Call it in every frame. Gives what was found since, and whether that is taken away.
+    pub fn tend(&mut self, ctx: &Context) -> Result<Vec<(GrayImage, bool)>, String> {
+        if self.words().is_some() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+        if self.fetch.as_ref().is_some_and(|(d, _)| !d.running()) {
+            if let Some((d, picture)) = self.fetch.take() {
+                match d.progress().phase {
+                    Phase::Done => self.look(ctx, picture),
+                    Phase::Failed(e) => return Err(e),
+                    _ => return Err("The download was stopped.".into()),
+                }
+            }
+        }
+        let mut found = Vec::new();
+        while let Ok(answer) = self.answers.try_recv() {
+            match answer? {
+                None => self.ready = true,
+                Some(mask) => {
+                    self.open = self.open.saturating_sub(1);
+                    found.push(mask);
+                }
+            }
+        }
+        Ok(found)
+    }
 }

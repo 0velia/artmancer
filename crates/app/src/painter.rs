@@ -2,12 +2,14 @@
 
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver};
+use std::sync::Arc;
 
 use eframe::egui::{self, Align, Align2, Color32, ColorImage, CursorIcon, FontId, Key, Layout, Modifiers, PointerButton, Pos2, Rect, Sense, Stroke, TextureHandle, TextureOptions, Vec2};
 
 use image::{GrayImage, RgbImage};
 
 use crate::app::{action, icon_button, rail, switch};
+use crate::finder::{self, Clicks};
 use crate::gallery;
 use crate::icons::{self, Icon};
 use crate::mask::{Mask, Painted};
@@ -28,12 +30,15 @@ enum Tool {
     Brush,
     Eraser,
     Lasso,
+    /// Paints the whole thing under the pointer.
+    Click,
 }
 
-const TOOLS: [(Tool, &str, &Icon, Key, &str); 3] = [
+const TOOLS: [(Tool, &str, &Icon, Key, &str); 4] = [
     (Tool::Brush, "Brush", &icons::BRUSH, Key::B, "Paint over what should change (B). The right mouse button erases."),
     (Tool::Eraser, "Eraser", &icons::ERASER, Key::E, "Take paint away (E)"),
     (Tool::Lasso, "Lasso", &icons::LASSO, Key::L, "Draw a line around something to fill it (L). With the right mouse button it erases."),
+    (Tool::Click, "Click", &icons::POINTER, Key::C, "Click on a person or a thing, and all of it is painted (C). With the right mouse button its paint goes away."),
 ];
 
 /// A stroke that is not finished.
@@ -61,6 +66,10 @@ pub struct Painter {
     offset: Vec2,
     /// For a mask: what to paint. There is nothing to choose for the edges then.
     task: Option<&'static str>,
+    /// The picture, if it isn't a file.
+    picture: Option<Arc<RgbImage>>,
+    clicks: Option<Clicks>,
+    problem: Option<String>,
 }
 
 /// Stripes, because one colour alone is hard to see on a picture that has it, too. `corner`
@@ -104,17 +113,18 @@ impl Painter {
         });
         let work = old.unwrap_or_else(|| Painted { mask: Mask::new(size), soft: SOFT, close: true, alone: false });
         let paint = overlay(ctx, &work.mask);
-        Painter { file, size, texture, sharp: Some(sharp), work, paint, before: Vec::new(), after: Vec::new(), tool: Tool::Brush, width: 5.0, stroke: None, zoom: None, offset: Vec2::ZERO, task: None }
+        Painter { file, size, texture, sharp: Some(sharp), work, paint, before: Vec::new(), after: Vec::new(), tool: Tool::Brush, width: 5.0, stroke: None, zoom: None, offset: Vec2::ZERO, task: None, picture: None, clicks: None, problem: None }
     }
 
     /// To choose a part of a picture that is not a file: `task` says which.
     pub fn choosing(ctx: &egui::Context, picture: RgbImage, old: Option<GrayImage>, task: &'static str) -> Self {
         ctx.memory_mut(|m| m.stop_text_input());
         let size = Size { w: picture.width(), h: picture.height() };
-        let texture = ctx.load_texture("picture to choose from", gallery::at_most(picture, ctx.input(|i| i.max_texture_side) as u32), TextureOptions::LINEAR);
+        let picture = Arc::new(picture);
+        let texture = ctx.load_texture("picture to choose from", gallery::at_most(RgbImage::clone(&picture), ctx.input(|i| i.max_texture_side) as u32), TextureOptions::LINEAR);
         let work = Painted { mask: old.map_or_else(|| Mask::new(size), Mask), soft: 0.0, close: false, alone: false };
         let paint = overlay(ctx, &work.mask);
-        Painter { file: PathBuf::new(), size, texture, sharp: None, work, paint, before: Vec::new(), after: Vec::new(), tool: Tool::Brush, width: 12.0, stroke: None, zoom: None, offset: Vec2::ZERO, task: Some(task) }
+        Painter { file: PathBuf::new(), size, texture, sharp: None, work, paint, before: Vec::new(), after: Vec::new(), tool: Tool::Brush, width: 12.0, stroke: None, zoom: None, offset: Vec2::ZERO, task: Some(task), picture: Some(picture), clicks: None, problem: None }
     }
 
     /// The picture it is for, and what is painted on it, if anything is.
@@ -128,6 +138,14 @@ impl Painter {
         let at = |x: f32, y: f32| Pos2::new(x * w as f32, y * h as f32);
         self.work.mask.line(at(0.35, 0.4), at(0.6, 0.45), 0.06 * w as f32, false);
         self.redraw();
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn demo_click(&mut self, ctx: &egui::Context, at: [f32; 2]) {
+        self.tend_clicks(ctx);
+        if let Some(c) = &mut self.clicks {
+            c.ask(at, false);
+        }
     }
 
     fn redraw(&mut self) {
@@ -196,6 +214,43 @@ impl Painter {
         }
     }
 
+    /// Begins with clicking, for choosing whole things.
+    pub fn clicking(mut self) -> Self {
+        self.tool = Tool::Click;
+        self
+    }
+
+    /// The model looks at the picture once somebody wants to click, and paints what it finds.
+    fn tend_clicks(&mut self, ctx: &egui::Context) {
+        if self.tool == Tool::Click && self.clicks.is_none() && self.problem.is_none() {
+            let (w, h) = self.work.mask.0.dimensions();
+            let (file, picture) = (self.file.clone(), self.picture.clone());
+            self.clicks = Some(Clicks::new(
+                ctx,
+                Box::new(move || {
+                    let whole = match picture {
+                        Some(p) => RgbImage::clone(&p),
+                        None => gallery::open(&file).map_err(|e| e.to_string())?.into_rgb8(),
+                    };
+                    Ok(if whole.dimensions() == (w, h) { whole } else { image::imageops::resize(&whole, w, h, image::imageops::FilterType::Triangle) })
+                }),
+            ));
+        }
+        let Some(clicks) = &mut self.clicks else { return };
+        match clicks.tend(ctx) {
+            Ok(found) => {
+                for (thing, erase) in found {
+                    self.remember();
+                    for (old, new) in self.work.mask.0.iter_mut().zip(thing.iter()) {
+                        *old = if erase { (*old).min(255 - new) } else { (*old).max(*new) };
+                    }
+                    self.redraw();
+                }
+            }
+            Err(e) => (self.clicks, self.problem) = (None, Some(e)),
+        }
+    }
+
     fn resize(&mut self, by: f32) {
         self.width = (self.width * by).clamp(*WIDTHS.start(), *WIDTHS.end());
     }
@@ -207,6 +262,7 @@ impl Painter {
         if self.stroke.is_none() {
             self.keys(ui);
         }
+        self.tend_clicks(ui.ctx());
         let whole = ui.max_rect().shrink(12.0);
         let (bar, rest) = whole.split_top_bottom_at_y(whole.top() + 34.0);
         let (area, foot) = rest.split_top_bottom_at_y(rest.bottom() - 34.0);
@@ -215,12 +271,16 @@ impl Painter {
         ui.scope_builder(egui::UiBuilder::new().max_rect(bar).layout(Layout::left_to_right(Align::Center)), |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             for (tool, name, icon, _, hint) in TOOLS {
+                let mut hint = hint.to_string();
+                if tool == Tool::Click && !finder::clicks_ready() {
+                    hint += " The first time, it fetches a small model (MobileSAM, 41 MB), free for any use.";
+                }
                 if tool_button(ui, icon, name, self.tool == tool).on_hover_text(hint).clicked() {
-                    self.tool = tool;
+                    (self.tool, self.problem) = (tool, None);
                 }
             }
             ui.add_space(8.0);
-            ui.add_enabled_ui(self.tool != Tool::Lasso, |ui| {
+            ui.add_enabled_ui(matches!(self.tool, Tool::Brush | Tool::Eraser), |ui| {
                 ui.label("Size").on_hover_text("[ and ] change it, too, and so does scrolling with Shift");
                 ui.spacing_mut().slider_width = 110.0;
                 rail(ui, egui::Slider::new(&mut self.width, WIDTHS).logarithmic(true).show_value(false));
@@ -251,6 +311,14 @@ impl Painter {
             });
         });
         ui.scope_builder(egui::UiBuilder::new().max_rect(foot).layout(Layout::left_to_right(Align::Center)), |ui| {
+            if let Some(e) = &self.problem {
+                ui.add(egui::Label::new(egui::RichText::new(e).color(theme::WARN)).truncate());
+                return;
+            }
+            if let Some(words) = self.clicks.as_ref().filter(|_| self.tool == Tool::Click).and_then(Clicks::words) {
+                ui.add(egui::Label::new(theme::muted(words)).truncate());
+                return;
+            }
             if let Some(task) = self.task {
                 ui.add(egui::Label::new(theme::muted(task)).truncate());
                 return;
@@ -303,8 +371,16 @@ impl Painter {
         let radius = self.width / 200.0 * w.max(h) as f32;
         let pointer = r.interact_pointer_pos().or(r.hover_pos());
         let down = ui.input(|i| (i.pointer.primary_down(), i.pointer.secondary_down()));
+        if self.tool == Tool::Click {
+            let on = r.interact_pointer_pos().map(|p| (p - rect.min) / rect.size()).filter(|p| p.min_elem() >= 0.0 && p.max_elem() < 1.0);
+            if let (Some(at), Some(clicks), false) = (on, &mut self.clicks, space) {
+                if r.clicked() || r.secondary_clicked() {
+                    clicks.ask([at.x, at.y], r.secondary_clicked());
+                }
+            }
+        }
         match pointer.map(|p| ((p - rect.min) * dense).to_pos2()) {
-            Some(at) if r.is_pointer_button_down_on() && !moves && (down.0 || down.1) => {
+            Some(at) if self.tool != Tool::Click && r.is_pointer_button_down_on() && !moves && (down.0 || down.1) => {
                 if self.stroke.is_none() {
                     self.remember();
                     self.stroke = Some(Unfinished { erase: self.tool == Tool::Eraser || !down.0, points: Vec::new() });
@@ -345,7 +421,7 @@ impl Painter {
         let Some(at) = r.hover_pos().or(pointer.filter(|_| self.stroke.is_some())) else { return };
         if moves {
             ui.ctx().set_cursor_icon(if r.dragged() { CursorIcon::Grabbing } else { CursorIcon::Grab });
-        } else if self.tool == Tool::Lasso {
+        } else if matches!(self.tool, Tool::Lasso | Tool::Click) {
             ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
         } else {
             ui.ctx().set_cursor_icon(CursorIcon::None);
