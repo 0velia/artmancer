@@ -390,7 +390,7 @@ impl Scene {
     /// White where this layer is, and a little around it: room for hair and a coat.
     pub fn around(&self, l: &Layer) -> GrayImage {
         let mut mask = Mask::new(self.size).0;
-        let (w, h) = mask.dimensions();
+        let w = mask.width();
         let step = self.size.w as f32 / w as f32;
         for (x, y, p) in mask.enumerate_pixels_mut() {
             if l.is_at([(x as f32 + 0.5) * step, (y as f32 + 0.5) * step]) {
