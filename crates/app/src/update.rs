@@ -1,5 +1,6 @@
-//! A newer version from inside the app. Nothing here happens by itself: the app asks GitHub
-//! only when somebody presses the button, and changes its files only after a second press.
+//! A newer version from inside the app. It asks GitHub for the newest number once after the
+//! start, unless that is switched off in Settings, or when somebody presses the button. Its
+//! files change only when somebody says so.
 //!
 //! The zip arrives in `user/update`, is checked and unpacked there, and then takes the places
 //! of the old files. Windows lets a running program be renamed, though not overwritten, so
@@ -14,7 +15,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use download::{size_text, time_text, Download, Model, Phase, Release, RemoteFile};
-use eframe::egui::{self, RichText};
+use eframe::egui::{self, RichText, Vec2};
 
 use crate::app::App;
 use crate::{downloads, store, theme};
@@ -27,7 +28,8 @@ pub enum Update {
     /// Nobody has asked.
     #[default]
     Idle,
-    Asking(Receiver<Result<Release, String>>),
+    /// The second is whether the app asks by itself. Then only good news counts.
+    Asking(Receiver<Result<Release, String>>, bool),
     Newest,
     Offer(Release),
     Fetching(Release, Download),
@@ -74,6 +76,18 @@ fn newer(theirs: &str, ours: &str) -> bool {
         (Some((t, _)), Some((o, test))) => t > o || (t == o && test),
         _ => false,
     }
+}
+
+/// For how many days Later is.
+const LATER: u64 = 7;
+
+fn today() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.as_secs() / 86_400)
+}
+
+/// Whether somebody said Later to this version, not long ago.
+fn put_off(later: &Option<(String, u64)>, version: &str, today: u64) -> bool {
+    later.as_ref().is_some_and(|(v, day)| v == version && today < day + LATER)
 }
 
 fn folder() -> PathBuf {
@@ -244,6 +258,63 @@ impl Update {
 }
 
 impl App {
+    /// Once after the start.
+    #[cfg_attr(debug_assertions, allow(dead_code))]
+    pub fn look_for_update(&mut self, ctx: &egui::Context) {
+        if !self.settings.no_news && matches!(self.update, Update::Idle) {
+            self.update = Update::Asking(aside(ctx, || download::latest_release(REPO)), true);
+        }
+    }
+
+    fn fetch_update(r: &Release) -> Option<Update> {
+        let zip = r.zip.as_ref().filter(|_| can_install())?;
+        store::log(&format!("update: fetching {}", r.version));
+        Some(Update::Fetching(r.clone(), Download::start(&package(zip), folder())))
+    }
+
+    /// In place of the app's version, beside its name, when there is a newer one.
+    pub fn update_news(&mut self, ui: &mut egui::Ui) -> bool {
+        let chip = |ui: &mut egui::Ui, text: String| ui.add(egui::Button::new(RichText::new(text).size(12.5).color(theme::INK)).fill(theme::YELLOW));
+        let (mut next, mut open) = (None, false);
+        match &self.update {
+            Update::Offer(r) if !put_off(&self.settings.later, &r.version, today()) => {
+                let news = chip(ui, format!("{} is out", r.version));
+                egui::Popup::menu(&news).id(egui::Id::unique("news")).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                    ui.set_width(270.0);
+                    ui.spacing_mut().button_padding = Vec2::new(10.0, 5.0);
+                    ui.label(format!("Artmancer {} is out. You have {}.", r.version, store::VERSION));
+                    ui.label(theme::muted("Images, models and settings stay as they are."));
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if ui.add(egui::Button::new(RichText::new("Update now").color(theme::INK)).fill(theme::YELLOW)).clicked() {
+                            // Settings show how far it is, or say how to do it by hand.
+                            (next, open) = (Self::fetch_update(r), true);
+                            ui.close();
+                        }
+                        if ui.button("Later").on_hover_text("Asks again in a week. Until then you find it in Settings").clicked() {
+                            self.settings.later = Some((r.version.clone(), today()));
+                            let _ = self.settings.save();
+                            ui.close();
+                        }
+                        ui.hyperlink_to(RichText::new("What's new").color(theme::YELLOW), &r.page);
+                    });
+                });
+            }
+            Update::Fetching(_, d) => {
+                let p = d.progress();
+                open = chip(ui, format!("Updating, {:.0} %", 100.0 * p.done as f32 / p.total.max(1) as f32)).clicked();
+            }
+            Update::Installing(_) => open = chip(ui, "Unpacking".into()).clicked(),
+            Update::Ready(r) => open = chip(ui, format!("{} is ready", r.version)).on_hover_text("Starts when you start Artmancer again").clicked(),
+            _ => return false,
+        }
+        self.show_settings |= open;
+        if let Some(next) = next {
+            self.update = next;
+        }
+        true
+    }
+
     /// Call it in every frame: takes the next step when one has ended.
     pub fn tend_update(&mut self, ctx: &egui::Context) {
         if let Update::Installing(i) = &mut self.update {
@@ -255,8 +326,10 @@ impl App {
         }
         let mut closing = false;
         let next = match &self.update {
-            Update::Asking(answer) => match answer.try_recv() {
-                Ok(Ok(r)) if newer(&r.version, store::VERSION) => Update::Offer(smaller(r, store::home())),
+            Update::Asking(answer, quiet) => match answer.try_recv() {
+                // Its files can arrive a little later than the version itself.
+                Ok(Ok(r)) if newer(&r.version, store::VERSION) && (r.zip.is_some() || !quiet) => Update::Offer(smaller(r, store::home())),
+                Ok(_) if *quiet => Update::Idle,
                 Ok(Ok(_)) => Update::Newest,
                 Ok(Err(e)) => Update::Failed(e),
                 Err(_) => return,
@@ -299,8 +372,8 @@ impl App {
     /// Beside the version in Settings.
     pub fn update_button(&mut self, ui: &mut egui::Ui) {
         let idle = matches!(self.update, Update::Idle | Update::Newest | Update::Failed(_));
-        if idle && ui.button("Check for updates").on_hover_text("Asks GitHub. The app never does that by itself").clicked() {
-            self.update = Update::Asking(aside(ui.ctx(), || download::latest_release(REPO)));
+        if idle && ui.button("Check for updates").on_hover_text("Asks GitHub for the newest version").clicked() {
+            self.update = Update::Asking(aside(ui.ctx(), || download::latest_release(REPO)), false);
         }
     }
 
@@ -311,7 +384,7 @@ impl App {
         let mut begin = false;
         match &self.update {
             Update::Idle => return,
-            Update::Asking(_) => drop(ui.label(theme::muted("Asking GitHub…"))),
+            Update::Asking(..) => drop(ui.label(theme::muted("Asking GitHub…"))),
             Update::Newest => drop(ui.label("You have the newest version.")),
             Update::Failed(e) => drop(ui.label(RichText::new(e).color(theme::WARN))),
             Update::Offer(r) => {
@@ -323,8 +396,7 @@ impl App {
                             let left = package(zip).status(&folder()).to_fetch;
                             let name = if left < zip.size { "Continue".into() } else { format!("Update, {}", size_text(zip.size)) };
                             if ui.add(yellow(&name)).clicked() {
-                                store::log(&format!("update: fetching {}", r.version));
-                                next = Some(Update::Fetching(r.clone(), Download::start(&package(zip), folder())));
+                                next = Self::fetch_update(r);
                             }
                         }
                         _ => drop(ui.label(theme::muted("Get it from there, and unzip it over this one."))),
@@ -382,6 +454,8 @@ mod tests {
     fn knows_what_is_newer() {
         assert!(newer("0.28.0", "0.27.9") && newer("0.27.10", "0.27.9") && newer("1.0.0", "0.99.0"));
         assert!(newer("0.27.1", "0.27.1 test 2"));
+        let later = Some(("0.31.0".to_string(), 100));
+        assert!(put_off(&later, "0.31.0", 106) && !put_off(&later, "0.31.0", 107) && !put_off(&later, "0.31.1", 100) && !put_off(&None, "0.31.0", 100));
         assert!(!newer("0.27.1", "0.27.1") && !newer("0.27.0", "0.27.1 test 1") && !newer("next", "0.27.1"));
     }
 

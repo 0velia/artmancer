@@ -110,7 +110,7 @@ impl Drawer {
                     for n in row * 2..(row * 2 + 2).min(all.len() + 1) {
                         if n == 0 {
                             let (name, look) = face.unwrap_or(("Splicer", None));
-                            let about = if face.is_some() { "On the table" } else { "A new face from parts" };
+                            let about = if face.is_some() { "On the table" } else { "Beta. A face from parts" };
                             if card(ui, size, name, about, look, true, false).0 {
                                 act = Some(Act::Face);
                             }

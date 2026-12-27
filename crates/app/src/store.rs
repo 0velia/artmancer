@@ -256,6 +256,10 @@ pub struct Settings {
     pub serious: bool,
     /// The window isn't glass, where Windows could do that.
     pub solid: bool,
+    /// The app doesn't ask for a newer version when it starts.
+    pub no_news: bool,
+    /// The version that somebody wants later, and on which day they said so.
+    pub later: Option<(String, u64)>,
     /// The user's own instructions for it, before each had a file.
     #[serde(skip_serializing)]
     pub task: Option<String>,

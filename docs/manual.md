@@ -20,7 +20,7 @@ Everything the app can do, from the first start to fixing problems. You need onl
 - [Changing only a part](#changing-only-a-part)
 - [Studio: build a scene](#studio-build-a-scene)
   - [Recipes](#recipes)
-  - [Splicer: a new face](#splicer-a-new-face)
+  - [Splicer: a new face (beta)](#splicer-a-new-face-beta)
 - [Upscaling](#upscaling)
 - [Several images at once](#several-images-at-once)
 - [Gallery and saved images](#gallery-and-saved-images)
@@ -159,7 +159,7 @@ The text at the bottom shows what the model will read. The same description give
 At the top of the Character panel are two lists for ready-made looks:
 
 - **Archetype** is a whole character with clothes and props: a pirate, a wizard, a chef.
-- **Cosplay** is the costume of a known character. Search by name, game or series. If yours isn't there, type its name and choose Use.
+- **Cosplay** is the costume of a known character. Search by name, game or series. If yours isn't there, type its name and choose Use. The characters belong to their owners, and Artmancer has nothing to do with them.
 
 They dress whoever is in your prompt. "Two robots and a duck" with the pirate gives you two robots and a duck dressed as pirates. With an empty prompt you get the character itself, unless a RefMod or a loaded image is there to dress.
 
@@ -381,6 +381,8 @@ The easiest way is a person from a photo:
 4. If you like, write below what the whole scene is: `a woman waits on a rainy street at night, a photograph`.
 5. Press **Blend**.
 
+![Studio: a woman in a green raincoat, cut out of her photo, stands in front of a neon city. Her layer is picked in the list at the right](pictures/manual/studio-cut.jpg)
+
 Take a **mannequin** instead if you want a pose from another picture, or one that you make yourself: **Add**, **Mannequin**, say at the right who it is, such as `a woman in a red coat`, and pull its joints. Both can be in one scene.
 
 Everything keeps its place, its size and its pose. **New scene**, beside Blend, does the opposite: your layers only show who and what is in it, and your words say what happens.
@@ -405,6 +407,8 @@ A **style** comes last: the scene is put together first, everybody becomes who t
 - **RefMod**, **Wears** and **LoRA** make it one of your own characters. That takes one more step after the blend. FLUX.2 Klein keeps the pose best.
 
 ### Ground, walls and objects
+
+![Studio: one mannequin sits on a park bench and another runs past a mossy wall, with a neon city behind them](pictures/manual/studio.jpg)
 
 **Add** also has a floor, walls and simple shapes in 3D, or draw them with four clicks. Mannequins stand on them. The model draws the shadows itself, so that they fit the light of the place. **Sun**, in the ground's panel, gives it hard ones from the upper left. Say what each one is, such as `a mossy stone wall` or `an old wooden bench`.
 
@@ -434,7 +438,9 @@ With **Camera** on, every drag moves only the camera. Your image keeps its own c
 
 The button to save at the top keeps only the scene, also as JSON, a text file that other programs can read. The names of your RefMods are in it, so look before you share one.
 
-### Splicer: a new face
+### Splicer: a new face (beta)
+
+*Still being worked on. Skin can look too smooth, and an angle can go wrong. Make that one again, or leave it out.*
 
 The Splicer makes a person who doesn't exist, from parts of several faces. It is the first card in RECIPES.
 
@@ -547,7 +553,9 @@ Everything is in the folder you unzipped:
 
 If Artmancer isn't allowed to write in its folder, for example under Program Files, it uses `%APPDATA%\Artmancer` instead.
 
-**Updating.** Artmancer never updates itself. When you want to, open Settings and press **Check for updates**. If there is a newer version, you can read what's new, then press **Update**. After the download it unpacks for up to a minute or two. When it says that the new version is in place, press **Start it now**. Your images, models and settings stay, and the files it replaced are kept in `user\update\before`. To go back, close Artmancer and copy them over the new ones.
+**Updating.** Artmancer never updates itself. When a new version is out, it says so beside its name at the top. Click there to read what's new, then choose **Update now** or **Later**. Later asks again in a week. **Check for updates**, in Settings, looks right away.
+
+To know that, it asks GitHub for the newest version number at the start. Nothing about you or your images is sent, though GitHub sees your internet address, as every website does. **Look for a new version at the start**, in Settings, About, turns it off. While it updates, Settings show how far it is. After the download it unpacks for up to a minute or two. When it says that the new version is in place, press **Start it now**. Your images, models and settings stay, and the files it replaced are kept in `user\update\before`. To go back, close Artmancer and copy them over the new ones.
 
 By hand works too: close Artmancer, unzip the new version, and copy its files over the old ones. That's also the way when it lies in a folder it may not write to.
 

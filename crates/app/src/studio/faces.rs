@@ -620,7 +620,12 @@ impl Table {
 
     /// Whose skin, eyes, nose: a row for each part, a column for each face.
     fn faces(&mut self, ui: &mut egui::Ui, busy: bool) {
-        head(ui, "SPLICER");
+        let at = head(ui, "SPLICER");
+        let beta = ui.painter().layout_no_wrap("BETA".into(), theme::black(11.0), theme::INK);
+        let tag = Rect::from_center_size(at.right_center() + Vec2::new(beta.size().x / 2.0 + 16.0, 0.0), beta.size() + Vec2::new(12.0, 4.0));
+        ui.painter().rect_filled(tag, 0.0, theme::YELLOW);
+        ui.painter().galley(tag.center() - beta.size() / 2.0, beta, theme::INK);
+        ui.interact(tag, ui.scope_id().with("beta"), Sense::hover()).on_hover_text("Still being worked on. Skin can look too smooth, and an angle can go wrong: make it again, or leave it out.");
         // Always at the same place, however small the window is.
         match (&self.problem, &self.mask, &self.said) {
             (Some(text), _, _) => ui.label(RichText::new(text).color(theme::WARN)),
@@ -1036,10 +1041,11 @@ pub fn about(file: &Path) -> Option<(String, String)> {
     Some((note.name, if text.is_empty() { "One face".into() } else { text }))
 }
 
-fn head(ui: &mut egui::Ui, text: &str) {
+fn head(ui: &mut egui::Ui, text: &str) -> Rect {
     let text = theme::heavy(ui.painter(), text, 17.0, theme::YELLOW);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(text.size().x, 26.0), Sense::hover());
     ui.painter().galley(rect.left_center() - Vec2::new(0.0, text.size().y / 2.0), text, theme::YELLOW);
+    rect
 }
 
 /// A button from side to side. The one to press next is yellow.

@@ -18,7 +18,7 @@ Artmancer makes and edits images on your own Windows PC. It's a native program w
 |---|---|
 | **No Python** | No environments, no pip, no version conflicts |
 | **Zero setup** | Unzip and start. The first time, pick a model and the app downloads it. All you need besides it is a normal NVIDIA driver |
-| **Still works tomorrow** | It never updates by itself, only when you press the button, and it touches nothing else on your PC. Everything it needs is in its own folder. No nights spent finding out why yesterday's setup broke |
+| **Still works tomorrow** | It never updates by itself. When a new version is out it tells you, and you choose now or later. And it touches nothing else on your PC. Everything it needs is in its own folder. No nights spent finding out why yesterday's setup broke |
 | **Built in Rust** | The code that runs the image models, the upscaler and the window are one program, not a shell around another tool. It stands on candle and egui, with some CUDA code for speed |
 | **Made for normal graphics cards** | Large models run on 12 GB, because parts of them wait in main memory until they are needed |
 
@@ -27,7 +27,7 @@ Artmancer makes and edits images on your own Windows PC. It's a native program w
 - **Images from words** with Krea 2, FLUX.2 Klein, Z-Image, Qwen Image 2.1 and MOSS-Image, up to 4 megapixels, also with your own LoRAs and their trigger words
 - **Edits images**: say what should change, combine several images, or paint over the part to change (Qwen Image 2.1, FLUX.2 Klein, and Krea 2 with an editing LoRA)
 - **Studio**: put a scene together from pictures, 3D mannequins you can pose, walls and objects, and blend it into one image. Render each part on its own until it's right, and keep the whole scene as a recipe (FLUX.2 Klein and Qwen Image 2.1)
-- **Splicer**: the eyes of one, the jaw of another, and you have a new face for your RefMods
+- **Splicer** (beta): the eyes of one, the jaw of another, and you have a new face for your RefMods
 - **Upscales** to 2 or more times the size, with SeedVR2 or Kandinsky ImageSR 2.0
 - **Writes better prompts** from a few words or from a picture, with a language model that also runs on your PC
 - **Batches**: up to 100 images with one press, each with its own seed, and with a dice for another style each time. A strip shows them as they come in

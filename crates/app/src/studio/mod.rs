@@ -703,6 +703,9 @@ fn stand_in(picture: &RgbImage, bare: &GrayImage, head: Option<&GrayImage>, peop
     out
 }
 
+/// The room for the gallery, the settings and the window's own buttons.
+const RIGHT_BUTTONS: f32 = 215.0;
+
 /// How many pictures of a character go along.
 const VIEWS: usize = 3;
 
@@ -1832,7 +1835,8 @@ impl Studio {
     /// The scene's name and what is done with all of it, for the bar at the top.
     pub fn top(&mut self, ui: &mut egui::Ui) {
         self.top_buttons(ui);
-        if self.scene.layers.is_empty() && self.made.is_none() {
+        // In a narrow window the keys do the same.
+        if self.scene.layers.is_empty() && self.made.is_none() || ui.available_width() < RIGHT_BUTTONS + 190.0 {
             return;
         }
         ui.add_space(12.0);
@@ -1851,10 +1855,7 @@ impl Studio {
         }
     }
 
-    fn top_buttons(&mut self, ui: &mut egui::Ui) {
-        let name = egui::TextEdit::singleline(&mut self.scene.name).hint_text("Name this scene").font(FontId::proportional(15.0)).margin(egui::Margin::symmetric(8, 6)).desired_width(160.0);
-        ui.add(name);
-        let ctx = ui.ctx().clone();
+    fn undo_buttons(&mut self, ui: &mut egui::Ui) {
         ui.add_enabled_ui(!self.before.is_empty(), |ui| {
             if icon_button(ui, "Undo (Ctrl+Z)", &icons::UNDO).clicked() {
                 self.undo(false);
@@ -1865,6 +1866,20 @@ impl Studio {
                 self.undo(true);
             }
         });
+    }
+
+    fn top_buttons(&mut self, ui: &mut egui::Ui) {
+        let wide = (ui.available_width() - RIGHT_BUTTONS - 230.0).min(160.0);
+        let name = egui::TextEdit::singleline(&mut self.scene.name).hint_text("Name this scene").font(FontId::proportional(15.0)).margin(egui::Margin::symmetric(8, 6)).desired_width(wide);
+        // Undo and Redo have keys, too.
+        let narrow = wide < 60.0;
+        if !narrow {
+            ui.add(name);
+        }
+        let ctx = ui.ctx().clone();
+        if !narrow {
+            self.undo_buttons(ui);
+        }
         let open = icon_button(ui, "Open a scene", &icons::FOLDER);
         self.scenes_menu(&open);
         let busy = self.saving.is_some();
@@ -1984,15 +1999,24 @@ impl Studio {
         self.stage(ui, stage, making, by);
         let words = Rect::from_min_max(Pos2::new(stage.left(), area.bottom() - WORDS), Pos2::new(go.left() - 24.0, area.bottom()));
         ui.scope_builder(part("studio words", words), |ui| {
-            ui.horizontal(|ui| {
+            // Without the names of the menus in a narrow window, and what is still too wide scrolls.
+            let roomy = ui.available_width() > 1010.0;
+            let label = |ui: &mut egui::Ui, text: &str| {
+                if roomy {
+                    ui.label(theme::muted(text).size(14.5));
+                }
+            };
+            let apart = if roomy { 12.0 } else { 2.0 };
+            let bar = egui::ScrollArea::horizontal().id_salt("scene choices").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+            bar.show(ui, |ui| ui.horizontal(|ui| {
                 let Some(now) = by.family else {
                     ui.label(RichText::new(by.missing).color(theme::WARN));
                     return;
                 };
-                ui.label(theme::muted("Model").size(14.5));
+                label(ui, "Model");
                 let file = by.file.as_deref().map_or(now.name().to_string(), crate::models::name);
                 let button = ui.scope(|ui| {
-                    ui.set_max_width(270.0);
+                    ui.set_max_width(if roomy { 270.0 } else { 170.0 });
                     dropdown(ui, &file, theme::TEXT).on_hover_text(format!("{}, for the whole image\n{file}", now.name()))
                 });
                 Popup::menu(&button.inner).align(egui::RectAlign::TOP_START).gap(6.0).show(|ui| {
@@ -2007,14 +2031,15 @@ impl Studio {
                         }
                     });
                 });
-                ui.add_space(12.0);
+                ui.add_space(apart);
                 let ways = [(false, "Blend", "Everything keeps its place, its size and its pose"), (true, "New scene", "The layers only show who and what is in it. Your words say what happens, and everything gets a new place, pose and angle.")];
                 self.fresh = choices(ui, self.fresh, &ways).unwrap_or(self.fresh);
-                ui.add_space(12.0);
-                ui.label(theme::muted("Style").size(14.5));
+                ui.add_space(apart);
+                label(ui, "Style");
                 let button = ui.scope(|ui| {
                     ui.set_max_width(170.0);
                     let name = match by.styles.as_slice() {
+                        [] if !roomy => "No style".to_string(),
                         [] => "None".to_string(),
                         [one] => one.name.to_string(),
                         all if by.mix => format!("{} mixed", all.len()),
@@ -2026,9 +2051,9 @@ impl Studio {
                 if button.inner.clicked() {
                     by.styling = !by.styling;
                 }
-                ui.add_space(12.0);
-                ui.label(theme::muted("Medium").size(14.5));
-                let button = dropdown(ui, by.medium.map_or("As it is", |m| m.name), theme::TEXT).on_hover_text("What the whole image is made with, people included. A style can come on top.");
+                ui.add_space(apart);
+                label(ui, "Medium");
+                let button = dropdown(ui, by.medium.map_or(if roomy { "As it is" } else { "No medium" }, |m| m.name), theme::TEXT).on_hover_text("What the whole image is made with, people included. A style can come on top.");
                 #[cfg(debug_assertions)]
                 if std::env::var_os("APP_DEMO_MEDIUM").is_some() {
                     Popup::open_id(ui.ctx(), Popup::default_response_id(&button));
@@ -2046,14 +2071,14 @@ impl Studio {
                     });
                 });
                 if let Some((on, times)) = by.larger {
-                    ui.add_space(12.0);
-                    ui.label(theme::muted("Upscale").size(14.5));
-                    let name = times.filter(|_| on).map_or("Off".into(), |n| format!("{n}×"));
+                    ui.add_space(apart);
+                    label(ui, "Upscale");
+                    let name = times.filter(|_| on).map_or(if roomy { "Off" } else { "No upscale" }.into(), |n| format!("{n}×"));
                     self.upscaler = Some(dropdown(ui, &name, theme::TEXT).on_hover_text("Makes the finished image larger and sharper"));
                 }
                 if !self.fresh {
-                    ui.add_space(12.0);
-                    ui.label(theme::muted("Light").size(14.5));
+                    ui.add_space(apart);
+                    label(ui, "Light");
                     let all = [
                         (Light::Own, "As it is", "People and things keep the light of their own photo"),
                         (Light::Natural, "Natural", "They take on the light of the background"),
@@ -2071,7 +2096,7 @@ impl Studio {
                         }
                     });
                 }
-            });
+            }));
             #[cfg(debug_assertions)]
             if let Ok(words) = std::env::var("APP_DEMO_WORDS") {
                 (self.words, self.pencil.own) = (words.clone(), Some((String::new(), Some(words))));

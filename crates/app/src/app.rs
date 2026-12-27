@@ -391,6 +391,8 @@ impl App {
         app.worker.start_job(Job::ProbeBackend(app.settings.backend));
         #[cfg(debug_assertions)]
         app.demo(&cc.egui_ctx);
+        #[cfg(not(debug_assertions))]
+        app.look_for_update(&cc.egui_ctx);
         app
     }
 
@@ -604,8 +606,12 @@ impl App {
             "lists" => self.page = Page::Lists,
             "downloads" => self.page = Page::Downloads,
             "about" => self.page = Page::About,
-            "update" | "updating" | "updated" => self.update.demo(&mode),
+            "update" | "updating" | "updated" | "news" => self.update.demo(&mode),
             _ => {}
+        }
+        if std::env::var_os("APP_DEMO_NEWS").is_some() {
+            self.update.demo("news");
+            egui::Popup::open_id(ctx, egui::Id::unique("news"));
         }
         if let Ok(lora) = std::env::var("APP_DEMO_LORA") {
             self.settings.loras = vec![(lora.into(), 0.8)];
@@ -2527,9 +2533,11 @@ impl App {
                 Page::About => {
                     let mut quips = !self.settings.serious;
                     let mut glass = !self.settings.solid;
-                    if credits::show(ui, &mut quips, glass::can().then_some(&mut glass)) {
+                    let mut news = !self.settings.no_news;
+                    if credits::show(ui, &mut quips, &mut news, glass::can().then_some(&mut glass)) {
                         self.settings.serious = !quips;
                         self.settings.solid = !glass;
+                        self.settings.no_news = !news;
                     }
                     return;
                 }
@@ -2697,9 +2705,10 @@ impl App {
             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, crate::NAME));
             ui.painter().galley(rect.left_center() - Vec2::new(0.0, name.size().y / 2.0), name, theme::TEXT);
             ui.add_space(4.0);
-            let version = ui.label(theme::muted(store::VERSION).size(12.5));
+            let news = self.update_news(ui);
+            let version = if news { None } else { Some(ui.label(theme::muted(store::VERSION).size(12.5))) };
             match self.card_words() {
-                Some(Ok(card)) => drop(version.on_hover_text(format!("Uses {card}"))),
+                Some(Ok(card)) => drop(version.map(|v| v.on_hover_text(format!("Uses {card}")))),
                 Some(Err(why)) => drop(ui.label(theme::muted("No graphics card to use").size(12.5).color(theme::WARN)).on_hover_text(format!("Images can't be made on this computer yet: {why}."))),
                 None => {}
             }
