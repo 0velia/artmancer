@@ -107,7 +107,7 @@ pub struct QwenImage21 {
     device: Device,
     loras: Vec<(PathBuf, f64)>,
     /// Words that count more than once, and how many times.
-    stress: Option<(String, f64)>,
+    stress: Vec<(String, f64)>,
     unwanted: String,
     /// Words whose effect is turned around, each with its weight.
     against: Vec<(String, f64)>,
@@ -122,7 +122,7 @@ pub struct QwenImage21 {
 impl QwenImage21 {
     pub fn load(files: Files, device: &Device, tell: impl FnMut(f32)) -> Result<Self> {
         let model = Qwen21::load(Weights::open(&[&files.image_model])?, 0, device, tell)?;
-        Ok(Self { files, prompts: Prompts::new()?, model, device: device.clone(), loras: Vec::new(), stress: None, unwanted: String::new(), against: Vec::new(), without: None, read: Vec::new(), edited: Vec::new() })
+        Ok(Self { files, prompts: Prompts::new()?, model, device: device.clone(), loras: Vec::new(), stress: Vec::new(), unwanted: String::new(), against: Vec::new(), without: None, read: Vec::new(), edited: Vec::new() })
     }
 
     pub fn files(&self) -> &Files {
@@ -163,8 +163,8 @@ impl QwenImage21 {
     }
 
     /// From now on, these words count this many times, wherever they are in a prompt.
-    pub fn set_stress(&mut self, words: Option<(String, f64)>) {
-        self.stress = words.filter(|(_, weight)| *weight > 1.0);
+    pub fn set_stress(&mut self, words: Vec<(String, f64)>) {
+        self.stress = words.into_iter().filter(|(_, weight)| *weight > 1.0).collect();
     }
 
     /// Leaves some pictures out in a part of the steps.
@@ -284,13 +284,16 @@ impl QwenImage21 {
         }
         let seen: Vec<usize> = edit.iter().map(|e| e.width * e.height / (EDIT_STEP * EDIT_STEP)).collect();
         let (words, skip, prompt_was_cut) = self.prompts.for_qwen21(prompt, &seen)?;
-        let stress = |prompt: &str, seen: &[usize]| match &self.stress {
-            Some((words, weight)) => Ok::<_, Error>(self.prompts.place_qwen21(prompt, seen, words)?.map(|part| (part, *weight))),
-            None => Ok(None),
+        let stress = |prompt: &str, seen: &[usize]| {
+            let mut parts = Vec::new();
+            for (words, weight) in &self.stress {
+                parts.extend(self.prompts.place_qwen21(prompt, seen, words)?.map(|part| (part, *weight)));
+            }
+            Ok::<_, Error>(parts)
         };
         // The prompt of the steps that go without some of the pictures.
         let without = self.without.clone().filter(|l| l.is_needed() && l.pictures < edit.len());
-        let stresses = (stress(prompt, &seen)?, without.as_ref().map(|l| stress(&l.prompt, &seen[..l.pictures])).transpose()?.flatten());
+        let stresses = (stress(prompt, &seen)?, without.as_ref().map(|l| stress(&l.prompt, &seen[..l.pictures])).transpose()?.unwrap_or_default());
         let mark = self.prompts.id(PICTURE)?;
         // Something stands between any two of them.
         let starts: Vec<usize> = (1..words.len()).filter(|i| words[*i] == mark && words[i - 1] != mark).collect();

@@ -1,0 +1,790 @@
+//! What mannequins stand on and in front of: a ground, walls and simple shapes, all seen by one
+//! eye. In the world, x goes to the right, y up, and the eye looks along -z. The ground is at 0.
+
+use super::{Figure, V, add, body, cross, dot, draw::Lamp, len, mix, mul, sub, unit};
+use image::RgbaImage;
+use serde::{Deserialize, Serialize};
+
+/// From where a scene is seen: straight ahead, so that whatever is upright stays upright.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Eye {
+    /// In pixels of the picture: what is straight ahead, and as high as the eye.
+    pub middle: f32,
+    pub horizon: f32,
+    /// So many pixels has one metre, one metre away.
+    pub lens: f32,
+    /// How high the eye is above the ground, in metres.
+    pub high: f32,
+}
+
+/// Nobody stands nearer or further away than this.
+const NEAR: f32 = 0.8;
+const LAST: f32 = 60.0;
+
+impl Eye {
+    /// Where a place in the world is seen.
+    pub fn see(&self, p: V) -> [f32; 2] {
+        let k = self.lens / (-p[2]).max(0.05);
+        [self.middle + p[0] * k, self.horizon + (self.high - p[1]) * k]
+    }
+
+    fn at(&self) -> V {
+        [0.0, self.high, 0.0]
+    }
+
+    /// The way from the eye through a pixel. One step of it is one metre further away.
+    fn way(&self, [x, y]: [f32; 2]) -> V {
+        [(x - self.middle) / self.lens, (self.horizon - y) / self.lens, -1.0]
+    }
+
+    /// The place at this height that is seen here, to the right and further away, in metres.
+    pub fn floor(&self, [x, y]: [f32; 2], up: f32) -> [f32; 2] {
+        let down = (y - self.horizon) / (self.high - up);
+        let far = if down > 0.0 { (self.lens / down).clamp(NEAR, LAST) } else { LAST };
+        [(x - self.middle) * far / self.lens, far]
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Form {
+    Wall,
+    Box,
+    Cylinder,
+    Ramp,
+    Stairs,
+    /// Drawn with corners: a piece of ground, which can have a height, and a piece of wall.
+    Area,
+    Panel,
+}
+
+/// The most corners that one shape can have.
+pub const CORNERS: usize = 16;
+
+/// The corners of a drawn shape, seen from its middle: to the right, and to the viewer or up.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Outline {
+    points: [[f32; 2]; CORNERS],
+    count: usize,
+}
+
+impl Outline {
+    pub fn new(points: &[[f32; 2]]) -> Self {
+        let mut all = [[0.0; 2]; CORNERS];
+        let count = points.len().min(CORNERS);
+        all[..count].copy_from_slice(&points[..count]);
+        Self { points: all, count }
+    }
+
+    pub fn corners(&self) -> &[[f32; 2]] {
+        &self.points[..self.count.min(CORNERS)]
+    }
+
+    fn edges(&self) -> impl Iterator<Item = ([f32; 2], [f32; 2])> + '_ {
+        let all = self.corners();
+        all.iter().enumerate().map(|(i, a)| (*a, all[(i + 1) % all.len()]))
+    }
+
+    fn has(&self, [x, y]: [f32; 2]) -> bool {
+        self.edges().filter(|(a, b)| (a[1] > y) != (b[1] > y) && x < (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]) + a[0]).count() % 2 == 1
+    }
+
+    /// Where a line meets the shape first. It lies flat between `low` and `high` of the third
+    /// direction.
+    fn hit(&self, from: V, way: V, low: f32, high: f32) -> Option<(f32, V)> {
+        let mut best: Option<(f32, V)> = None;
+        let mut take = |t: f32, n: V| {
+            if t > 1e-4 && best.is_none_or(|b| t < b.0) {
+                best = Some((t, n));
+            }
+        };
+        for (at, n) in [(low, -1.0), (high, 1.0)] {
+            if way[2] * n < -1e-7 {
+                let t = (at - from[2]) / way[2];
+                if self.has([from[0] + way[0] * t, from[1] + way[1] * t]) {
+                    take(t, [0.0, 0.0, n]);
+                }
+            }
+        }
+        for (a, b) in self.edges() {
+            let (ex, ey) = (b[0] - a[0], b[1] - a[1]);
+            let d = way[0] * ey - way[1] * ex;
+            if d.abs() < 1e-9 {
+                continue;
+            }
+            let (ox, oy) = (a[0] - from[0], a[1] - from[1]);
+            let (t, u) = ((ox * ey - oy * ex) / d, (ox * way[1] - oy * way[0]) / d);
+            if (0.0..=1.0).contains(&u) && (low..=high).contains(&(from[2] + way[2] * t)) {
+                let n = unit([ey, -ex, 0.0]);
+                take(t, if dot(n, way) > 0.0 { mul(n, -1.0) } else { n });
+            }
+        }
+        best
+    }
+}
+
+impl Form {
+    /// Those that are ready. The others are drawn.
+    pub const ALL: [Form; 5] = [Form::Wall, Form::Box, Form::Cylinder, Form::Ramp, Form::Stairs];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Form::Wall => "Wall",
+            Form::Box => "Box",
+            Form::Cylinder => "Cylinder",
+            Form::Ramp => "Ramp",
+            Form::Stairs => "Stairs",
+            Form::Area => "Area",
+            Form::Panel => "Wall",
+        }
+    }
+}
+
+/// Where something stands: to the right, and how far away. In metres.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Stand {
+    pub at: [f32; 2],
+    /// How high it hangs above what is below it.
+    pub up: f32,
+    /// How large a mannequin is, against its usual size.
+    pub tall: f32,
+}
+
+impl Stand {
+    pub fn new(at: [f32; 2]) -> Self {
+        Self { at, up: 0.0, tall: 1.0 }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Solid {
+    pub form: Form,
+    /// Width, height and depth in metres.
+    pub size: V,
+    /// In degrees, as seen from above.
+    pub turn: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outline: Option<Outline>,
+}
+
+const STEPS: usize = 4;
+
+impl Solid {
+    pub fn new(form: Form) -> Self {
+        let (size, turn) = match form {
+            Form::Wall => ([5.0, 2.7, 0.12], 0.0),
+            Form::Box => ([0.55, 0.45, 0.55], 25.0),
+            Form::Cylinder => ([0.6, 0.75, 0.6], 0.0),
+            Form::Ramp => ([1.2, 0.6, 1.8], 35.0),
+            Form::Stairs => ([1.4, 0.72, 1.2], 25.0),
+            Form::Area | Form::Panel => ([1.0, 0.02, 0.02], 0.0),
+        };
+        Self { form, size, turn, outline: None }
+    }
+
+    /// Its corners go along.
+    pub fn resize(&mut self, new: V) {
+        let new = new.map(|v| v.clamp(0.01, 60.0));
+        if let Some(o) = &mut self.outline {
+            let k = if self.form == Form::Area { [new[0] / self.size[0], new[2] / self.size[2]] } else { [new[0] / self.size[0], new[1] / self.size[1]] };
+            o.points.iter_mut().for_each(|p| *p = [p[0] * k[0], p[1] * k[1]]);
+        }
+        self.size = new;
+    }
+
+    /// Numbers from a file can be anything.
+    pub fn is_fine(&self) -> bool {
+        let drawn = matches!(self.form, Form::Area | Form::Panel);
+        self.size.iter().all(|v| (0.005..200.0).contains(v)) && self.turn.is_finite() && drawn == self.outline.is_some() && self.outline.is_none_or(|o| (3..=CORNERS).contains(&o.count) && o.points.iter().flatten().all(|v| v.is_finite()))
+    }
+
+    /// How high it is at this place, seen from its middle, if it is there at all.
+    fn top(&self, [x, z]: [f32; 2]) -> Option<f32> {
+        let [w, h, d] = self.size;
+        if x.abs() > w / 2.0 || z.abs() > d / 2.0 {
+            return None;
+        }
+        // From 0 in front to 1 behind.
+        let back = 0.5 - z / d;
+        match self.form {
+            Form::Area => self.outline?.has([x, z]).then_some(h),
+            // Nobody stands on it.
+            Form::Panel => None,
+            Form::Wall | Form::Box => Some(h),
+            Form::Cylinder => ((x / w).hypot(z / d) <= 0.5).then_some(h),
+            Form::Ramp => Some(h * back),
+            Form::Stairs => Some(h * ((back * STEPS as f32).floor() + 1.0).min(STEPS as f32) / STEPS as f32),
+        }
+    }
+
+    /// Where a line meets it first, in steps of `way`, and which way the surface faces there.
+    fn hit(&self, from: V, way: V) -> Option<(f32, V)> {
+        let [w, h, d] = self.size;
+        let block = |low: V, high: V, slope: Option<(V, f32)>| {
+            let mut planes = Vec::with_capacity(7);
+            for i in 0..3 {
+                let mut n = [0.0; 3];
+                n[i] = 1.0;
+                planes.push((n, high[i]));
+                n[i] = -1.0;
+                planes.push((n, -low[i]));
+            }
+            planes.extend(slope);
+            let (mut near, mut end, mut face) = (f32::MIN, f32::MAX, [0.0; 3]);
+            for (n, far) in planes {
+                let (along, left) = (dot(n, way), far - dot(n, from));
+                if along.abs() < 1e-7 {
+                    if left < 0.0 {
+                        return None;
+                    }
+                } else if along < 0.0 {
+                    if left / along > near {
+                        (near, face) = (left / along, n);
+                    }
+                } else {
+                    end = end.min(left / along);
+                }
+            }
+            (near < end && near > 1e-4).then_some((near, face))
+        };
+        let (low, high) = ([-w / 2.0, 0.0, -d / 2.0], [w / 2.0, h, d / 2.0]);
+        match self.form {
+            Form::Area => {
+                // Its flat side looks up: what is up here is the third direction there.
+                let flat = |v: V| [v[0], v[2], v[1]];
+                self.outline?.hit(flat(from), flat(way), 0.0, h).map(|(t, n)| (t, flat(n)))
+            }
+            Form::Panel => self.outline?.hit(from, way, -d / 2.0, d / 2.0),
+            Form::Wall | Form::Box => block(low, high, None),
+            Form::Ramp => {
+                // From the ground in front up to the top behind.
+                let n = unit([0.0, d, h]);
+                block(low, high, Some((n, dot(n, [0.0, 0.0, d / 2.0]))))
+            }
+            Form::Stairs => (0..STEPS)
+                .filter_map(|i| {
+                    let part = |n: usize| n as f32 / STEPS as f32;
+                    block(low, [w / 2.0, h * part(i + 1), d / 2.0 - d * part(i)], None)
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0)),
+            Form::Cylinder => {
+                let (rx, rz) = (w / 2.0, d / 2.0);
+                let (o, v) = ([from[0] / rx, from[2] / rz], [way[0] / rx, way[2] / rz]);
+                let (a, b, c) = (v[0] * v[0] + v[1] * v[1], o[0] * v[0] + o[1] * v[1], o[0] * o[0] + o[1] * o[1] - 1.0);
+                let root = b * b - a * c;
+                let side = (a > 1e-9 && root > 0.0).then(|| (-b - root.sqrt()) / a).filter(|t| *t > 1e-4 && (0.0..=h).contains(&(from[1] + way[1] * t)));
+                let cap = [(h, 1.0), (0.0, -1.0)].into_iter().filter(|(_, n)| way[1] * n < -1e-7).map(|(y, n)| ((y - from[1]) / way[1], n)).find(|(t, _)| *t > 1e-4 && ((from[0] + way[0] * t) / rx).hypot((from[2] + way[2] * t) / rz) <= 1.0);
+                match (side, cap) {
+                    (Some(t), c) if c.is_none_or(|c| t < c.0) => Some((t, unit([(from[0] + way[0] * t) / rx / rx, 0.0, (from[2] + way[2] * t) / rz / rz]))),
+                    (_, Some((t, n))) => Some((t, [0.0, n, 0.0])),
+                    _ => None,
+                }
+            }
+        }
+    }
+}
+
+fn round(v: V, turn: f32) -> V {
+    let (s, c) = turn.to_radians().sin_cos();
+    [v[0] * c + v[2] * s, v[1], v[2] * c - v[0] * s]
+}
+
+/// A shape at its place.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Block {
+    pub solid: Solid,
+    pub at: [f32; 2],
+    /// How high its lower side is.
+    pub up: f32,
+}
+
+impl Block {
+    fn middle(&self) -> V {
+        [self.at[0], self.up, -self.at[1]]
+    }
+
+    /// How high it is at a place on the ground.
+    fn top(&self, at: [f32; 2]) -> Option<f32> {
+        let q = round(sub([at[0], 0.0, -at[1]], self.middle()), -self.solid.turn);
+        Some(self.up + self.solid.top([q[0], q[2]])?)
+    }
+
+    fn hit(&self, from: V, way: V) -> Option<(f32, V)> {
+        let (t, n) = self.solid.hit(round(sub(from, self.middle()), -self.solid.turn), round(way, -self.solid.turn))?;
+        Some((t, round(n, self.solid.turn)))
+    }
+
+    /// The part of the picture it can be in, as left, top, right and bottom.
+    fn around(&self, eye: &Eye, [w, h]: [u32; 2]) -> [u32; 4] {
+        let [x, y, z] = self.solid.size;
+        let corners = (0..8).map(|i| add(round([if i & 1 > 0 { x } else { -x } / 2.0, if i & 2 > 0 { y } else { 0.0 }, if i & 4 > 0 { z } else { -z } / 2.0], self.solid.turn), self.middle()));
+        let mut all = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+        for c in corners {
+            if c[2] > -0.1 {
+                return [0, 0, w, h];
+            }
+            let [x, y] = eye.see(c);
+            all = [all[0].min(x), all[1].min(y), all[2].max(x), all[3].max(y)];
+        }
+        let into = |v: f32, most: u32| v.clamp(0.0, most as f32) as u32;
+        [into(all[0] - 2.0, w), into(all[1] - 2.0, h), into(all[2] + 3.0, w), into(all[3] + 3.0, h)]
+    }
+}
+
+impl Block {
+    /// A shape with these corners in the picture. An area lies on the ground. A wall stands on it
+    /// with its two lowest corners.
+    pub fn drawn(form: Form, pixels: &[[f32; 2]], eye: &Eye) -> Option<Self> {
+        if pixels.len() < 3 {
+            return None;
+        }
+        let ends = |v: &[[f32; 2]], i: usize| v.iter().fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p[i]), b.max(p[i])));
+        let mut solid = Solid::new(form);
+        if form == Form::Area {
+            let all: Vec<[f32; 2]> = pixels.iter().map(|p| eye.floor(*p, 0.0)).collect();
+            let (x, z) = (ends(&all, 0), ends(&all, 1));
+            let at = [(x.0 + x.1) / 2.0, (z.0 + z.1) / 2.0];
+            solid.outline = Some(Outline::new(&all.iter().map(|p| [p[0] - at[0], at[1] - p[1]]).collect::<Vec<_>>()));
+            (solid.size[0], solid.size[2]) = ((x.1 - x.0).max(0.05), (z.1 - z.0).max(0.05));
+            return Some(Self { solid, at, up: 0.0 });
+        }
+        let mut low: Vec<[f32; 2]> = pixels.to_vec();
+        low.sort_by(|a, b| b[1].total_cmp(&a[1]));
+        let [mut a, mut b] = [0, 1].map(|i| eye.floor(low[i], 0.0));
+        if a[0] > b[0] {
+            (a, b) = (b, a);
+        }
+        // The upright plane through these two.
+        let along = unit([b[0] - a[0], 0.0, a[1] - b[1]]);
+        let n = [-along[2], 0.0, along[0]];
+        let start = [a[0], 0.0, -a[1]];
+        let mut all = Vec::with_capacity(pixels.len());
+        for p in pixels {
+            let way = eye.way(*p);
+            let t = dot(n, sub(start, eye.at())) / dot(n, way);
+            if !(0.05..200.0).contains(&t) {
+                return None;
+            }
+            let q = add(eye.at(), mul(way, t));
+            all.push([dot(sub(q, start), along), q[1].max(0.0)]);
+        }
+        let (x, y) = (ends(&all, 0), ends(&all, 1));
+        let middle = (x.0 + x.1) / 2.0;
+        solid.outline = Some(Outline::new(&all.iter().map(|p| [p[0] - middle, p[1]]).collect::<Vec<_>>()));
+        solid.size = [(x.1 - x.0).max(0.05), y.1.max(0.05), 0.04];
+        solid.turn = (-along[2]).atan2(along[0]).to_degrees();
+        let at = add(start, mul(along, middle));
+        Some(Self { solid, at: [at[0], -at[2]], up: 0.0 })
+    }
+
+    /// The corners of a drawn shape in the picture. Those of an area lie on the ground.
+    pub fn corners(&self, eye: &Eye) -> Vec<[f32; 2]> {
+        let lies = self.solid.form == Form::Area;
+        self.solid.outline.iter().flat_map(|o| o.corners().to_vec()).map(|[x, y]| eye.see(add(round(if lies { [x, 0.0, y] } else { [x, y, 0.0] }, self.solid.turn), self.middle()))).collect()
+    }
+}
+
+impl Eye {
+    /// The eye that sees a flat rectangle on the ground with these four corners. It stays as
+    /// high. `None` if no level eye sees one like that.
+    pub fn of_rectangle(&self, p: &[[f32; 2]]) -> Option<Self> {
+        let [a, b, c, d] = *p else { return None };
+        // Where the longer lines of two sides meet. Sides that run straight to the right meet
+        // nowhere.
+        let meet = |a: [f32; 2], b: [f32; 2], c: [f32; 2], d: [f32; 2]| {
+            let (u, v) = ([b[0] - a[0], b[1] - a[1]], [d[0] - c[0], d[1] - c[1]]);
+            let k = u[0] * v[1] - u[1] * v[0];
+            let sin = k / (u[0].hypot(u[1]) * v[0].hypot(v[1])).max(1e-6);
+            (sin.abs() > 0.012).then(|| {
+                let t = ((c[0] - a[0]) * v[1] - (c[1] - a[1]) * v[0]) / k;
+                [a[0] + u[0] * t, a[1] + u[1] * t]
+            })
+        };
+        let top = p.iter().map(|p| p[1]).fold(f32::MAX, f32::min);
+        let (one, two) = (meet(a, b, d, c), meet(b, c, a, d));
+        let mut eye = *self;
+        match (one, two) {
+            (Some(p), Some(q)) => {
+                // Both on the horizon. What is nearer to the picture says it better.
+                let far = |v: [f32; 2]| 1.0 / (v[0] - self.middle).hypot(v[1] - a[1]).max(1.0);
+                eye.horizon = (p[1] * far(p) + q[1] * far(q)) / (far(p) + far(q));
+                let square = -(p[0] - self.middle) * (q[0] - self.middle);
+                if square > 0.0 {
+                    eye.lens = square.sqrt().clamp(self.lens * 0.35, self.lens * 4.0);
+                }
+            }
+            (Some(p), None) | (None, Some(p)) => eye.horizon = p[1],
+            (None, None) => return None,
+        }
+        (eye.horizon < top - 2.0 && eye.horizon.is_finite()).then_some(eye)
+    }
+}
+
+/// How high the highest thing here is.
+pub fn top(blocks: &[Block], at: [f32; 2]) -> f32 {
+    blocks.iter().filter_map(|b| b.top(at)).fold(0.0, f32::max)
+}
+
+/// Where the ground, or the top of something, is seen in this pixel.
+pub fn floor(eye: &Eye, blocks: &[Block], pixel: [f32; 2]) -> [f32; 2] {
+    let way = eye.way(pixel);
+    let first = blocks.iter().filter_map(|b| b.hit(eye.at(), way)).min_by(|a, b| a.0.total_cmp(&b.0));
+    match first {
+        Some((t, n)) if n[1] > 0.5 && (NEAR..LAST).contains(&t) => [way[0] * t, t],
+        _ => eye.floor(pixel, 0.0),
+    }
+}
+
+/// Where a mannequin touches the ground, in pixels of its own picture.
+pub fn feet(figure: &Figure) -> [f32; 2] {
+    figure.camera().see(lowest(figure)).0
+}
+
+/// The middle of what is lowest.
+fn lowest(figure: &Figure) -> V {
+    let corners = body::body(figure).at;
+    let low = corners.iter().map(|p| p[1]).fold(f32::MAX, f32::min);
+    let (mut sum, mut count) = ([0.0; 3], 0.0);
+    for p in corners.iter().filter(|p| p[1] < low + 0.012) {
+        (sum, count) = (add(sum, *p), count + 1.0);
+    }
+    let middle = mul(sum, 1.0 / count);
+    [middle[0], low, middle[2]]
+}
+
+/// A mannequin at its place in the world.
+pub struct Placed {
+    pub figure: Figure,
+    /// Where it touches what it stands on: in its own world, and in the common one.
+    touches: V,
+    at: V,
+    tall: f32,
+    round: f32,
+}
+
+impl Placed {
+    /// Puts it on the ground or on what is there. Its distance and how far it is seen from
+    /// above follow from that.
+    pub fn new(mut figure: Figure, stand: &Stand, eye: &Eye, blocks: &[Block]) -> Self {
+        let touches = lowest(&figure);
+        let low = touches[1];
+        let [x, far] = stand.at;
+        let up = top(blocks, stand.at) + stand.up;
+        let middle = up + (super::MIDDLE[1] - low) * stand.tall;
+        figure.above = ((eye.high - middle) / x.hypot(far)).atan().to_degrees().clamp(-80.0, 80.0);
+        figure.far = (len([x, eye.high - middle, far]) / stand.tall).clamp(1.2, 100.0);
+        // The side that the eye sees stays the same wherever it stands.
+        Self { figure, touches, at: [x, up, -far], tall: stand.tall, round: (-x).atan2(far).to_degrees() + figure.around }
+    }
+
+    fn out(&self, p: V) -> V {
+        add(self.at, mul(round(sub(p, self.touches), self.round), self.tall))
+    }
+    fn back(&self, p: V) -> V {
+        add(self.touches, round(mul(sub(p, self.at), 1.0 / self.tall), -self.round))
+    }
+
+    /// The place where it touches the ground: in pixels of its own picture, and of the scene.
+    /// Then how many pixels of the scene one of the picture has.
+    pub fn touch(&self, eye: &Eye) -> ([f32; 2], [f32; 2], f32) {
+        (self.figure.camera().see(self.touches).0, eye.see(self.at), self.tall * eye.lens / -self.at[2] * super::WIDE / super::SIDE as f32)
+    }
+
+    /// Without what stands in front of it.
+    pub fn draw(&self, fine: bool, eye: &Eye, blocks: &[Block]) -> RgbaImage {
+        self.figure.draw_behind(fine, &|p| {
+            let p = self.out(p);
+            blocks.iter().any(|b| b.hit(eye.at(), sub(p, eye.at())).is_some_and(|(t, _)| t < 0.995))
+        })
+    }
+}
+
+/// The lamp above the viewer's left, as for the mannequins.
+fn sun() -> V {
+    unit([-0.5, 0.9, 0.8])
+}
+
+/// The shadow of a mannequin, and how near to the ground it is.
+pub struct Shade {
+    placed: Placed,
+    lamp: Lamp,
+    below: Lamp,
+}
+
+impl Shade {
+    pub fn new(placed: Placed) -> Self {
+        let b = body::body(&placed.figure);
+        let lamp = Lamp::new(&b, round(sun(), -placed.round));
+        Self { lamp, below: Lamp::new(&b, [0.0, -1.0, 0.0]), placed }
+    }
+}
+
+/// How much of the lamp's light reaches a place, and how much light from everywhere.
+fn light(p: V, n: V, shades: &[Shade], blocks: &[Block]) -> (f32, f32) {
+    let from = add(p, mul(n, 0.004));
+    let (mut lit, mut open) = (1f32, 1f32);
+    for s in shades {
+        let q = s.placed.back(from);
+        lit = lit.min(s.lamp.reaches(q));
+        if n[1] > 0.5 {
+            open = open.min(1.0 - 0.75 * s.below.near(q, 0.3));
+        }
+    }
+    // A lamp with a size has soft shadows.
+    if lit > 0.0 && !blocks.is_empty() {
+        let sun = sun();
+        let (a, b) = (unit(cross(sun, [0.0, 1.0, 0.0])), unit(cross(sun, cross(sun, [0.0, 1.0, 0.0]))));
+        const LOOKS: usize = 12;
+        let free = (0..LOOKS).filter(|i| {
+            // Along a spiral.
+            let (v, u) = (*i as f32 * 2.4).sin_cos();
+            let far = 0.05 * ((*i as f32 + 0.5) / LOOKS as f32).sqrt();
+            let way = add(sun, add(mul(a, u * far), mul(b, v * far)));
+            !blocks.iter().any(|b| b.hit(from, way).is_some())
+        });
+        lit = lit.min(free.count() as f32 / LOOKS as f32);
+    }
+    if n[1] > 0.5 {
+        for b in blocks {
+            let [w, h, d] = b.solid.size;
+            let q = round(sub(p, b.middle()), -b.solid.turn);
+            let away = (q[0].abs() - w / 2.0).max(0.0).hypot((q[2].abs() - d / 2.0).max(0.0));
+            if q[1].abs() < 0.02 {
+                open = open.min(1.0 - 0.45 * (1.0 - away / (h * 0.5).min(0.25)).max(0.0));
+            }
+        }
+    }
+    (lit, open)
+}
+
+fn grey(lit: f32, open: f32, n: V) -> f32 {
+    ((0.6 * lit * dot(n, sun()).max(0.0) + 0.36 * (0.5 + 0.5 * n[1]) * open + 0.07 * open) * 0.92 * 0.86).clamp(0.0, 1.0).powf(0.87)
+}
+
+/// Every line of a picture, by many threads.
+fn lines<T: Send>(all: &mut [T], long: usize, line: impl Fn(usize, &mut [T]) + Sync) {
+    let next = std::sync::Mutex::new(all.chunks_mut(long.max(1)).enumerate());
+    std::thread::scope(|s| {
+        for _ in 0..std::thread::available_parallelism().map_or(4, |n| n.get()) {
+            s.spawn(|| {
+                loop {
+                    let Some((n, part)) = next.lock().expect("no thread fails").next() else { return };
+                    line(n, part);
+                }
+            });
+        }
+    });
+}
+
+/// How light and how solid the mean of these looks at a pixel is.
+fn mean(pixel: &mut [u8], looks: usize, all: impl Iterator<Item = (f32, f32)>) {
+    let (sum, solid) = all.fold((0.0, 0.0), |(s, t), (v, a)| (s + v * a, t + a));
+    if solid > 0.0 {
+        let v = (sum / solid * 255.0).round() as u8;
+        pixel.copy_from_slice(&[v, v, v, (solid / looks as f32 * 255.0).round() as u8]);
+    }
+}
+
+fn looks(fine: bool) -> &'static [[f32; 2]] {
+    if fine { &[[0.25, 0.25], [0.75, 0.25], [0.25, 0.75], [0.75, 0.75]] } else { &[[0.5, 0.5]] }
+}
+
+/// One shape without what the others hide of it, and its left upper corner in the scene.
+pub fn draw_block(one: usize, blocks: &[Block], shades: &[Shade], eye: &Eye, size: [u32; 2], fine: bool) -> (RgbaImage, [u32; 2]) {
+    let [l, t, r, b] = blocks[one].around(eye, size);
+    let w = (r - l).max(1);
+    let mut img = RgbaImage::new(w, (b - t).max(1));
+    lines(&mut img, w as usize * 4, |y, line| {
+        for (x, pixel) in line.chunks_exact_mut(4).enumerate() {
+            // The light is looked up once for each side that shows in a pixel.
+            let mut known: Option<(V, (f32, f32))> = None;
+            let all = looks(fine).iter().filter_map(|o| {
+                let way = eye.way([(l as usize + x) as f32 + o[0], (t as usize + y) as f32 + o[1]]);
+                let (far, n) = blocks[one].hit(eye.at(), way)?;
+                if blocks.iter().enumerate().any(|(i, b)| i != one && b.hit(eye.at(), way).is_some_and(|h| h.0 < far)) {
+                    return None;
+                }
+                let (lit, open) = match known {
+                    _ if !fine => (1.0, 1.0),
+                    Some((m, light)) if dot(m, n) > 0.99 => light,
+                    _ => known.insert((n, light(add(eye.at(), mul(way, far)), n, shades, blocks))).1,
+                };
+                Some((grey(lit, open, n), 1.0))
+            });
+            mean(pixel, looks(fine).len(), all);
+        }
+    });
+    (img, [l, t])
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Ground {
+    /// Lines for the user, and only shadows in the image.
+    #[default]
+    Lines,
+    Shadows,
+    /// Grey like everything else.
+    Solid,
+}
+
+/// The ground up to the horizon.
+pub fn draw_ground(how: Ground, blocks: &[Block], shades: &[Shade], eye: &Eye, size: [u32; 2], fine: bool) -> RgbaImage {
+    const N: V = [0.0, 1.0, 0.0];
+    // Shadows are soft: one look for four pixels is enough, and in between it's a mix.
+    let (w, h) = (size[0] as usize / 2 + 2, size[1] as usize / 2 + 2);
+    let mut light_at = vec![(1f32, 1f32); if fine { w * h } else { 0 }];
+    lines(&mut light_at, w, |y, line| {
+        for (x, v) in line.iter_mut().enumerate() {
+            let way = eye.way([x as f32 * 2.0, y as f32 * 2.0]);
+            if way[1] < -eye.high / 40.0 {
+                *v = light(add(eye.at(), mul(way, eye.high / -way[1])), N, shades, blocks);
+            }
+        }
+    });
+    let light = |[x, y]: [f32; 2]| {
+        if !fine {
+            return (1.0, 1.0);
+        }
+        let (x, y) = (x / 2.0, y / 2.0);
+        let (i, j) = (x as usize, y as usize);
+        let of = |i: usize, j: usize| light_at[j * w + i];
+        let row = |j: usize| (mix(of(i, j).0, of(i + 1, j).0, x.fract()), mix(of(i, j).1, of(i + 1, j).1, x.fract()));
+        let (a, b) = (row(j), row(j + 1));
+        (mix(a.0, b.0, y.fract()), mix(a.1, b.1, y.fract()))
+    };
+    let look = |pixel: [f32; 2]| {
+        let way = eye.way(pixel);
+        if way[1] > -1e-4 {
+            return None;
+        }
+        let t = eye.high / -way[1];
+        let p = add(eye.at(), mul(way, t));
+        let (lit, open) = light(pixel);
+        if how == Ground::Solid {
+            return Some((mix(grey(lit, open, N), 0.62, (t / 80.0).min(0.6)), 1.0));
+        }
+        let dark = (0.62 * (1.0 - lit * (0.35 + 0.65 * open))).clamp(0.0, 0.62);
+        // One line for each metre, as wide as a pixel or two.
+        let wide = t / eye.lens;
+        let tall = wide * t / eye.high;
+        let line = |v: f32, wide: f32| (1.0 - (v - v.round()).abs() / (wide * 0.9).max(0.004)).clamp(0.0, 1.0);
+        let lines = if how == Ground::Lines { line(p[0], wide).max(line(p[2], tall)) * (1.0 - tall * 1.6).clamp(0.0, 1.0) * 0.55 } else { 0.0 };
+        let solid = 1.0 - (1.0 - dark) * (1.0 - lines);
+        (solid > 0.004).then(|| (lines / solid, solid))
+    };
+    let mut img = RgbaImage::new(size[0], size[1]);
+    lines(&mut img, size[0] as usize * 4, |y, line| {
+        for (x, pixel) in line.chunks_exact_mut(4).enumerate() {
+            mean(pixel, looks(fine).len(), looks(fine).iter().filter_map(|o| look([x as f32 + o[0], y as f32 + o[1]])));
+        }
+    });
+    img
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const EYE: Eye = Eye { middle: 832.0, horizon: 500.0, lens: 1500.0, high: 1.5 };
+
+    #[test]
+    fn a_pixel_on_the_ground_is_seen_where_it_is() {
+        for pixel in [[200.0, 700.0], [832.0, 1100.0], [1600.0, 560.0]] {
+            let [x, far] = EYE.floor(pixel, 0.0);
+            let [u, v] = EYE.see([x, 0.0, -far]);
+            assert!((u - pixel[0]).abs() < 0.1 && (v - pixel[1]).abs() < 0.1);
+        }
+        assert_eq!(EYE.floor([832.0, 300.0], 0.0)[1], LAST);
+    }
+
+    #[test]
+    fn a_mannequin_stands_on_the_ground_or_on_a_box() {
+        let f = Figure::new(crate::pose(0).0);
+        let stand = Stand::new([0.4, 5.0]);
+        let alone = Placed::new(f, &stand, &EYE, &[]);
+        let (_, at, scale) = alone.touch(&EYE);
+        assert!((at[1] - 950.0).abs() < 0.1, "{at:?}");
+        let near = Placed::new(f, &Stand::new([0.4, 2.5]), &EYE, &[]);
+        assert!((near.touch(&EYE).2 / scale - 2.0).abs() < 1e-3 && near.figure.above > alone.figure.above);
+        // On a box it stands higher, and what the box hides is gone.
+        let one = Block { solid: Solid { turn: 0.0, ..Solid::new(Form::Box) }, at: [0.4, 5.0], up: 0.0 };
+        let on = Placed::new(f, &stand, &EYE, &[one]);
+        assert!((on.touch(&EYE).1[1] - (950.0 - 0.45 * 300.0)).abs() < 0.2);
+        let front = Block { at: [0.4, 4.0], ..one };
+        let whole = |img: RgbaImage| img.pixels().filter(|p| p.0[3] > 128).count();
+        let (all, less) = (whole(alone.draw(false, &EYE, &[])), whole(alone.draw(false, &EYE, &[front])));
+        assert!(less < all * 95 / 100 && less > all / 2, "{all} {less}");
+        assert_eq!(floor(&EYE, &[one], EYE.see([0.4, 0.45, -5.0])).map(|v| (v * 100.0).round()), [40.0, 500.0]);
+    }
+
+    #[test]
+    fn shapes_are_hit_from_every_side() {
+        for form in Form::ALL {
+            let b = Block { solid: Solid { size: [1.0, 1.0, 1.0], turn: 30.0, form, outline: None }, at: [0.0, 4.0], up: 0.0 };
+            for a in 0..12 {
+                let (s, c) = (a as f32 * 30f32.to_radians()).sin_cos();
+                let from = [s * 5.0, 0.15, c * 5.0 - 4.0];
+                let (t, n) = b.hit(from, [-s, 0.0, -c]).expect("it is there");
+                assert!((3.9..5.0).contains(&t) && dot(n, [s, 0.0, c]) > 0.0, "{form:?} {a}: {t} {n:?}");
+            }
+            let (t, n) = b.hit([0.0, 3.0, -4.2], [0.0, -1.0, 0.0]).expect("it is there");
+            assert!(n[1] > 0.5 && (3.0 - t - b.top([0.0, 4.2]).unwrap()).abs() < 1e-3, "{form:?}");
+        }
+    }
+
+    #[test]
+    fn drawn_shapes_have_the_corners_that_were_clicked() {
+        let same = |a: &[[f32; 2]], b: &[[f32; 2]]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a[0] - b[0]).hypot(a[1] - b[1]) < 1.0);
+        let floor = [[300.0, 900.0], [900.0, 1100.0], [1200.0, 800.0], [900.0, 820.0], [700.0, 700.0]];
+        let area = Block::drawn(Form::Area, &floor, &EYE).unwrap();
+        assert!(same(&area.corners(&EYE), &floor), "{:?}", area.corners(&EYE));
+        assert!(area.top(EYE.floor([800.0, 950.0], 0.0)).is_some() && area.top(EYE.floor([900.0, 760.0], 0.0)).is_none());
+        let wall = [[300.0, 200.0], [1000.0, 350.0], [1000.0, 700.0], [300.0, 950.0]];
+        let panel = Block::drawn(Form::Panel, &wall, &EYE).unwrap();
+        assert!(same(&panel.corners(&EYE), &wall), "{:?}", panel.corners(&EYE));
+        let (_, n) = panel.hit(EYE.at(), EYE.way([600.0, 500.0])).expect("it is there");
+        assert!(n[2] > 0.0 && n[0] > 0.0, "{n:?}");
+        assert!(panel.hit(EYE.at(), EYE.way([600.0, 150.0])).is_none());
+    }
+
+    #[test]
+    fn a_rectangle_on_the_ground_says_where_the_horizon_is() {
+        let guess = Eye { horizon: 300.0, lens: 1000.0, ..EYE };
+        for turn in [30.0, -50.0, 0.0] {
+            let p: Vec<_> = [[-0.6, -1.0], [0.6, -1.0], [0.6, 1.0], [-0.6, 1.0]].iter().map(|[x, z]| EYE.see(add(round([*x, 0.0, *z], turn), [0.3, 0.0, -4.0]))).collect();
+            let eye = guess.of_rectangle(&p).unwrap();
+            assert!((eye.horizon - EYE.horizon).abs() < 1.0, "{turn}: {eye:?}");
+            assert!(turn == 0.0 || (eye.lens - EYE.lens).abs() < 5.0, "{turn}: {eye:?}");
+        }
+    }
+
+    /// `SET=a.png cargo test -p figure a_whole_set -- --ignored`
+    #[test]
+    #[ignore = "writes a picture to look at"]
+    fn a_whole_set() {
+        let size = [1664, 1248];
+        let block = |form, at| Block { solid: Solid::new(form), at, up: 0.0 };
+        let blocks = [block(Form::Wall, [0.0, 7.0]), block(Form::Box, [-1.0, 4.4]), block(Form::Stairs, [1.6, 5.4]), block(Form::Cylinder, [0.6, 3.6]), block(Form::Ramp, [-2.4, 5.6])];
+        let man = |n: usize, at| (Figure::new(crate::pose(n).0), Stand::new(at));
+        let men = [man(1, [0.1, 4.6]), man(4, [-0.85, 4.0]), man(8, [1.6, 5.7]), (Figure::new(crate::pose(6).0), Stand { up: 0.5, ..Stand::new([-1.9, 3.6]) })];
+        let now = std::time::Instant::now();
+        let shades: Vec<Shade> = men.iter().map(|(f, s)| Shade::new(Placed::new(*f, s, &EYE, &blocks))).collect();
+        println!("{:?} for shadows", now.elapsed());
+        let mut out = RgbaImage::from_pixel(size[0], size[1], image::Rgba([120, 140, 170, 255]));
+        let ground = draw_ground(if std::env::var("LINES").is_ok() { Ground::Lines } else { Ground::Solid }, &blocks, &shades, &EYE, size, true);
+        println!("{:?} with the ground", now.elapsed());
+        image::imageops::overlay(&mut out, &ground, 0, 0);
+        for i in 0..blocks.len() {
+            let (img, at) = draw_block(i, &blocks, &shades, &EYE, size, true);
+            image::imageops::overlay(&mut out, &img, at[0] as i64, at[1] as i64);
+        }
+        println!("{:?} with the shapes", now.elapsed());
+        for s in &shades {
+            let img = s.placed.draw(true, &EYE, &blocks);
+            let (from, to, k) = s.placed.touch(&EYE);
+            let side = (super::super::SIDE as f32 * k) as u32;
+            let img = image::imageops::resize(&img, side, side, image::imageops::FilterType::Triangle);
+            image::imageops::overlay(&mut out, &img, (to[0] - from[0] * k) as i64, (to[1] - from[1] * k) as i64);
+        }
+        out.save(std::env::var("SET").expect("the file in SET")).unwrap();
+    }
+}

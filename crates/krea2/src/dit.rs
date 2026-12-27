@@ -394,8 +394,16 @@ pub struct Dit {
 /// exactly twice as much. For a weight between two whole ones, some of the rows are used
 /// once more than others, evenly spread.
 pub fn weighted(all: usize, part: Range<usize>, weight: f64) -> Vec<u32> {
-    let times = |i: usize| match part.contains(&i).then(|| (i - part.start) as f64) {
-        Some(j) => ((j + 1.0) * weight + 1e-6).floor() as usize - (j * weight + 1e-6).floor() as usize,
+    each_weighted(all, &[(part, weight)])
+}
+
+/// The same with several parts, each with its own weight.
+pub fn each_weighted(all: usize, parts: &[Stress]) -> Vec<u32> {
+    let times = |i: usize| match parts.iter().find(|(part, _)| part.contains(&i)) {
+        Some((part, weight)) => {
+            let j = (i - part.start) as f64;
+            ((j + 1.0) * weight + 1e-6).floor() as usize - (j * weight + 1e-6).floor() as usize
+        }
         None => 1,
     };
     (0..all).flat_map(|i| std::iter::repeat_n(i as u32, times(i).max(1))).collect()
@@ -405,8 +413,12 @@ pub fn weighted(all: usize, part: Range<usize>, weight: f64) -> Vec<u32> {
 pub type Stress = (Range<usize>, f64);
 
 /// The rows of the keys and values of `all` tokens, the first word of which is `first`.
-pub(crate) fn stressed(all: usize, first: usize, stress: Option<&Stress>, device: &Device) -> Result<Option<Tensor>> {
-    stress.map(|(part, weight)| Tensor::new(weighted(all, part.start + first..part.end + first, *weight), device)).transpose()
+pub(crate) fn stressed(all: usize, first: usize, stress: &[Stress], device: &Device) -> Result<Option<Tensor>> {
+    if stress.is_empty() {
+        return Ok(None);
+    }
+    let parts: Vec<Stress> = stress.iter().map(|(part, weight)| (part.start + first..part.end + first, *weight)).collect();
+    Tensor::new(each_weighted(all, &parts), device).map(Some)
 }
 
 /// Keys or values, (1, heads, tokens, head), in these rows.

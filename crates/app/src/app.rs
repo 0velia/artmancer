@@ -193,12 +193,16 @@ pub struct App {
     /// The image that is being made comes from Studio.
     blending: bool,
     /// What follows on the image of the scene.
-    casting: VecDeque<Order>,
+    casting: VecDeque<(bool, Order)>,
     info: Option<Info>,
     /// The texts for whoever writes the prompts.
     tasks: Tasks,
     /// The new name of one, while it is typed.
     naming: Option<String>,
+    /// The style of the image that Studio is making.
+    studio_look: Option<&'static str>,
+    /// The styles are shown over Studio.
+    studio_styles: bool,
     /// The styles in their panel, once it was open.
     styles: Option<Picker>,
     library: Library,
@@ -310,6 +314,8 @@ impl App {
             info: None,
             tasks,
             naming: None,
+            studio_look: None,
+            studio_styles: false,
             styles: None,
             library,
             drawer: None,
@@ -549,6 +555,10 @@ impl App {
             let mode = mode.replace("studio-cast", "studio-figure");
             self.studio.demo(ctx, &files, &mode, self.refmods.shelf.all.first());
             self.gallery.shown = None;
+            if mode == "studio-styles" {
+                self.settings.studio_styles = self.library.styles.iter().zip([1.0, 2.5, 3.0]).map(|(s, n)| (s.id.clone(), n)).collect();
+                self.studio_styles = true;
+            }
             if mode == "studio-making" {
                 (self.blending, self.stage) = (true, Stage::Working(Progress::Step(3)));
             }
@@ -1146,7 +1156,7 @@ impl App {
             prompt: self.with_triggers(&self.styled()),
             recipe: self.recipe(),
             style: self.style().map(|s| s.name.as_str()),
-            look: self.style().map(|s| (s.look().to_string(), self.style_strength())),
+            look: self.style().map(|s| (s.look().to_string(), self.style_strength())).into_iter().collect(),
             character: self.has_person().then_some(self.settings.character.order.seed),
             size: self.size,
             steps: self.pace().0,
@@ -1175,6 +1185,9 @@ impl App {
             missing: if self.looking.is_some() { "Looking for your models…" } else { "Blending needs FLUX.2 Klein or Qwen Image 2.1. Settings, Downloads has them." },
             family: self.settings.studio_family.filter(|f| ready.contains(f)).or(ready.first().copied()),
             light: self.settings.studio_light,
+            styles: self.settings.studio_styles.iter().filter_map(|(id, strength)| self.library.called(id).map(|s| studio::Styled { name: &s.name, words: s.look().trim_end_matches(['.', ',', ' ']).into(), strength: *strength })).collect(),
+            mix: self.settings.studio_mix,
+            styling: self.studio_styles,
             refmods: self.refmods.shelf.all.clone(),
             loras: Vec::new(),
             person: Character { on: true, outfit: None, ..self.settings.character.clone() }.words("", true, None, true),
@@ -1212,15 +1225,19 @@ impl App {
                 return;
             }
         };
-        // The image to change is there once the one before is done.
-        self.casting = roles
-            .into_iter()
-            .map(|r| {
+        // Each style with the same seed, so that nothing but the style differs.
+        self.casting.clear();
+        for looks in with.takes() {
+            let styled = |order: Order| Order { prompt: studio::in_style(&order.prompt, looks), style: looks.first().map(|l| l.name), look: looks.iter().map(|l| (l.words.clone(), l.strength)).collect(), ..order };
+            self.casting.push_back((true, styled(order.clone())));
+            // The image to change is there once the one before is done.
+            for r in &roles {
                 let loras = order.loras.iter().filter(|l| r.lora.as_ref().is_none_or(|own| own.0 != l.0)).cloned().chain(r.lora.clone()).collect();
-                Order { prompt: r.words, edit: r.pictures, painted: Some(r.painted), loras, ..order.clone() }
-            })
-            .collect();
-        self.start_studio(order);
+                self.casting.push_back((false, styled(Order { prompt: r.words.clone(), edit: r.pictures.clone(), painted: Some(r.painted.clone()), loras, ..order.clone() })));
+            }
+        }
+        let Some((_, first)) = self.casting.pop_front() else { return };
+        self.start_studio(first);
     }
 
     /// Paints what was behind something that is taken out of a layer.
@@ -1239,7 +1256,9 @@ impl App {
 
     fn start_studio(&mut self, order: Order) {
         (self.order, self.turn) = (None, (1, 1 + self.casting.len() as u32));
-        self.batch.begin(1);
+        // Only the last image of each style goes into the strip.
+        self.batch.begin(1 + self.casting.iter().filter(|c| c.0).count() as u32);
+        self.studio_look = order.style;
         self.studio.begin();
         self.blending = true;
         self.stage = Stage::Loading("the model", 0.0);
@@ -1279,7 +1298,7 @@ impl App {
             prompt: String::new(),
             recipe: String::new(),
             style: None,
-            look: None,
+            look: Vec::new(),
             character: None,
             size: self.studio.size(),
             steps,
@@ -1297,10 +1316,14 @@ impl App {
         })
     }
 
-    /// The next mannequin of the scene becomes the character of its RefMod, in this image.
+    /// The next mannequin of the scene becomes the character of its RefMod, in this image, or
+    /// the scene is made again in the next style.
     fn cast_next(&mut self, image: PathBuf) -> bool {
-        let Some(mut order) = self.casting.pop_front() else { return false };
-        order.edit.insert(0, image);
+        let Some((anew, mut order)) = self.casting.pop_front() else { return false };
+        if !anew {
+            order.edit.insert(0, image);
+        }
+        self.studio_look = order.style;
         self.turn.0 += 1;
         self.blending = true;
         self.stage = Stage::Loading("the model", 0.0);
@@ -1959,7 +1982,11 @@ impl App {
                         None
                     };
                     let held = self.batch.held(&self.gallery).and_then(|i| self.gallery.pictures[i].file.clone());
-                    self.batch.add(file.clone(), self.last_seed, self.style().map(|s| s.name.as_str()), self.picked_words());
+                    if scene.is_none() {
+                        self.batch.add(file.clone(), self.last_seed, self.style().map(|s| s.name.as_str()), self.picked_words());
+                    } else if self.casting.front().is_none_or(|next| next.0) {
+                        self.batch.add(file.clone(), self.last_seed, self.studio_look, String::new());
+                    }
                     self.gallery.add(file, prompt, size, self.last_seed.map(u64::from), texture, before);
                     // Whoever looks at an earlier one of the batch goes on doing so.
                     if let Some(i) = held.and_then(|f| self.gallery.place_of(&f)) {
@@ -4014,6 +4041,7 @@ impl App {
         let library = &self.library;
         let picker = self.styles.get_or_insert_with(|| Picker::new(if favourites.is_empty() { Shelf::All } else { Shelf::Favourites }));
         let (mut picked, mut starred, mut more) = (None, None, false);
+        let chosen: Vec<&String> = if self.settings.studio { self.settings.studio_styles.iter().map(|s| &s.0).collect() } else { self.settings.style.iter().collect() };
         let edit = egui::TextEdit::singleline(&mut picker.search).hint_text("Search all styles").desired_width(f32::INFINITY).margin(Margin::symmetric(10, 8)).background_color(theme::RAISED);
         ui.add(edit);
         let searching = !picker.search.trim().is_empty();
@@ -4059,7 +4087,7 @@ impl App {
             for row in seen.chunks(columns) {
                 ui.horizontal(|ui| {
                     for &style in row {
-                        let on = self.settings.style.as_ref() == Some(&style.id);
+                        let on = chosen.contains(&&style.id);
                         let starry = favourites.contains(&style.id);
                         let (rect, r) = ui.allocate_exact_size(Vec2::new(side, side + NAME), if open { Sense::click() } else { Sense::hover() });
                         r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, open, on, &style.name));
@@ -4079,7 +4107,7 @@ impl App {
                         ui.painter().galley(picture.left_bottom() + Vec2::new(0.0, 5.0), name, ink);
                         if r.on_hover_text(&style.name).clicked() {
                             // A second click takes it off again.
-                            picked = Some((!on).then(|| style.id.clone()));
+                            picked = Some((!on, style.id.clone()));
                         }
                         if starry || over {
                             let corner = Rect::from_min_size(picture.right_top() - Vec2::new(28.0, 0.0), Vec2::splat(28.0));
@@ -4098,8 +4126,16 @@ impl App {
             }
             self.save_settings();
         }
-        if let Some(style) = picked {
-            self.set_style(style);
+        match picked {
+            Some((on, style)) if self.settings.studio => {
+                self.settings.studio_styles.retain(|s| s.0 != style);
+                if on {
+                    self.settings.studio_styles.push((style, 1.0));
+                }
+                self.save_settings();
+            }
+            Some((on, style)) => self.set_style(on.then_some(style)),
+            None => {}
         }
         if more {
             (self.show_settings, self.page) = (true, Page::Styles);
@@ -5417,8 +5453,77 @@ impl App {
             self.save_settings();
         }
         self.go_button(ui, go);
+        let was = std::mem::replace(&mut self.studio_styles, by.styling);
+        if self.studio_styles {
+            // Above the words, over the stage.
+            let size = Vec2::new(420.0, (area.height() - 190.0).clamp(240.0, 620.0));
+            let corner = Pos2::new(area.left() + 112.0, area.bottom() - 146.0 - size.y);
+            let shown = egui::Area::new(egui::Id::unique("studio styles")).order(egui::Order::Foreground).fixed_pos(corner).show(ui.ctx(), |ui| {
+                let panel = Rect::from_min_size(corner, size);
+                ui.allocate_rect(panel, Sense::click_and_drag());
+                ui.painter().rect_filled(panel, 0.0, theme::PANEL);
+                ui.painter().rect_stroke(panel, 0.0, Stroke::new(1.0, theme::RAISED), StrokeKind::Inside);
+                ui.scope_builder(UiBuilder::new().id_salt("studio styles inside").max_rect(panel.shrink(14.0)), |ui| {
+                    ui.shrink_clip_rect(panel);
+                    self.studio_looks(ui);
+                    self.styles_panel(ui);
+                });
+            });
+            let outside = ui.input(|i| i.pointer.primary_pressed() && i.pointer.latest_pos().is_some_and(|p| !shown.response.rect.contains(p)));
+            // The list of shelves opens over it.
+            let other = egui::Popup::is_any_open(ui.ctx());
+            if was && (outside && !other || !other && ui.input(|i| i.key_pressed(egui::Key::Escape)) || self.show_settings) {
+                self.studio_styles = false;
+            }
+        }
         if let Some(fill) = self.studio.next_fill() {
             self.fill(fill);
+        }
+    }
+
+    /// The styles that were picked for the scene, each with its strength.
+    fn studio_looks(&mut self, ui: &mut egui::Ui) {
+        let known = |id: &String| self.library.called(id);
+        let mut all = self.settings.studio_styles.clone();
+        if all.is_empty() {
+            ui.label(theme::muted("Click one or more styles. A second click takes one off."));
+            ui.add_space(6.0);
+            return;
+        }
+        let (mut done, mut gone, mut mix) = (false, None, self.settings.studio_mix);
+        egui::ScrollArea::vertical().id_salt("picked styles").max_height(136.0).auto_shrink([false, true]).show(ui, |ui| {
+            for (i, (id, strength)) in all.iter_mut().enumerate() {
+                let Some(style) = known(id) else { continue };
+                ui.horizontal(|ui| {
+                    ui.set_min_height(30.0);
+                    ui.allocate_ui_with_layout(Vec2::new(132.0, 30.0), Layout::left_to_right(Align::Center), |ui| {
+                        ui.set_min_width(132.0);
+                        ui.add(egui::Label::new(&style.name).truncate()).on_hover_text(style.look());
+                    });
+                    ui.spacing_mut().slider_width = 128.0;
+                    ui.spacing_mut().interact_size.y = 28.0;
+                    let slider = rail(ui, egui::Slider::new(strength, 1.0..=5.0).step_by(0.5).fixed_decimals(1)).on_hover_text("How much this style counts. 1 is the model without help.");
+                    done |= settled(&slider);
+                    if icon_button(ui, "Take it off", &icons::CLOSE).clicked() {
+                        gone = Some(i);
+                    }
+                });
+            }
+        });
+        if all.len() > 1 {
+            let ways = [(false, "One image each", "The same scene and seed in every style, to compare"), (true, "Mixed into one", "One image with all of these styles together")];
+            if let Some(way) = ui.horizontal(|ui| choices(ui, mix, &ways)).inner {
+                (mix, done) = (way, true);
+            }
+        }
+        ui.add_space(8.0);
+        if let Some(i) = gone {
+            all.remove(i);
+            done = true;
+        }
+        (self.settings.studio_styles, self.settings.studio_mix) = (all, mix);
+        if done {
+            self.save_settings();
         }
     }
 

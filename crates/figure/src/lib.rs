@@ -3,6 +3,7 @@
 
 mod body;
 mod draw;
+pub mod set;
 
 pub use body::Grip;
 use body::Rest;
@@ -12,7 +13,8 @@ type V = [f32; 3];
 
 /// The sides of the picture, in pixels.
 pub const SIDE: u32 = 1024;
-/// How far away the viewer is, and how much of the world fits in the picture there, in metres.
+/// How far away the viewer usually is, and how much of the world fits in the picture there, in
+/// metres.
 const FAR: f32 = 5.0;
 const WIDE: f32 = 2.8;
 /// The middle of the picture.
@@ -81,6 +83,15 @@ pub struct Pose {
     pub palms: [f32; 2],
 }
 
+/// So many pixels of the picture has one metre at the figure.
+pub fn per_metre() -> f32 {
+    SIDE as f32 / WIDE
+}
+
+fn usual() -> f32 {
+    FAR
+}
+
 fn half() -> f32 {
     0.5
 }
@@ -97,6 +108,9 @@ pub struct Figure {
     /// Turned around, and seen from above, in degrees.
     pub around: f32,
     pub above: f32,
+    /// How far away the viewer is. The figure stays as large, but what is near grows.
+    #[serde(default = "usual")]
+    pub far: f32,
 }
 
 /// What can be pulled. The number is the side.
@@ -185,6 +199,7 @@ struct Camera {
     to: V,
     right: V,
     up: V,
+    far: f32,
 }
 
 impl Camera {
@@ -192,7 +207,7 @@ impl Camera {
     fn see(&self, p: V) -> ([f32; 2], f32) {
         let q = sub(p, self.eye);
         let far = dot(q, self.to).max(0.1);
-        let scale = SIDE as f32 * FAR / WIDE / far;
+        let scale = SIDE as f32 * self.far / WIDE / far;
         let half = SIDE as f32 / 2.0;
         ([half + dot(q, self.right) * scale, half - dot(q, self.up) * scale], far)
     }
@@ -200,14 +215,14 @@ impl Camera {
     /// The place in the world under a pixel, at this distance.
     fn at(&self, [x, y]: [f32; 2], far: f32) -> V {
         let half = SIDE as f32 / 2.0;
-        let scale = WIDE / FAR / SIDE as f32 * far;
+        let scale = WIDE / self.far / SIDE as f32 * far;
         add(self.eye, add(mul(self.to, far), add(mul(self.right, (x - half) * scale), mul(self.up, (half - y) * scale))))
     }
 }
 
 impl Figure {
     pub fn new(pose: Pose) -> Self {
-        Self { pose, shape: 0.4, build: 0.4, age: 1.0, muscles: 0.5, around: 20.0, above: 0.0 }
+        Self { pose, shape: 0.4, build: 0.4, age: 1.0, muscles: 0.5, around: 20.0, above: 0.0, far: FAR }
     }
 
     fn bones(&self) -> Bones {
@@ -255,7 +270,7 @@ impl Figure {
         let from = [a.sin() * h.cos(), h.sin(), a.cos() * h.cos()];
         let to = mul(from, -1.0);
         let right = [a.cos(), 0.0, -a.sin()];
-        Camera { eye: add(MIDDLE, mul(from, FAR)), to, right, up: cross(right, to) }
+        Camera { eye: add(MIDDLE, mul(from, self.far)), to, right, up: cross(right, to), far: self.far }
     }
 
     fn place(&self, j: Joint) -> V {

@@ -441,7 +441,7 @@ impl ZImage {
         for b in &ends.picture_blocks {
             picture = b.forward(&picture, Some(&time), &own, None, None)?;
         }
-        let taken = stressed(pixels + words, pixels, text.stress.as_ref(), &self.device)?;
+        let taken = stressed(pixels + words, pixels, text.stress.as_slice(), &self.device)?;
         let mut all = vec![&picture, &text.words];
         all.extend(text.against.iter().map(|a| &a.0));
         let y = self.blocks.run(Tensor::cat(&all, 1)?, None, |b, x| b.forward(x, Some(&time), &rope, taken.as_ref(), flip.as_ref()))?;

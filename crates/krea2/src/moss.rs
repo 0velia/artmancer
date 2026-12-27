@@ -391,7 +391,7 @@ impl Moss {
         };
         let words_in = read(text, pixels)?;
         let picture = ends.first.forward(&x.to_dtype(self.dtype)?.flatten_from(2)?.transpose(1, 2)?.contiguous()?)?;
-        let taken = stressed(pixels + words, pixels, stress, &self.device)?;
+        let taken = stressed(pixels + words, pixels, stress.map_or(&[], std::slice::from_ref), &self.device)?;
         let mut all = vec![picture, words_in];
         if let Some((other, _)) = against {
             all.push(read(other, pixels + words)?);

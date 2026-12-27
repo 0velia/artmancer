@@ -228,6 +228,10 @@ pub struct Settings {
     /// The model that blends there, if another one than the best was picked, and the light.
     pub studio_family: Option<Family>,
     pub studio_light: crate::studio::Light,
+    /// The styles of the images made there, each with its strength, and whether they go into
+    /// one image instead of one each.
+    pub studio_styles: Vec<(String, f64)>,
+    pub studio_mix: bool,
     #[serde(skip)]
     pub hide_prompt: bool,
     /// A text model writes a full prompt first.

@@ -94,7 +94,7 @@ pub struct KleinPipeline {
     device: Device,
     loras: Vec<(PathBuf, f64)>,
     /// Words of the prompt that count more than once, and how many times.
-    stress: Option<(String, f64)>,
+    stress: Vec<(String, f64)>,
     unwanted: String,
     without: Option<Without>,
     /// The last prompt and what was unwanted, already read.
@@ -106,7 +106,7 @@ pub struct KleinPipeline {
 impl KleinPipeline {
     pub fn load(files: Files, device: &Device, tell: impl FnMut(f32)) -> Result<Self> {
         let model = Klein::load(Weights::open(&[&files.image_model])?, 0, device, tell)?;
-        Ok(Self { files, prompts: Prompts::new()?, model, device: device.clone(), loras: Vec::new(), stress: None, unwanted: String::new(), without: None, read: Vec::new(), edited: Vec::new() })
+        Ok(Self { files, prompts: Prompts::new()?, model, device: device.clone(), loras: Vec::new(), stress: Vec::new(), unwanted: String::new(), without: None, read: Vec::new(), edited: Vec::new() })
     }
 
     pub fn files(&self) -> &Files {
@@ -141,8 +141,8 @@ impl KleinPipeline {
     }
 
     /// These words of the prompt count `weight` times, for a style.
-    pub fn set_stress(&mut self, words: Option<(String, f64)>) {
-        self.stress = words.filter(|(_, weight)| *weight > 1.0);
+    pub fn set_stress(&mut self, words: Vec<(String, f64)>) {
+        self.stress = words.into_iter().filter(|(_, weight)| *weight > 1.0).collect();
     }
 
     /// Leaves some pictures out in a part of the steps.
@@ -226,11 +226,14 @@ impl KleinPipeline {
             note(format!("editing {}", images(edit.len())));
         }
         let over = redo.over.map(|(p, _)| self.encode(p)).transpose()?;
-        let stress = |prompt: &str| match &self.stress {
-            Some((words, weight)) => Ok::<_, Error>(place(&self.prompts, prompt, words)?.map(|part| (part, *weight))),
-            None => Ok(None),
+        let stress = |prompt: &str| {
+            let mut parts = Vec::new();
+            for (words, weight) in &self.stress {
+                parts.extend(place(&self.prompts, prompt, words)?.map(|part| (part, *weight)));
+            }
+            Ok::<_, Error>(parts)
         };
-        let stresses = (stress(prompt)?, without.as_ref().map(|l| stress(&l.prompt)).transpose()?.flatten());
+        let stresses = (stress(prompt)?, without.as_ref().map(|l| stress(&l.prompt)).transpose()?.unwrap_or_default());
         let kept = redo.kept(over.as_ref().or(edited.first()), 1)?;
         let texts = self.read(wanted)?;
 

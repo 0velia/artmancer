@@ -407,7 +407,8 @@ pub fn qwen21_timesteps(steps: usize, tokens: usize, pace: Pace) -> Vec<f64> {
 pub struct Asked<'a, E> {
     /// (1, tokens, width) from the text encoder.
     pub text: &'a Tensor,
-    pub stress: Option<Stress>,
+    /// The words that count more than once.
+    pub stress: Vec<Stress>,
     /// The text to steer away from, and how hard.
     pub unwanted: Option<(&'a Tensor, f64)>,
     /// A text with words whose effect is turned around, and which of its tokens they are,
@@ -418,7 +419,7 @@ pub struct Asked<'a, E> {
 
 impl<'a, E> Asked<'a, E> {
     pub fn new(text: &'a Tensor) -> Self {
-        Self { text, stress: None, unwanted: None, against: None, edited: &[] }
+        Self { text, stress: Vec::new(), unwanted: None, against: None, edited: &[] }
     }
 }
 
@@ -490,7 +491,10 @@ pub fn sample_qwen21(
         }
         let mut read = |text: &Tensor, edited: &[Edited]| with_room(model, noise.device(), |m| m.read(text, edited));
         let mut text = read(asked.text, asked.edited)?;
-        if let Some((part, weight)) = asked.stress {
+        // From the last to the first, since each moves what comes after it.
+        let mut stress = asked.stress;
+        stress.sort_by_key(|(part, _)| std::cmp::Reverse(part.start));
+        for (part, weight) in stress {
             text.stress(qwen21::shifted(asked.edited, part), weight)?;
         }
         if let Some((other, parts)) = asked.against {

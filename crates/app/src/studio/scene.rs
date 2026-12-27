@@ -4,6 +4,7 @@ use std::io::{Cursor, Read, Seek, Write};
 use std::path::Path;
 use std::sync::Arc;
 
+use figure::set::{self, Block, Eye, Form, Ground, Placed, Shade, Solid, Stand};
 use figure::Figure;
 use image::{GrayImage, ImageFormat, Luma, Rgba, RgbaImage};
 use serde::{Deserialize, Serialize};
@@ -32,6 +33,13 @@ pub struct Layer {
     pub place: Place,
     /// A mannequin, of which the picture is only a drawing, and who it stands for.
     pub figure: Option<Figure>,
+    /// What stands in the 3D set of the scene, and what is part of it: a wall, a box, or the
+    /// ground. Their pictures and places follow from it, see `arrange`.
+    pub stand: Option<Stand>,
+    pub solid: Option<Solid>,
+    pub ground: Option<Ground>,
+    made: Option<Drawn>,
+    /// Who it stands for, or what a shape is.
     pub who: String,
     /// The files of the RefMods that show who it becomes, and what it wears.
     pub cast: Option<String>,
@@ -56,6 +64,14 @@ pub struct Place {
     pub flip: bool,
 }
 
+/// What a picture of the 3D set was drawn from, with and without everything around it.
+#[derive(Clone, PartialEq)]
+struct Drawn {
+    own: String,
+    all: String,
+    fine: bool,
+}
+
 /// The same place in two pictures, in pixels of each.
 pub type Pair = ([f32; 2], [f32; 2]);
 
@@ -78,6 +94,11 @@ impl Place {
 }
 
 impl Layer {
+    /// Whether it's a picture of the user's, and not something drawn from numbers.
+    pub fn is_picture(&self) -> bool {
+        self.figure.is_none() && self.solid.is_none() && self.ground.is_none()
+    }
+
     pub fn sides(&self) -> [f32; 2] {
         let [l, t, r, b] = self.frame;
         [(r - l) as f32, (b - t) as f32]
@@ -133,6 +154,7 @@ impl Layer {
     /// Draws the mannequin in another way. It keeps its place on the stage.
     pub fn set_figure(&mut self, new: Figure, fine: bool) {
         self.figure = Some(new);
+        self.made = None;
         self.picture = Arc::new(new.draw(fine));
         self.trim();
     }
@@ -198,7 +220,7 @@ impl Layer {
             (a, b) => a.is_none() && b.is_none(),
         };
         let rest = |l: &Self| (l.id, l.frame, l.place, l.figure, l.shown, l.opacity, l.soft);
-        cut && Arc::ptr_eq(&self.picture, &other.picture) && rest(self) == rest(other) && self.name == other.name && (&self.who, &self.cast, &self.wears, &self.lora) == (&other.who, &other.cast, &other.wears, &other.lora)
+        cut && (self.stand, self.solid, self.ground) == (other.stand, other.solid, other.ground) && Arc::ptr_eq(&self.picture, &other.picture) && rest(self) == rest(other) && self.name == other.name && (&self.who, &self.cast, &self.wears, &self.lora) == (&other.who, &other.cast, &other.wears, &other.lora)
     }
 
     /// As it is drawn: cut out, with its soft edge, and each colour times how solid it is.
@@ -249,12 +271,22 @@ pub struct Scene {
     pub name: String,
     pub size: Size,
     pub layers: Vec<Layer>,
+    /// From where the ground and all that stands on it are seen.
+    pub eye: Eye,
+    /// What the user says about all of it. Kept with a scene, but not with a step of undo.
+    pub words: String,
     next: u64,
+}
+
+fn usual_eye(size: Size) -> Eye {
+    let (w, h) = (size.w as f32, size.h as f32);
+    Eye { middle: w / 2.0, horizon: h * 0.42, lens: h * 1.2, high: 1.5 }
 }
 
 impl Default for Scene {
     fn default() -> Self {
-        Self { name: String::new(), size: Size { w: 1664, h: 1248 }, layers: Vec::new(), next: 1 }
+        let size = Size { w: 1664, h: 1248 };
+        Self { name: String::new(), size, layers: Vec::new(), eye: usual_eye(size), words: String::new(), next: 1 }
     }
 }
 
@@ -308,6 +340,10 @@ impl Scene {
             frame,
             place: Place { at: [w / 2.0, h / 2.0], scale: 1.0, turn: 0.0, flip: false },
             figure: None,
+            stand: None,
+            solid: None,
+            ground: None,
+            made: None,
             who: String::new(),
             cast: None,
             wears: None,
@@ -321,9 +357,196 @@ impl Scene {
             layer.place.at = [w / 2.0, h / 2.0];
         }
         let [across, down] = [w / layer.sides()[0], h / layer.sides()[1]];
-        layer.place.scale = if self.layers.is_empty() { across.max(down) } else { across.min(down) * 0.8 };
-        self.layers.push(layer);
+        // The first one is the background, also when mannequins came before it.
+        let first = !self.layers.iter().any(Layer::is_picture);
+        layer.place.scale = if first { across.max(down) } else { across.min(down) * 0.8 };
+        self.layers.insert(if first { 0 } else { self.layers.len() }, layer);
         id
+    }
+
+    /// Whether there is a ground, or something that stands on it.
+    pub fn has_set(&self) -> bool {
+        self.layers.iter().any(|l| l.ground.is_some() || l.stand.is_some())
+    }
+
+    /// Something drawn from numbers. Its picture follows.
+    fn add_drawn(&mut self, name: &str, at: usize) -> &mut Layer {
+        let id = self.add(name.into(), RgbaImage::from_pixel(1, 1, Rgba([128, 128, 128, 255])));
+        let i = self.layers.iter().position(|l| l.id == id).expect("just added");
+        let mut l = self.layers.remove(i);
+        l.place.scale = 1.0;
+        let at = at.min(self.layers.len());
+        self.layers.insert(at, l);
+        &mut self.layers[at]
+    }
+
+    /// The ground, right above the background. There is only one.
+    pub fn add_ground(&mut self) -> u64 {
+        if let Some(l) = self.layers.iter().find(|l| l.ground.is_some()) {
+            return l.id;
+        }
+        if !self.has_set() {
+            // The one mannequin that is there keeps its size: the horizon goes where a person's
+            // eyes would be.
+            let man = self.layers.iter().find_map(|l| Some((l.of_picture(set::feet(&l.figure?))[1], l.place.scale * figure::per_metre())));
+            if let Some((feet, metre)) = man {
+                let h = self.size.h as f32;
+                self.eye.horizon = (feet - metre * self.eye.high).clamp(-h, h * 0.95);
+            }
+        }
+        let at = self.layers.first().is_some_and(|l| l.is_picture() && l.cut.is_none()) as usize;
+        let l = self.add_drawn("Ground", at);
+        l.ground = Some(Ground::default());
+        l.id
+    }
+
+    /// A shape on the ground, below the mannequins.
+    pub fn add_solid(&mut self, solid: Solid, at: Option<[f32; 2]>) -> u64 {
+        self.add_ground();
+        let (w, h) = (self.size.w as f32, self.size.h as f32);
+        let high = if solid.form == Form::Wall { 0.3 } else { 0.6 };
+        let pixel = [w / 2.0, self.eye.horizon + (h - self.eye.horizon).max(h * 0.2) * high];
+        let at = at.unwrap_or_else(|| self.eye.floor(pixel, 0.0));
+        let count = self.layers.iter().filter(|l| l.solid.is_some_and(|s| s.form.name() == solid.form.name())).count();
+        let name = if count == 0 { solid.form.name().to_string() } else { format!("{} {}", solid.form.name(), count + 1) };
+        let below = self.layers.iter().position(|l| l.figure.is_some()).unwrap_or(self.layers.len());
+        let l = self.add_drawn(&name, below);
+        (l.solid, l.stand) = (Some(solid), Some(Stand::new(at)));
+        l.id
+    }
+
+    /// The shapes that can be seen, without this one. What stands on another is higher.
+    pub fn blocks(&self, without: Option<u64>) -> Vec<(u64, Block)> {
+        let mut all: Vec<(u64, Block)> = Vec::new();
+        for l in self.layers.iter().filter(|l| l.shown && Some(l.id) != without) {
+            let (Some(solid), Some(stand)) = (l.solid, l.stand) else { continue };
+            let lies = matches!(solid.form, Form::Area | Form::Panel | Form::Wall);
+            let below = if lies { 0.0 } else { set::top(&all.iter().map(|b| b.1).collect::<Vec<_>>(), stand.at) };
+            all.push((l.id, Block { solid, at: stand.at, up: below + stand.up }));
+        }
+        all
+    }
+
+    /// Lets a mannequin stand on the ground, where its feet are now.
+    pub fn put_on_ground(&mut self, id: u64) {
+        self.add_ground();
+        let Some(l) = self.layer(id) else { return };
+        let Some(f) = l.figure else { return };
+        let mut feet = l.of_picture(set::feet(&f));
+        // Not at the end of the world.
+        feet[1] = feet[1].max(self.eye.horizon + self.eye.lens * self.eye.high / 25.0);
+        let blocks: Vec<Block> = self.blocks(None).into_iter().map(|b| b.1).collect();
+        let at = set::floor(&self.eye, &blocks, feet);
+        if let Some(l) = self.layer_mut(id) {
+            l.stand = Some(Stand::new(at));
+            l.place.turn = 0.0;
+        }
+    }
+
+    /// A new one stands beside those that are there already.
+    pub fn put_new_on_ground(&mut self, id: u64, count: usize) {
+        let (w, h) = (self.size.w as f32, self.size.h as f32);
+        let aside = [0.5, 0.3, 0.7, 0.4, 0.6][count % 5];
+        let low = (self.eye.horizon + (h - self.eye.horizon) * 0.75).max(self.eye.horizon + 20.0);
+        let blocks: Vec<Block> = self.blocks(None).into_iter().map(|b| b.1).collect();
+        let at = set::floor(&self.eye, &blocks, [w * aside, low]);
+        if let Some(l) = self.layer_mut(id) {
+            l.stand = Some(Stand::new(at));
+        }
+    }
+
+    /// The corners of a drawn shape.
+    pub fn vertices(&self, l: &Layer) -> Vec<[f32; 2]> {
+        let (Some(solid), Some(stand)) = (l.solid, l.stand) else { return Vec::new() };
+        Block { solid, at: stand.at, up: stand.up }.corners(&self.eye)
+    }
+
+    /// Puts one of them somewhere else. `old`: the layer as it was before.
+    pub fn move_vertex(&mut self, old: &Layer, n: usize, to: [f32; 2]) {
+        let mut all = self.vertices(old);
+        let (Some(solid), Some(stand)) = (old.solid, old.stand) else { return };
+        let Some(v) = all.get_mut(n) else { return };
+        *v = to;
+        let Some(mut new) = Block::drawn(solid.form, &all, &self.eye) else { return };
+        if solid.form == Form::Area {
+            new.solid.size[1] = solid.size[1];
+        }
+        if let Some(l) = self.layer_mut(old.id) {
+            (l.solid, l.stand) = (Some(new.solid), Some(Stand { at: new.at, ..stand }));
+        }
+    }
+
+    /// Moves a layer as far as the pointer went. What stands on the ground stays there.
+    /// `old`: how it was before.
+    pub fn move_by(&mut self, old: &Layer, [x, y]: [f32; 2]) {
+        let stand = old.stand.map(|stand| {
+            let lies = old.solid.is_some_and(|s| matches!(s.form, Form::Area | Form::Panel | Form::Wall));
+            let blocks: Vec<Block> = if lies { Vec::new() } else { self.blocks(Some(old.id)).into_iter().map(|b| b.1).collect() };
+            let [u, v] = self.eye.see([stand.at[0], set::top(&blocks, stand.at), -stand.at[1]]);
+            Stand { at: set::floor(&self.eye, &blocks, [u + x, v + y]), ..stand }
+        });
+        let Some(l) = self.layer_mut(old.id) else { return };
+        if stand.is_some() {
+            l.stand = stand;
+        } else if l.ground.is_none() {
+            l.place.at = [old.place.at[0] + x, old.place.at[1] + y];
+        }
+    }
+
+    /// Draws again what has changed in the 3D set. While something moves, only that, and quickly.
+    pub fn arrange(&mut self, fine: bool) {
+        if !self.has_set() {
+            return;
+        }
+        let (named, eye, size) = (self.blocks(None), self.eye, [self.size.w, self.size.h]);
+        let blocks: Vec<Block> = named.iter().map(|b| b.1).collect();
+        let men: Vec<(Figure, Stand)> = self.layers.iter().filter(|l| l.shown).filter_map(|l| Some((Figure { above: 0.0, far: 0.0, ..l.figure? }, l.stand?))).collect();
+        let world = format!("{eye:?}{size:?}{blocks:?}");
+        let lit = format!("{world}{men:?}");
+        let mut shades: Option<Vec<Shade>> = None;
+        for l in &mut self.layers {
+            let (own, all) = match (l.figure, l.solid, l.stand, l.ground) {
+                (Some(f), _, Some(stand), _) => (format!("{eye:?}{:?}{stand:?}{:?}", Figure { above: 0.0, far: 0.0, ..f }, l.place.flip), world.clone()),
+                (_, Some(solid), Some(stand), _) => (format!("{eye:?}{size:?}{solid:?}{stand:?}"), lit.clone()),
+                (_, _, _, Some(how)) => (format!("{eye:?}{size:?}{how:?}"), lit.clone()),
+                _ => continue,
+            };
+            if !l.shown || l.made.as_ref().is_some_and(|m| m.own == own && (!fine || m.fine && m.all == all)) {
+                continue;
+            }
+            if let (Some(f), Some(stand)) = (l.figure, l.stand) {
+                let placed = Placed::new(f, &stand, &eye, &blocks);
+                l.figure = Some(placed.figure);
+                l.picture = Arc::new(placed.draw(fine, &eye, &blocks));
+                let (from, to, scale) = placed.touch(&eye);
+                l.place.scale = scale;
+                l.trim();
+                let now = l.of_picture(from);
+                l.place.at = [l.place.at[0] + to[0] - now[0], l.place.at[1] + to[1] - now[1]];
+            } else {
+                let shades = shades.get_or_insert_with(|| if fine { men.iter().map(|(f, s)| Shade::new(Placed::new(*f, s, &eye, &blocks))).collect() } else { Vec::new() });
+                let (picture, [x, y]) = match (l.ground, named.iter().position(|b| b.0 == l.id)) {
+                    (Some(how), _) => (set::draw_ground(how, &blocks, shades, &eye, size, fine), [0, 0]),
+                    (_, Some(i)) => set::draw_block(i, &blocks, shades, &eye, size, fine),
+                    _ => continue,
+                };
+                let (w, h) = picture.dimensions();
+                l.picture = Arc::new(picture);
+                l.frame = [0, 0, w, h];
+                l.place = Place { at: [x as f32 + w as f32 / 2.0, y as f32 + h as f32 / 2.0], scale: 1.0, turn: 0.0, flip: false };
+            }
+            l.made = Some(Drawn { own, all, fine });
+        }
+    }
+
+    /// As a model gets it: of the lines on the ground only the shadows are left.
+    pub fn for_model(&self) -> Self {
+        let mut new = self.clone();
+        for l in new.layers.iter_mut().filter(|l| l.ground == Some(Ground::Lines)) {
+            l.ground = Some(Ground::Shadows);
+        }
+        new.arrange(true);
+        new
     }
 
     /// A mannequin as a layer, as large as fits.
@@ -383,7 +606,7 @@ impl Scene {
     }
 
     pub fn same(&self, other: &Self) -> bool {
-        (&self.name, self.size, self.layers.len()) == (&other.name, other.size, other.layers.len()) && self.layers.iter().zip(&other.layers).all(|(a, b)| a.same(b))
+        (&self.name, self.size, self.eye, self.layers.len()) == (&other.name, other.size, other.eye, other.layers.len()) && self.layers.iter().zip(&other.layers).all(|(a, b)| a.same(b))
     }
 
     /// Puts a layer at another place in the order.
@@ -410,6 +633,10 @@ impl Scene {
                 new.h as f32 / 2.0 + (l.place.at[1] - old.h as f32 / 2.0) * grow,
             ];
         }
+        let e = &mut self.eye;
+        e.middle = new.w as f32 / 2.0 + (e.middle - old.w as f32 / 2.0) * grow;
+        e.horizon = new.h as f32 / 2.0 + (e.horizon - old.h as f32 / 2.0) * grow;
+        e.lens *= grow;
         self.size = new;
     }
 
@@ -530,15 +757,35 @@ impl Scene {
         done
     }
 
-    fn write(&self, to: impl Write + Seek) -> Result<(), String> {
-        let say = |e: &dyn std::fmt::Display| e.to_string();
-        let note = Note {
+    fn note(&self) -> Note {
+        Note {
             made_by: format!("{} {}", crate::NAME, crate::store::VERSION),
             version: 1,
             name: self.name.clone(),
+            words: self.words.clone(),
             size: [self.size.w, self.size.h],
-            layers: self.layers.iter().map(|l| LayerNote { name: l.name.clone(), frame: l.frame, place: l.place, figure: l.figure, who: l.who.clone(), cast: l.cast.clone(), wears: l.wears.clone(), lora: l.lora.clone(), shown: l.shown, opacity: l.opacity, soft: l.soft, cut: l.cut.is_some() }).collect(),
-        };
+            eye: Some(self.eye),
+            layers: self.layers.iter().map(|l| LayerNote { name: l.name.clone(), frame: l.frame, place: l.place, figure: l.figure, stand: l.stand, solid: l.solid, ground: l.ground, who: l.who.clone(), cast: l.cast.clone(), wears: l.wears.clone(), lora: l.lora.clone(), shown: l.shown, opacity: l.opacity, soft: l.soft, cut: l.cut.is_some() }).collect(),
+        }
+    }
+
+    /// A text file that people and programs can read, with the user's images in a folder beside
+    /// it. Everything else is drawn again from its numbers.
+    pub fn save_json(&self, file: &Path) -> Result<(), String> {
+        let beside = images_of(file);
+        for (i, l) in self.layers.iter().enumerate().filter(|(_, l)| l.is_picture()) {
+            std::fs::create_dir_all(&beside).map_err(|e| e.to_string())?;
+            l.picture.save(beside.join(format!("layer-{i}.png"))).map_err(|e| e.to_string())?;
+            if let Some(c) = &l.cut {
+                c.save(beside.join(format!("cut-{i}.png"))).map_err(|e| e.to_string())?;
+            }
+        }
+        std::fs::write(file, serde_json::to_vec_pretty(&self.note()).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+    }
+
+    fn write(&self, to: impl Write + Seek) -> Result<(), String> {
+        let say = |e: &dyn std::fmt::Display| e.to_string();
+        let note = self.note();
         // The pictures are small already.
         let how = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored).large_file(true);
         let mut out = zip::ZipWriter::new(to);
@@ -564,6 +811,10 @@ impl Scene {
     }
 
     pub fn open(file: &Path) -> Result<Self, String> {
+        if is_json(file) {
+            let beside = images_of(file);
+            return Self::from(|name| std::fs::read(if name == "scene.json" { file.to_path_buf() } else { beside.join(name) }).map_err(|e| e.to_string()));
+        }
         let f = std::fs::File::open(file).map_err(|e| e.to_string())?;
         Self::read(std::io::BufReader::new(f))
     }
@@ -573,31 +824,60 @@ impl Scene {
         const MOST: u64 = 200 << 20;
         let strange = |_| "This is not a scene of Artmancer.".to_string();
         let mut all = zip::ZipArchive::new(from).map_err(|_| strange(()))?;
-        let mut get = |name: &str| -> Result<Vec<u8>, String> {
+        let get = |name: &str| -> Result<Vec<u8>, String> {
             let mut bytes = Vec::new();
             all.by_name(name).map_err(|e| format!("{name} is missing in it: {e}"))?.take(MOST).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
             Ok(bytes)
         };
+        Self::from(get)
+    }
+
+    /// `get` brings the parts of a scene by their names.
+    fn from(mut get: impl FnMut(&str) -> Result<Vec<u8>, String>) -> Result<Self, String> {
+        let strange = |_| "This is not a scene of Artmancer.".to_string();
         let note: Note = serde_json::from_slice(&get("scene.json").map_err(|_| strange(()))?).map_err(|_| strange(()))?;
         if note.version > 1 {
             return Err("This scene was made with a newer Artmancer.".into());
         }
         let [w, h] = note.size;
-        let mut scene = Scene { name: note.name, size: crate::sizes::custom(w, h), ..Default::default() };
+        let size = crate::sizes::custom(w, h);
+        let fine = |e: &Eye| [e.middle, e.horizon].iter().all(|v| v.abs() < 1e5) && (1.0..1e6).contains(&e.lens) && (0.01..100.0).contains(&e.high);
+        let mut scene = Scene { name: note.name, words: note.words, size, eye: note.eye.filter(fine).unwrap_or(usual_eye(size)), ..Default::default() };
         for (i, l) in note.layers.into_iter().enumerate() {
             let open = |bytes: Vec<u8>| image::load_from_memory_with_format(&bytes, ImageFormat::Png).map_err(|e| format!("Layer {} can't be read: {e}", i + 1));
-            let picture = open(get(&format!("layer-{i}.png"))?)?.into_rgba8();
-            let cut = if l.cut { Some(open(get(&format!("cut-{i}.png"))?)?.into_luma8()) } else { None };
+            let mut frame = l.frame;
+            let drawn = l.figure.is_some() || l.solid.is_some() || l.ground.is_some();
+            let picture = match (get(&format!("layer-{i}.png")), l.figure) {
+                (Ok(bytes), _) => open(bytes)?.into_rgba8(),
+                (_, Some(f)) => f.draw(true),
+                _ if drawn => RgbaImage::new(1, 1),
+                // An image that is gone leaves a grey one, as large.
+                _ => RgbaImage::from_pixel(frame[2].clamp(1, LONGEST), frame[3].clamp(1, LONGEST), Rgba([BACK, BACK, BACK, 255])),
+            };
+            if drawn && (frame[2] > picture.width() || frame[3] > picture.height() || frame[0] >= frame[2] || frame[1] >= frame[3]) {
+                frame = [0, 0, picture.width(), picture.height()];
+            }
+            let cut = if l.cut { get(&format!("cut-{i}.png")).ok().map(open).transpose()?.map(|c| c.into_luma8()) } else { None };
             let numbers = [l.place.at[0], l.place.at[1], l.place.scale, l.place.turn, l.opacity, l.soft];
-            if picture.width() * picture.height() == 0 || cut.as_ref().is_some_and(|c| c.dimensions() != picture.dimensions()) || numbers.iter().any(|n| !n.is_finite()) || l.place.scale <= 0.0 || l.frame[0] >= l.frame[2] || l.frame[1] >= l.frame[3] || l.frame[2] > picture.width() || l.frame[3] > picture.height() {
+            if picture.width() * picture.height() == 0 || cut.as_ref().is_some_and(|c| c.dimensions() != picture.dimensions()) || numbers.iter().any(|n| !n.is_finite()) || l.solid.is_some_and(|s| !s.is_fine()) || l.stand.is_some_and(|s| ![s.at[0], s.at[1], s.up, s.tall].iter().all(|v| v.abs() < 1e4) || s.at[1] < 0.1 || s.tall < 0.01) || l.place.scale <= 0.0 || frame[0] >= frame[2] || frame[1] >= frame[3] || frame[2] > picture.width() || frame[3] > picture.height() {
                 return Err(format!("Layer {} is damaged.", i + 1));
             }
             let id = scene.new_id();
             let (opacity, soft) = (l.opacity.clamp(0.0, 1.0), l.soft.clamp(0.0, 100.0));
-            scene.layers.push(Layer { id, name: l.name, picture: Arc::new(picture), cut: cut.map(Arc::new), frame: l.frame, place: l.place, figure: l.figure, who: l.who, cast: l.cast, wears: l.wears, lora: l.lora.filter(|l| l.1.is_finite()), shown: l.shown, opacity, soft });
+            scene.layers.push(Layer { id, name: l.name, picture: Arc::new(picture), cut: cut.map(Arc::new), frame, place: l.place, figure: l.figure, stand: l.stand, solid: l.solid, ground: l.ground, made: None, who: l.who, cast: l.cast, wears: l.wears, lora: l.lora.filter(|l| l.1.is_finite()), shown: l.shown, opacity, soft });
         }
+        scene.arrange(true);
         Ok(scene)
     }
+}
+
+pub fn is_json(file: &Path) -> bool {
+    file.extension().is_some_and(|e| e.eq_ignore_ascii_case("json"))
+}
+
+/// Where the images of a scene in a text file are.
+fn images_of(file: &Path) -> std::path::PathBuf {
+    file.with_file_name(format!("{} images", file.file_stem().unwrap_or_default().to_string_lossy()))
 }
 
 /// The small picture in a scene's file, for a list of them.
@@ -613,7 +893,11 @@ struct Note {
     made_by: String,
     version: u32,
     name: String,
+    #[serde(default)]
+    words: String,
     size: [u32; 2],
+    #[serde(default)]
+    eye: Option<Eye>,
     layers: Vec<LayerNote>,
 }
 
@@ -624,6 +908,12 @@ struct LayerNote {
     place: Place,
     #[serde(default)]
     figure: Option<Figure>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stand: Option<Stand>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    solid: Option<Solid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ground: Option<Ground>,
     #[serde(default)]
     who: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -814,6 +1104,55 @@ mod tests {
         assert!((now[0] - hips[0]).abs() < 0.1 && (now[1] - hips[1]).abs() < 0.1, "{hips:?} {now:?}");
     }
 
+    #[test]
+    fn a_text_file_brings_the_set_back() {
+        let mut s = Scene { words: "a chase at night".into(), ..Scene::default() };
+        s.add("sky".into(), RgbaImage::from_pixel(64, 48, Rgba(BLUE)));
+        let man = s.add_figure("Runner".into(), Figure::new(figure::pose(3).0));
+        s.put_on_ground(man);
+        let wall = s.add_solid(Solid::new(Form::Wall), None);
+        s.layer_mut(wall).unwrap().who = "a mossy stone wall".into();
+        s.arrange(true);
+        assert_eq!(s.layers.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["sky", "Ground", "Wall", "Runner"]);
+        let folder = std::env::temp_dir().join(format!("artmancer-json-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("A chase.json");
+        s.save_json(&file).unwrap();
+        assert_eq!(std::fs::read_dir(folder.join("A chase images")).unwrap().count(), 1);
+        let again = Scene::open(&file).unwrap();
+        let (a, b) = (again.flat(), s.flat());
+        // Numbers written out as text lose their last digit.
+        let off = a.pixels().zip(b.pixels()).flat_map(|(a, b)| (0..3).map(move |c| a.0[c].abs_diff(b.0[c]))).max();
+        assert!(a.dimensions() == b.dimensions() && off.is_some_and(|d| d <= 2), "{off:?}");
+        assert!(again.words == s.words && again.layers[2].who == "a mossy stone wall");
+        // Without its image it still opens.
+        std::fs::remove_dir_all(folder.join("A chase images")).unwrap();
+        assert_eq!(Scene::open(&file).unwrap().layers[0].picture.get_pixel(3, 3).0, [BACK, BACK, BACK, 255]);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn who_stands_on_the_ground_keeps_to_it() {
+        let mut s = Scene::default();
+        let man = s.add_figure("M".into(), Figure::new(figure::pose(0).0));
+        let before = s.layer(man).unwrap().clone();
+        s.put_on_ground(man);
+        s.arrange(true);
+        let l = s.layer(man).unwrap().clone();
+        // The horizon was put where it keeps its size and its place.
+        assert!((l.place.scale / before.place.scale - 1.0).abs() < 0.1, "{} {}", l.place.scale, before.place.scale);
+        let feet = |s: &Scene| s.layer(man).unwrap().corners()[2][1];
+        assert!((feet(&s) - before.corners()[2][1]).abs() < 25.0, "{} {:?}", feet(&s), before.corners());
+        // Up in the picture is further away, and smaller.
+        s.move_by(&l, [40.0, -60.0]);
+        s.arrange(false);
+        let far = s.layer(man).unwrap();
+        assert!(far.place.scale < l.place.scale * 0.95 && (feet(&s) - l.corners()[2][1] + 60.0).abs() < 12.0);
+        // In the image only the shadow of the ground is left.
+        let (a, b) = (s.flat(), s.for_model().flat());
+        assert!(a.pixels().zip(b.pixels()).any(|(a, b)| a.0[0] as i32 > b.0[0] as i32 + 20) && b.pixels().any(|p| p.0[0] < BACK - 20));
+    }
+
     /// `SCENE=a.scene cargo test -p app flat_of -- --ignored`: writes a.png beside it.
     #[test]
     #[ignore = "needs a scene"]
@@ -827,7 +1166,7 @@ mod tests {
             }
         }
         scene.save(&file).unwrap();
-        scene.flat().save(file.with_extension("png")).unwrap();
+        scene.for_model().flat().save(file.with_extension("png")).unwrap();
     }
 
     #[test]

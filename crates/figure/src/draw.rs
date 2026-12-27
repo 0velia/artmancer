@@ -1,6 +1,6 @@
 //! Draws the body on the processor: triangles, a lamp with its shadow, and darker folds.
 
-use super::{Camera, FAR, Figure, SIDE, V, WIDE, add, beside, body, cross, dot, mix, mul, sub, unit};
+use super::{Camera, Figure, SIDE, V, WIDE, add, beside, body, cross, dot, mix, mul, sub, unit};
 use image::RgbaImage;
 
 /// Which triangle is nearest at every pixel, and how far away.
@@ -70,7 +70,7 @@ impl Share {
 }
 
 /// The lamp's own picture: what it sees first is in the light.
-struct Lamp {
+pub struct Lamp {
     seen: Seen,
     right: V,
     up: V,
@@ -82,7 +82,7 @@ impl Lamp {
     const SIDE: usize = 1024;
     const WIDE: f32 = 2.8;
 
-    fn new(b: &body::Body, sun: V) -> Self {
+    pub fn new(b: &body::Body, sun: V) -> Self {
         let to = mul(sun, -1.0);
         let right = unit(beside([1.0, 0.0, 0.1], to));
         let up = cross(right, to);
@@ -100,7 +100,7 @@ impl Lamp {
     }
 
     /// From 0 to 1, soft at the edges.
-    fn reaches(&self, p: V) -> f32 {
+    pub fn reaches(&self, p: V) -> f32 {
         let [x, y, z] = self.see(p);
         let mut lit = 0;
         for dy in -2..=2 {
@@ -111,6 +111,24 @@ impl Lamp {
             }
         }
         lit as f32 / 25.0
+    }
+
+    /// From 0 to 1: how near something is in the lamp's way, within so many metres and around.
+    pub fn near(&self, p: V, most: f32) -> f32 {
+        let [x, y, z] = self.see(p);
+        let mut sum = 0.0;
+        for dy in -3..=3 {
+            for dx in -3..=3 {
+                let (x, y) = (x + dx as f32 * 9.0, y + dy as f32 * 9.0);
+                if x >= 0.0 && y >= 0.0 && (x as usize) < Self::SIDE && (y as usize) < Self::SIDE {
+                    let far = self.seen.far[y as usize * Self::SIDE + x as usize];
+                    if far < f32::MAX {
+                        sum += (1.0 - (far - z).max(0.0) / most).max(0.0);
+                    }
+                }
+            }
+        }
+        sum / 49.0
     }
 }
 
@@ -147,10 +165,15 @@ fn open(seen: &Seen, camera: &Camera, scale: f32, p: V, to: V, (x, y): (usize, u
 impl Figure {
     /// Grey, on nothing. `fine` takes four looks at each pixel instead of one, and has shadows.
     pub fn draw(&self, fine: bool) -> RgbaImage {
+        self.draw_behind(fine, &|_| false)
+    }
+
+    /// Without the places of which `hidden` says that something is in front of them.
+    pub(crate) fn draw_behind(&self, fine: bool, hidden: &(dyn Fn(V) -> bool + Sync)) -> RgbaImage {
         let (camera, b) = (self.camera(), body::body(self));
         let times = if fine { 2 } else { 1 };
         let side = SIDE as usize * times;
-        let scale = side as f32 * FAR / WIDE;
+        let scale = side as f32 * self.far / WIDE;
         let at: Vec<[f32; 3]> = b
             .at
             .iter()
@@ -173,6 +196,9 @@ impl Figure {
             let sum = |of: &dyn Fn(usize) -> V| (0..3).fold([0.0; 3], |a, i| add(a, mul(of(corners[i]), w[i])));
             let (p, to) = (sum(&|v| b.at[v]), unit(sum(&|v| b.to[v])));
             let suit: f32 = (0..3).map(|i| b.suit[corners[i]] * w[i]).sum();
+            if hidden(p) {
+                return None;
+            }
             let tone = if suit < -0.01 { 0.62 } else { mix(1.0, 0.66, ((suit - 0.47) / 0.06).clamp(0.0, 1.0)) };
             let way = unit(sub(p, camera.eye));
             let mut lit = dot(to, sun).max(0.0);

@@ -83,7 +83,7 @@ pub struct Order {
     /// The name of the look that is already in the prompt.
     pub style: Option<&'static str>,
     /// Its words there, and how many times they count.
-    pub look: Option<(String, f64)>,
+    pub look: Vec<(String, f64)>,
     /// The seed of the character that is already in the prompt.
     pub character: Option<u64>,
     pub size: Size,
@@ -1313,7 +1313,7 @@ struct PictureRequest<'a> {
     seed: u64,
     boost: f64,
     variety: f64,
-    look: Option<(String, f64)>,
+    look: Vec<(String, f64)>,
     read: Option<ReadPrompt>,
 }
 
@@ -1416,7 +1416,7 @@ impl Model {
                 k.set_loras(req.loras)?;
                 k.set_boost(req.boost);
                 k.set_against(against(KREA_VSF));
-                k.set_stress(req.look);
+                k.set_stress(req.look.into_iter().next());
                 k.set_variety(req.variety);
                 if let Some(r) = req.read {
                     k.remember(r);
@@ -1429,14 +1429,14 @@ impl Model {
                 m.set_loras(req.loras)?;
                 m.set_unwanted(negative);
                 m.set_against(against(1.0));
-                m.set_stress(req.look);
+                m.set_stress(req.look.into_iter().next());
                 m.picture(prompt, redo, w, h, steps, guidance, seed, report, show)?
             }
             Model::ZImage(z) => {
                 z.set_loras(req.loras)?;
                 z.set_unwanted(negative);
                 z.set_against(against(1.0));
-                z.set_stress(req.look);
+                z.set_stress(req.look.into_iter().next());
                 z.set_variety(req.variety);
                 z.picture(prompt, redo, w, h, steps, guidance, seed, report, show)?
             }
@@ -1568,7 +1568,7 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
     if boost > 0.0 {
         log(&format!("prompt boost {boost:.2}"));
     }
-    let strong = look.as_ref().map_or(String::new(), |(_, times)| format!(" at {times:.1}"));
+    let strong: String = look.iter().map(|(_, times)| format!(" at {times:.1}")).collect();
     if let Some(style) = style {
         log(&format!("style {style}{strong}"));
     }
@@ -1672,7 +1672,7 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
     // The user's own words are what is saved, but the models get them without what they don't know.
     let typed = prompt;
     let mut prompt = words::plain(&typed);
-    let look = look.map(|(words, times)| (words::plain(&words), times));
+    let look = look.into_iter().map(|(words, times)| (words::plain(&words), times)).collect();
     let mut without = None;
     if let Some(r) = refmod.as_ref().filter(|_| album.is_some()) {
         // The first steps decide on light, so less of it takes less of every step.
@@ -2109,7 +2109,7 @@ mod tests {
                     seed: 42,
                     boost: 0.0,
                     variety: 0.0,
-                    look: None,
+                    look: Vec::new(),
                     read: None,
                 },
                 |p| {
@@ -2155,7 +2155,7 @@ mod tests {
                     seed: 43,
                     boost: 0.0,
                     variety: 0.0,
-                    look: None,
+                    look: Vec::new(),
                     read: None,
                 },
                 |_| true,
@@ -2219,7 +2219,7 @@ mod tests {
                         seed: 42,
                         boost: 0.0,
                         variety: 0.0,
-                        look: None,
+                        look: Vec::new(),
                         read: None,
                     },
                     |_| true,
@@ -2303,7 +2303,7 @@ mod tests {
                         seed: 42,
                         boost: 0.0,
                         variety: 0.0,
-                        look: None,
+                        look: Vec::new(),
                         read: None,
                     },
                     |_| true,

@@ -276,13 +276,13 @@ pub struct Read {
     /// The pictures to edit, as tokens.
     seen: Vec<Tensor>,
     places: Vec<Position>,
-    stress: Option<Stress>,
+    stress: Vec<Stress>,
 }
 
 impl Read {
     /// Lets the picture look at some of the words `weight` times, at least once.
-    pub fn stress(&mut self, stress: Option<Stress>) {
-        self.stress = stress;
+    pub fn stress(&mut self, stress: impl IntoIterator<Item = Stress>) {
+        self.stress = stress.into_iter().collect();
     }
 }
 
@@ -439,7 +439,7 @@ impl Klein {
             seen.push(ends.first.forward(&flat(latent, self.dtype)?)?);
             places.extend(on_grid(APART * (i + 1), (rows, cols)));
         }
-        Ok(Read { words, seen, places, stress: None })
+        Ok(Read { words, seen, places, stress: Vec::new() })
     }
 
     fn time(&self, ends: &Ends, t: f64) -> Result<(Time, Tensor)> {
@@ -465,7 +465,7 @@ impl Klein {
         let places: Vec<Position> = read.places[..words].iter().copied().chain(on_grid(0, (rows, cols))).chain(read.places[words..].iter().copied()).collect();
         let all = turns(self.head, &places, &self.device)?;
         let ropes = [all.part(0, words)?, all.part(words, places.len() - words)?, all];
-        let taken = stressed(places.len(), 0, read.stress.as_ref(), &self.device)?;
+        let taken = stressed(places.len(), 0, &read.stress, &self.device)?;
         let y = self.blocks.run(y, None, |b, x| b.forward(x, &time, &ropes, taken.as_ref()))?;
         let y = y.narrow(1, words, new)?.contiguous()?;
         let m = last.chunk(2, D::Minus1)?;

@@ -15,6 +15,7 @@ use cutout::{Person, Wanted};
 use eframe::egui::{
     self, Align, Align2, Color32, ColorImage, Context, CursorIcon, FontId, Key, Layout, Modifiers, PointerButton, Popup, Pos2, Rect, RichText, Sense, Stroke, TextureHandle, TextureOptions, UiBuilder, Vec2,
 };
+use figure::set::{Block, Eye, Form, Ground, Solid};
 use figure::{Figure, Grip, Joint};
 use image::{GrayImage, RgbImage, RgbaImage};
 use serde::{Deserialize, Serialize};
@@ -86,12 +87,35 @@ pub struct Blend {
     pub missing: &'static str,
     pub family: Option<Family>,
     pub light: Light,
+    /// The styles for the whole image.
+    pub styles: Vec<Styled>,
+    /// All of them go into one image, instead of one image for each.
+    pub mix: bool,
+    /// Whether the styles are shown.
+    pub styling: bool,
     /// All that can be given to a mannequin.
     pub refmods: Vec<RefMod>,
     /// The LoRAs for the model in use.
     pub loras: Vec<Lora>,
     /// The one from the Character panel, in words.
     pub person: String,
+}
+
+/// A style that was picked.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Styled {
+    pub name: &'static str,
+    /// The words that make it.
+    pub words: String,
+    /// How many times they count.
+    pub strength: f64,
+}
+
+impl Blend {
+    /// The styles of each image to make. Without any there is one image, as it is.
+    pub fn takes(&self) -> Vec<&[Styled]> {
+        if self.mix || self.styles.len() < 2 { vec![&self.styles] } else { self.styles.chunks(1).collect() }
+    }
 }
 
 pub struct Lora {
@@ -123,6 +147,8 @@ const FILL: &str = "Something was taken out of <image_1>, and the flat grey shap
 const HOLE: f32 = 0.012;
 /// What a picture for the model has at most on its longer side.
 const SHOT: u32 = 1536;
+/// What the grey shapes are for.
+const SHAPES: &str = "The grey shapes only stand in, too: turn each into the real thing that it stands for, with its real material, at the same place, as large, and in the same perspective. Nothing grey is left of them.";
 const FRESH: &str = "Make one new image, a real scene in which all of this comes together:";
 const FRESH_KEEP: &str = "People keep their faces, hair, bodies and clothes, and things keep their shape and colours. But everything has a new place, a new pose and a new angle that fit the scene, in one light for all. Of a cut-out, only the one in front counts, not what is blurred behind. A name is only a name: nothing else of that name appears. It is no collage.";
 
@@ -139,6 +165,17 @@ fn wish(words: &str, people: &str, family: Family, light: Light) -> String {
     let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
     let light = if family.is_klein() { light.words() } else { "" };
     [BLEND, KEEP, people, light, &words].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+/// A style is for all of the image, or people would stay photographs in a painting.
+pub fn in_style(words: &str, looks: &[Styled]) -> String {
+    let each: Vec<&str> = looks.iter().map(|l| l.words.as_str()).collect();
+    let how = match each.len() {
+        0 => return words.into(),
+        1 => "is made in one style",
+        _ => "is made in one style that mixes these",
+    };
+    format!("{} The whole image, with its people, its objects and its background, {how}: {}.", words.trim_end(), each.join("; "))
 }
 
 /// The mannequins that can be seen, from left to right.
@@ -173,8 +210,15 @@ fn people(scene: &Scene, refmods: &[RefMod]) -> String {
             None if figure.shape < 0.25 => "a man",
             None => "",
         };
+        // Small in the image, and hard to make out in grey.
+        let points = match figure.pose.hands.iter().filter(|h| **h == Grip::Pointing).count() {
+            0 => "",
+            1 => " One hand points with a straight index finger, and its other fingers are closed.",
+            _ => " Both hands point with a straight index finger, and the other fingers are closed.",
+        };
         let who = match (words, shape, cast) {
-            ("", "", None) => continue,
+            ("", "", None) if points.is_empty() => continue,
+            ("", "", None) => "a person".into(),
             ("", "", Some(_)) => "a person".to_string(),
             ("", shape, _) => shape.to_string(),
             (words, _, None) => words.to_string(),
@@ -187,9 +231,54 @@ fn people(scene: &Scene, refmods: &[RefMod]) -> String {
             (_, 3) => "The mannequin in the middle".into(),
             (i, _) => format!("Mannequin number {} from the left", i + 1),
         };
-        text += &format!(" {place} is {who}.");
+        text += &format!(" {place} is {who}.{points}");
     }
     text
+}
+
+/// Where a layer is, for somebody who looks at the image.
+fn place_of(scene: &Scene, l: &Layer) -> &'static str {
+    let c = l.corners();
+    let wide = scene.size.w as f32;
+    // Only the part inside the image counts.
+    let (from, to) = c.iter().fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p[0]), b.max(p[0])));
+    let (from, to) = (from.clamp(0.0, wide) / wide, to.clamp(0.0, wide) / wide);
+    match (from + to) / 2.0 {
+        _ if to - from > 0.8 => "across the image",
+        m if m < 0.38 => "on the left",
+        m if m > 0.62 => "on the right",
+        _ => "in the middle",
+    }
+}
+
+/// Says what the images, the shapes and the ground are, as far as the user did.
+fn things(scene: &Scene) -> String {
+    let mut all = Vec::new();
+    let mut grey = Vec::new();
+    for (i, l) in scene.layers.iter().enumerate().filter(|(_, l)| l.shown && l.opacity > 0.0 && l.figure.is_none()) {
+        let what = l.who.trim().trim_end_matches('.');
+        let place = place_of(scene, l);
+        match (l.solid, l.ground) {
+            (Some(solid), _) => {
+                let name = match solid.form {
+                    Form::Area => "area on the ground".to_string(),
+                    form => form.name().to_lowercase(),
+                };
+                let what = if what.is_empty() { "whatever fits the scene there" } else { what };
+                grey.push(format!("The grey {name} {place} is {what}."));
+            }
+            (_, Some(Ground::Solid)) => grey.push(format!("The grey ground is {}.", if what.is_empty() { "a ground that fits the scene" } else { what })),
+            _ if what.is_empty() => {}
+            (_, Some(_)) => all.push(format!("The ground is {what}.")),
+            _ if i == 0 && l.cut.is_none() => all.push(format!("The background is {what}.")),
+            _ => all.push(format!("What stands {place} in front of the background is {what}.")),
+        }
+    }
+    if !grey.is_empty() {
+        all.push(SHAPES.into());
+        all.append(&mut grey);
+    }
+    all.join(" ")
 }
 
 /// One person in the finished image, who then becomes the one of a RefMod. Two at once got mixed
@@ -273,6 +362,9 @@ enum Part {
     Turn,
     /// Of a mannequin.
     Joint(Joint),
+    /// Of something drawn with corners.
+    Vertex(usize),
+    Horizon,
 }
 
 /// What the pointer holds: the layer as it was, and where it was taken.
@@ -307,6 +399,8 @@ pub struct Studio {
     picked: Option<u64>,
     looks: BTreeMap<u64, Look>,
     grab: Option<Grab>,
+    /// The corners that were clicked so far, for a piece of ground or a wall.
+    pen: Option<(Form, Vec<[f32; 2]>)>,
     /// The joint under the pointer.
     over: Option<Joint>,
     /// This mannequin was only drawn quickly while it moved.
@@ -351,7 +445,7 @@ fn last() -> PathBuf {
 }
 
 pub fn is_scene(file: &Path) -> bool {
-    file.extension().is_some_and(|e| e.eq_ignore_ascii_case(ENDING))
+    scene::is_json(file) || file.extension().is_some_and(|e| e.eq_ignore_ascii_case(ENDING))
 }
 
 /// Without what no file name may have.
@@ -394,7 +488,8 @@ impl Studio {
 
     /// What is asked of the model that blends.
     pub fn wish(&self, family: Family, light: Light, refmods: &[RefMod]) -> String {
-        wish(&self.words, &people(&self.scene, refmods), family, light)
+        let who = [people(&self.scene, refmods), things(&self.scene)].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" ");
+        wish(&self.words, &who, family, light)
     }
 
     /// What is changed afterwards, one after the other.
@@ -427,10 +522,16 @@ impl Studio {
             return Err("Write below what happens in the new scene. The layers only show who and what is in it.".into());
         }
         // Flat grey behind a cut-out came back as a grey wall.
-        let place = self.scene.layers.iter().find(|l| l.shown && l.opacity > 0.0).filter(|l| l.figure.is_none() && l.cut.is_none()).map(|l| l.shot(64, None));
+        let place = self.scene.layers.iter().find(|l| l.shown && l.opacity > 0.0).filter(|l| l.is_picture() && l.cut.is_none()).map(|l| l.shot(64, None));
         let (mut shown, mut others, mut pictures, mut loras) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for (i, l) in self.scene.layers.iter().filter(|l| l.shown && l.opacity > 0.0).enumerate() {
             let who = l.who.trim().trim_end_matches('.');
+            if l.solid.is_some() || l.ground.is_some() {
+                if !who.is_empty() {
+                    others.push(if l.ground.is_some() { format!("the ground, {who}") } else { who.to_string() });
+                }
+                continue;
+            }
             if l.figure.is_none() {
                 let file = store::home().join(format!("user/scene-part-{i}.png"));
                 let img = l.shot(SHOT, place.as_ref());
@@ -438,7 +539,7 @@ impl Studio {
                 store::write_png(&file, &img, img.width(), img.height(), "", "", "").map_err(|e| e.to_string())?;
                 pictures.push(file);
                 let n = pictures.len();
-                shown.push(if i == 0 && l.cut.is_none() { format!("the place in <image_{n}>") } else { format!("the one in <image_{n}>, called \"{}\"", l.name.trim()) });
+                shown.push(if i == 0 && l.cut.is_none() { format!("the place in <image_{n}>") } else { format!("the one in <image_{n}>, called \"{}\"", l.name.trim()) } + &if who.is_empty() { String::new() } else { format!(" ({who})") });
                 continue;
             }
             let mut who = who.to_string();
@@ -513,7 +614,7 @@ impl Studio {
     pub fn flat(&self) -> Result<PathBuf, String> {
         let file = store::home().join("user/scene.png");
         std::fs::create_dir_all(store::home().join("user")).map_err(|e| e.to_string())?;
-        let img = self.scene.flat();
+        let img = self.scene.for_model().flat();
         store::write_png(&file, &img, img.width(), img.height(), "", "", "").map_err(|e| e.to_string())?;
         Ok(file)
     }
@@ -571,11 +672,14 @@ impl Studio {
     }
 
     fn put_on_stage(&mut self, scene: Scene, file: Option<PathBuf>) {
+        if !scene.words.trim().is_empty() {
+            self.words = scene.words.clone();
+        }
         self.scene = scene.clone();
         self.settled = scene;
         self.file = file;
         (self.before, self.after) = (Vec::new(), Vec::new());
-        (self.picked, self.grab, self.naming, self.made, self.finder, self.poses) = (None, None, None, None, None, None);
+        (self.picked, self.grab, self.naming, self.made, self.finder, self.poses, self.pen) = (None, None, None, None, None, None, None);
         (self.zoom, self.offset) = (None, Vec2::ZERO);
         self.looks.clear();
     }
@@ -714,6 +818,7 @@ impl Studio {
                 }
             }
         }
+        self.scene.arrange(!ctx.input(|i| i.pointer.any_down()));
         if !ctx.input(|i| i.pointer.any_down()) && self.naming.is_none() && !self.scene.same(&self.settled) {
             self.before.push(std::mem::replace(&mut self.settled, self.scene.clone()));
             if self.before.len() > BACK {
@@ -725,7 +830,7 @@ impl Studio {
         match self.changed {
             Some(when) if when.elapsed() >= REST && self.keeping.is_none() => {
                 self.changed = None;
-                self.keeping = Some(save(ctx, self.scene.clone(), last()));
+                self.keeping = Some(save(ctx, self.with_words(), last()));
             }
             Some(_) => ctx.request_repaint_after(REST),
             None => {}
@@ -738,7 +843,7 @@ impl Studio {
             if let Some(k) = self.keeping.take() {
                 let _ = k.recv();
             }
-            if let Err(e) = self.scene.save(&last()) {
+            if let Err(e) = self.with_words().save(&last()) {
                 store::log(&format!("the last scene was not kept: {e}"));
             }
         }
@@ -756,18 +861,31 @@ impl Studio {
         }
     }
 
+    fn with_words(&self) -> Scene {
+        let mut scene = self.scene.clone();
+        scene.words = self.words.clone();
+        scene
+    }
+
+    fn save_json(&mut self, ctx: &Context) {
+        let name = format!("{}.json", file_name(&self.scene.name));
+        if let Some(file) = rfd::FileDialog::new().set_title("Save the scene as JSON").add_filter("JSON", &["json"]).set_file_name(name).save_file() {
+            self.saving = Some(save(ctx, self.with_words(), file));
+        }
+    }
+
     fn save_scene(&mut self, ctx: &Context) {
         let name = file_name(&self.scene.name);
         if self.scene.name.trim().is_empty() {
             self.scene.name = name.clone();
         }
         // Its own file is written again, another scene's never.
-        let own = self.file.as_ref().filter(|f| f.file_stem().is_some_and(|s| s.to_string_lossy() == name)).cloned();
+        let own = self.file.as_ref().filter(|f| !scene::is_json(f) && f.file_stem().is_some_and(|s| s.to_string_lossy() == name)).cloned();
         let file = own.unwrap_or_else(|| {
             let names = std::iter::once(name.clone()).chain((2..).map(|n| format!("{name} {n}")));
             names.map(|n| folder().join(format!("{n}.{ENDING}"))).find(|f| !f.exists()).expect("there is no end of numbers")
         });
-        self.saving = Some(save(ctx, self.scene.clone(), file.clone()));
+        self.saving = Some(save(ctx, self.with_words(), file.clone()));
         self.file = Some(file);
     }
 
@@ -828,8 +946,18 @@ impl Studio {
         self.scenes_menu(&open);
         let busy = self.saving.is_some();
         ui.add_enabled_ui(!busy && !self.scene.layers.is_empty(), |ui| {
-            if icon_button(ui, "Save this scene, with all its layers (Ctrl+S)", &icons::SAVE).clicked() {
+            let button = icon_button(ui, "Save this scene, with all its layers (Ctrl+S)", &icons::SAVE);
+            let (mut whole, mut json) = (false, false);
+            Popup::menu(&button).align(egui::RectAlign::BOTTOM_START).gap(6.0).show(|ui| {
+                ui.set_width(200.0);
+                whole = ui.button("Save").on_hover_text("One file with everything in it, listed under Open (Ctrl+S)").clicked();
+                json = ui.button("Save as JSON…").on_hover_text("A text file with the descriptions, poses, places, ground and walls. Your images go into a folder beside it.").clicked();
+            });
+            if whole {
                 self.save_scene(&ctx);
+            }
+            if json {
+                self.save_json(&ctx);
             }
         });
         if icon_button(ui, "Start a new scene. This one can come back with Undo.", &icons::FILE).clicked() {
@@ -889,7 +1017,7 @@ impl Studio {
                 }
             });
             if action(ui, &icons::LOAD, "From another folder…", true).clicked() {
-                open = rfd::FileDialog::new().set_title("Open a scene").add_filter("Scene", &[ENDING]).pick_file();
+                open = rfd::FileDialog::new().set_title("Open a scene").add_filter("Scene", &[ENDING, "json"]).pick_file();
                 ui.close();
             }
         });
@@ -953,6 +1081,22 @@ impl Studio {
                 ui.add_space(12.0);
                 let ways = [(false, "Blend", "Everything keeps its place, its size and its pose"), (true, "New scene", "The layers only show who and what is in it. Your words say what happens, and everything gets a new place, pose and angle.")];
                 self.fresh = choices(ui, self.fresh, &ways).unwrap_or(self.fresh);
+                ui.add_space(12.0);
+                ui.label(theme::muted("Style").size(14.5));
+                let button = ui.scope(|ui| {
+                    ui.set_max_width(170.0);
+                    let name = match by.styles.as_slice() {
+                        [] => "None".to_string(),
+                        [one] => one.name.to_string(),
+                        all if by.mix => format!("{} mixed", all.len()),
+                        all => format!("{} images", all.len()),
+                    };
+                    let hint = by.styles.iter().map(|s| format!("{}, {:.1}", s.name, s.strength)).collect::<Vec<_>>().join("\n");
+                    dropdown(ui, &name, theme::TEXT).on_hover_text(if hint.is_empty() { "One or more styles for the whole image, as in Canvas".into() } else { hint })
+                });
+                if button.inner.clicked() {
+                    by.styling = !by.styling;
+                }
                 if now.is_klein() && !self.fresh {
                     ui.add_space(12.0);
                     ui.label(theme::muted("Light").size(14.5));
@@ -985,6 +1129,15 @@ impl Studio {
         } else if pressed(Modifiers::COMMAND, Key::Z) {
             self.undo(false);
         }
+        if self.pen.is_some() {
+            if pressed(Modifiers::NONE, Key::Escape) {
+                self.pen = None;
+            }
+            if pressed(Modifiers::NONE, Key::Enter) {
+                self.close_pen();
+            }
+            return;
+        }
         if self.made.is_some() {
             if pressed(Modifiers::NONE, Key::Escape) {
                 self.made = None;
@@ -1004,8 +1157,8 @@ impl Studio {
         for (key, x, y) in [(Key::ArrowLeft, -1.0, 0.0), (Key::ArrowRight, 1.0, 0.0), (Key::ArrowUp, 0.0, -1.0), (Key::ArrowDown, 0.0, 1.0)] {
             for (keys, far) in [(Modifiers::SHIFT, 20.0), (Modifiers::NONE, 2.0)] {
                 let times = ctx.input_mut(|i| i.count_and_consume_key(keys, key)) as f32;
-                if let Some(l) = self.scene.layer_mut(id).filter(|_| times > 0.0) {
-                    l.place.at = [l.place.at[0] + x * far * times, l.place.at[1] + y * far * times];
+                if let Some(l) = self.scene.layer(id).filter(|_| times > 0.0).cloned() {
+                    self.scene.move_by(&l, [x * far * times, y * far * times]);
                 }
             }
         }
@@ -1020,10 +1173,47 @@ impl Studio {
         if tool(ui, &icons::HUMAN, "Mannequin", "A figure that you can pose. In the image it becomes a person.", self.made.is_none()).clicked() {
             let name = self.next_mannequin();
             let (pose, around) = figure::pose(0);
-            self.picked = Some(self.scene.add_figure(name, Figure { around, ..Figure::new(pose) }));
+            let ground = self.scene.has_set();
+            let count = self.scene.layers.iter().filter(|l| l.figure.is_some()).count();
+            let id = self.scene.add_figure(name, Figure { around, ..Figure::new(pose) });
+            if ground {
+                self.scene.put_new_on_ground(id, count);
+            }
+            self.picked = Some(id);
+        }
+        let set = tool(ui, &icons::GROUND, "Ground", "A ground, walls and shapes in 3D. Mannequins stand on them, and throw shadows.", self.made.is_none());
+        if self.made.is_none() {
+            let (mut ground, mut new, mut pen) = (false, None, None);
+            Popup::menu(&set).align(egui::RectAlign::RIGHT_START).gap(8.0).show(|ui| {
+                ui.set_width(190.0);
+                ground = ui.button("Ground").on_hover_text("A floor up to the horizon. Mannequins can stand on it.").clicked();
+                ui.separator();
+                for form in Form::ALL {
+                    if ui.button(form.name()).clicked() {
+                        new = Some(form);
+                    }
+                }
+                ui.separator();
+                for (form, name, hint) in [(Form::Area, "Draw on the ground…", "Click four corners, or more with Shift: a carpet, a path, a stage"), (Form::Panel, "Draw a wall…", "Click four corners, or more with Shift. The two lowest ones stand on the ground.")] {
+                    if ui.button(name).on_hover_text(hint).clicked() {
+                        pen = Some(form);
+                    }
+                }
+            });
+            if ground {
+                self.picked = Some(self.scene.add_ground());
+            }
+            if let Some(form) = new {
+                self.picked = Some(self.scene.add_solid(Solid::new(form), None));
+            }
+            if let Some(form) = pen {
+                self.scene.add_ground();
+                (self.pen, self.picked) = (Some((form, Vec::new())), None);
+            }
         }
         let ready = self.picked.is_some() && self.made.is_none();
-        let picture = self.picked.and_then(|id| self.scene.layer(id)).is_some_and(|l| l.figure.is_none());
+        let picture = self.picked.and_then(|id| self.scene.layer(id)).is_some_and(Layer::is_picture);
+        let set = self.picked.and_then(|id| self.scene.layer(id)).is_some_and(|l| l.solid.is_some() || l.ground.is_some());
         let cut = tool(ui, &icons::SCISSORS, "Cut out", "Keeps a part of the layer and hides the rest", ready && picture && self.finder.is_none());
         if ready && picture {
             let mut wanted = None;
@@ -1076,7 +1266,7 @@ impl Studio {
                 self.choose_to_take(&ctx, lift);
             }
         }
-        if tool(ui, &icons::FLIP, "Flip", "Left becomes right", ready).clicked() {
+        if tool(ui, &icons::FLIP, "Flip", "Left becomes right", ready && !set).clicked() {
             if let Some(l) = self.picked.and_then(|id| self.scene.layer_mut(id)) {
                 l.place.flip = !l.place.flip;
             }
@@ -1122,29 +1312,49 @@ impl Studio {
         });
         // The choices for one layer stay in sight below the list.
         let below = match self.picked.and_then(|id| self.scene.layer(id)) {
-            Some(l) if l.figure.is_some() => 500.0,
-            Some(_) => 246.0,
+            Some(l) if l.figure.is_some() => 540.0,
+            Some(l) if l.ground.is_some() => 230.0,
+            Some(l) if l.solid.is_some() => 310.0,
+            Some(_) => 284.0,
             None => 0.0,
         };
         let all = ui.available_height();
         let high = (all - below).max(all * 0.3).max(ROW);
         egui::ScrollArea::vertical().max_height(high).auto_shrink([false, true]).show(ui, |ui| self.list(ui));
         ui.add_space(6.0);
+        let ground = self.scene.has_set();
+        let (mut eye, size) = (self.scene.eye, self.scene.size);
         let Some(l) = self.picked.and_then(|id| self.scene.layer_mut(id)) else { return };
         let name = l.name.chars().take(18).collect::<String>().to_uppercase();
         head(ui, &name);
-        let (mut rough, mut photo, mut people) = (false, false, false);
+        let (mut rough, mut photo, mut people, mut stand) = (false, false, false, false);
         let free = self.poses.is_none();
         egui::ScrollArea::vertical().id_salt("choices for a layer").auto_shrink([false, true]).show(ui, |ui| {
             (rough, photo) = figure_choices(ui, l, by, &mut self.cards, &mut self.problem);
-            layer_choices(ui, l);
             if l.figure.is_none() {
+                description(ui, l);
+            }
+            if l.ground.is_some() {
+                return ground_choices(ui, l, &mut eye, size);
+            }
+            if l.solid.is_some() {
+                return solid_choices(ui, l, &mut eye);
+            }
+            if l.figure.is_some() {
+                stand = stand_choices(ui, l, ground);
+            }
+            layer_choices(ui, l);
+            if l.is_picture() {
                 ui.add_space(6.0);
                 let more = if finder::poses_ready() { "" } else { " The first time, it fetches a small model by Google (31 MB), free for any use." };
                 people = ui.add_enabled(free, egui::Button::new("Turn its people into mannequins")).on_hover_text(format!("Puts a mannequin over each person, in the same pose.{more}")).clicked();
             }
         });
         let (id, picture) = (l.id, people.then(|| rgb(&l.picture)));
+        self.scene.eye = eye;
+        if stand {
+            self.scene.put_on_ground(id);
+        }
         if rough {
             self.rough = Some(id);
         }
@@ -1235,7 +1445,7 @@ impl Studio {
             } else {
                 let p = ui.painter().with_clip_rect(text.intersect(ui.clip_rect()));
                 p.text(Pos2::new(text.left(), text.center().y - 9.0), Align2::LEFT_CENTER, &l.name, FontId::proportional(15.0), if l.shown { theme::TEXT } else { theme::MUTED });
-                let what = if l.figure.is_some() { "Mannequin" } else if l.cut.is_some() { "Cut out" } else { "Image" };
+                let what = if !l.who.trim().is_empty() { l.who.trim() } else if l.figure.is_some() { "Mannequin" } else if l.solid.is_some() { "Shape" } else if l.ground.is_some() { "Up to the horizon" } else if l.cut.is_some() { "Cut out" } else { "Image" };
                 p.text(Pos2::new(text.left(), text.center().y + 10.0), Align2::LEFT_CENTER, what, FontId::proportional(13.0), theme::MUTED);
             }
             row.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &self.scene.layers[n].name));
@@ -1345,7 +1555,24 @@ impl Studio {
             p.galley(around.min + Vec2::new(10.0, 5.0), text, theme::TEXT);
         }
 
+        if let Some((form, _)) = &self.pen {
+            let text = format!("Click four corners of {}. Hold Shift for more, then click the first one again. Esc stops.", if *form == Form::Area { "it on the ground" } else { "the wall" });
+            let text = p.layout_no_wrap(text, FontId::proportional(14.0), theme::TEXT);
+            let around = Rect::from_min_size(canvas.min.max(area.min), text.size() + Vec2::new(20.0, 10.0));
+            p.rect_filled(around, 0.0, Color32::from_black_alpha(200));
+            p.galley(around.min + Vec2::new(10.0, 5.0), text, theme::TEXT);
+            return self.draw_with_pen(ui, &p, &r, to_screen, to_scene);
+        }
         self.hold(ui, &r, to_scene, zoom);
+        if self.picked.and_then(|id| self.scene.layer(id)).is_some_and(|l| l.ground.is_some()) {
+            // Its horizon can be dragged.
+            let y = to_screen([0.0, self.scene.eye.horizon]).y;
+            p.line_segment([Pos2::new(canvas.left(), y), Pos2::new(canvas.right(), y)], Stroke::new(1.5, theme::YELLOW));
+            let spot = Rect::from_center_size(Pos2::new(canvas.center().x, y), Vec2::splat(11.0));
+            p.rect_filled(spot, 0.0, theme::INK);
+            p.rect_filled(spot.shrink(2.0), 0.0, theme::YELLOW);
+            return;
+        }
         if let Some(l) = self.picked.and_then(|id| self.scene.layer(id)) {
             let corners = l.corners().map(to_screen);
             let handle = turn_handle(&corners, l.place.flip);
@@ -1363,11 +1590,59 @@ impl Studio {
                 p.rect_filled(spot, 0.0, theme::INK);
                 p.rect_filled(spot.shrink(1.5), 0.0, if held == Some(*j) { theme::TEXT } else { theme::YELLOW });
             }
+            for c in self.scene.vertices(l).into_iter().map(to_screen) {
+                p.circle_filled(c, 6.5, theme::INK);
+                p.circle_filled(c, 4.5, theme::TEXT);
+            }
             for c in corners.into_iter().chain([handle]) {
                 let spot = Rect::from_center_size(c, Vec2::splat(11.0));
                 p.rect_filled(spot, 0.0, theme::INK);
                 p.rect_filled(spot.shrink(2.0), 0.0, theme::YELLOW);
             }
+        }
+    }
+
+    /// The corners become a piece of ground or a wall.
+    fn close_pen(&mut self) {
+        let Some((form, pixels)) = self.pen.take() else { return };
+        match Block::drawn(form, &pixels, &self.scene.eye) {
+            Some(b) => {
+                let id = self.scene.add_solid(b.solid, Some(b.at));
+                self.picked = Some(id);
+            }
+            None => self.problem = Some("Click at least three corners. Those of a wall start where it stands on the ground.".into()),
+        }
+    }
+
+    /// Clicks with the pen, and what is drawn so far.
+    fn draw_with_pen(&mut self, ui: &egui::Ui, p: &egui::Painter, r: &egui::Response, to_screen: impl Fn([f32; 2]) -> Pos2, to_scene: impl Fn(Pos2) -> [f32; 2]) {
+        let Some((_, corners)) = &mut self.pen else { return };
+        ui.set_cursor_icon(CursorIcon::Crosshair);
+        let line = Stroke::new(1.5, theme::YELLOW);
+        let spots: Vec<Pos2> = corners.iter().map(|c| to_screen(*c)).collect();
+        for pair in spots.windows(2) {
+            p.line_segment([pair[0], pair[1]], line);
+        }
+        let near = |at: Pos2| spots.len() > 2 && spots[0].distance(at) < NEAR;
+        if let Some(at) = r.hover_pos() {
+            if let Some(last) = spots.last() {
+                p.line_segment([*last, if near(at) { spots[0] } else { at }], line);
+            }
+        }
+        for (i, c) in spots.iter().enumerate() {
+            let closes = i == 0 && r.hover_pos().is_some_and(near);
+            let spot = Rect::from_center_size(*c, Vec2::splat(if closes { 17.0 } else { 11.0 }));
+            p.rect_filled(spot, 0.0, theme::INK);
+            p.rect_filled(spot.shrink(2.0), 0.0, theme::YELLOW);
+        }
+        let (pressed, at, shift) = ui.input(|i| (i.pointer.primary_pressed(), i.pointer.latest_pos(), i.modifiers.shift));
+        let Some(at) = at.filter(|_| pressed && r.contains_pointer()) else { return };
+        let closes = near(at);
+        if !closes {
+            corners.push(to_scene(at));
+        }
+        if closes || corners.len() == 4 && !shift || corners.len() == figure::set::CORNERS {
+            self.close_pen();
         }
     }
 
@@ -1392,7 +1667,12 @@ impl Studio {
                     Some(((c[0] - point[0]).hypot(c[1] - point[1]) * zoom, *j))
                 };
                 let joint = Joint::ALL.iter().filter_map(gap).filter(|g| g.0 < NEAR).min_by(|a, b| a.0.total_cmp(&b.0));
-                if let Some((_, j)) = joint {
+                let vertex = self.scene.vertices(l).into_iter().position(near);
+                if let Some(n) = vertex {
+                    Some(Part::Vertex(n))
+                } else if l.ground.is_some() {
+                    ((self.scene.eye.horizon - point[1]).abs() * zoom < NEAR).then_some(Part::Horizon)
+                } else if let Some((_, j)) = joint {
                     Some(Part::Joint(j))
                 } else if near([handle.x, handle.y]) {
                     Some(Part::Turn)
@@ -1404,7 +1684,8 @@ impl Studio {
             self.over = part.and_then(|p| if let Part::Joint(j) = p { Some(j) } else { None });
             ctx.set_cursor_icon(match (part, under) {
                 (Some(Part::Turn), _) => CursorIcon::Alias,
-                (Some(Part::Joint(_)), _) => CursorIcon::Grab,
+                (Some(Part::Joint(_) | Part::Vertex(_)), _) => CursorIcon::Grab,
+                (Some(Part::Horizon), _) => CursorIcon::ResizeVertical,
                 (Some(_), _) => CursorIcon::ResizeNwSe,
                 (None, Some(_)) => CursorIcon::Move,
                 _ => CursorIcon::Default,
@@ -1425,6 +1706,33 @@ impl Studio {
             }
         }
         let Some(g) = &self.grab else { return };
+        // What belongs to the 3D set moves on the ground.
+        let by = [point[0] - g.from[0], point[1] - g.from[1]];
+        let far = by[0].hypot(by[1]) * zoom > 2.0;
+        match g.part {
+            Part::Horizon => {
+                if far {
+                    let high = self.scene.size.h as f32;
+                    self.scene.eye.horizon = point[1].clamp(-high, high * 0.99);
+                }
+                return;
+            }
+            Part::Vertex(n) => {
+                if far {
+                    self.scene.move_vertex(&g.layer, n, point);
+                }
+                return;
+            }
+            Part::Inside if g.layer.ground.is_some() => return,
+            Part::Inside if g.layer.stand.is_some() => {
+                if far || self.scene.layer(g.layer.id).is_some_and(|l| l.stand != g.layer.stand) {
+                    let by = if !shift { by } else if by[0].abs() > by[1].abs() { [by[0], 0.0] } else { [0.0, by[1]] };
+                    self.scene.move_by(&g.layer, by);
+                }
+                return;
+            }
+            _ => {}
+        }
         let Some(l) = self.scene.layer_mut(g.layer.id) else { return };
         let old = g.layer.place;
         let from_middle = |p: [f32; 2]| Vec2::new(p[0] - old.at[0], p[1] - old.at[1]);
@@ -1451,6 +1759,23 @@ impl Studio {
                         l.set_figure(f, false);
                         self.rough = Some(g.layer.id);
                     }
+                }
+            }
+            Part::Horizon | Part::Vertex(_) => {}
+            Part::Corner if l.stand.is_some() => {
+                let k = (from_middle(point).length() / from_middle(g.from).length().max(1.0)).clamp(0.05, 20.0);
+                if let (Some(solid), Some(old)) = (&mut l.solid, g.layer.solid) {
+                    *solid = old;
+                    solid.resize(old.size.map(|v| v * k));
+                } else if let (Some(stand), Some(old)) = (&mut l.stand, g.layer.stand) {
+                    stand.tall = (old.tall * k).clamp(0.05, 20.0);
+                }
+            }
+            Part::Turn if l.solid.is_some() => {
+                if let (Some(solid), Some(old)) = (&mut l.solid, g.layer.solid) {
+                    let turn = old.turn - (from_middle(point).angle() - from_middle(g.from).angle()).to_degrees();
+                    let turn = if shift { (turn / 15.0).round() * 15.0 } else { turn };
+                    solid.turn = (turn + 180.0).rem_euclid(360.0) - 180.0;
                 }
             }
             Part::Corner => l.resize(old.scale * from_middle(point).length() / from_middle(g.from).length().max(1.0)),
@@ -1573,6 +1898,35 @@ impl Studio {
                 painter.demo_click(ctx, [0.5, 0.6]);
             }
         }
+        if mode == "studio-set" || mode == "studio-styles" || mode == "studio-ground" || mode == "studio-pen" {
+            let name = |s: &mut Scene, id: u64, who: &str| {
+                if let Some(l) = s.layer_mut(id) {
+                    l.who = who.into();
+                }
+            };
+            let h = self.scene.size.h as f32;
+            self.scene.eye.horizon = h * 0.55;
+            let ground = self.scene.add_ground();
+            name(&mut self.scene, ground, "wet cobblestones");
+            let wall = self.scene.add_solid(Solid { size: [3.4, 2.4, 0.2], turn: -50.0, ..Solid::new(Form::Wall) }, Some([2.1, 5.2]));
+            name(&mut self.scene, wall, "a mossy stone wall");
+            let seat = self.scene.add_solid(Solid { size: [1.5, 0.45, 0.5], turn: 12.0, ..Solid::new(Form::Box) }, Some([-0.9, 4.5]));
+            name(&mut self.scene, seat, "an old park bench");
+            for (n, shape, at, who) in [(4, 1.0, [-0.95, 4.05], "a woman in a green raincoat"), (3, 0.0, [0.75, 4.4], "a man in a denim jacket")] {
+                let (pose, around) = figure::pose(n);
+                let id = self.scene.add_figure(self.next_mannequin(), Figure { shape, around, ..Figure::new(pose) });
+                let l = self.scene.layer_mut(id).expect("just added");
+                (l.stand, l.who) = (Some(figure::set::Stand::new(at)), who.into());
+                self.picked = Some(id);
+            }
+            match mode {
+                "studio-ground" => self.picked = Some(ground),
+                "studio-pen" => self.pen = Some((Form::Panel, vec![[200.0, 420.0], [620.0, 560.0], [620.0, 860.0]])),
+                _ => {}
+            }
+            self.scene.arrange(true);
+            println!("{}", self.wish(Family::Klein9, Light::Natural, &[]));
+        }
         if mode == "studio-poses" {
             let (pose, around) = figure::pose(3);
             self.picked = Some(self.scene.add_figure("Mannequin".into(), Figure { around, ..Figure::new(pose) }));
@@ -1598,8 +1952,105 @@ fn slide(ui: &mut egui::Ui, name: &str, slider: egui::Slider, hint: &str) {
     });
 }
 
+fn description(ui: &mut egui::Ui, l: &mut Layer) {
+    choice(ui, "What", |ui| {
+        let hint = match (l.solid.map(|s| s.form), l.ground) {
+            (Some(Form::Wall | Form::Panel), _) => "a mossy stone wall",
+            (Some(Form::Area), _) => "a red carpet",
+            (Some(Form::Stairs), _) => "old wooden stairs",
+            (Some(_), _) => "a park bench",
+            (_, Some(_)) => "wet cobblestones",
+            _ => "a rusty car",
+        };
+        let edit = egui::TextEdit::singleline(&mut l.who).hint_text(hint).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(8, 6));
+        ui.add(edit).on_hover_text("What it is, in your words. The model hears it, and where it is.");
+    });
+}
+
+/// Whether a mannequin stands on the ground. Says when it should.
+fn stand_choices(ui: &mut egui::Ui, l: &mut Layer, ground: bool) -> bool {
+    let Some(stand) = &mut l.stand else {
+        ui.add_space(4.0);
+        let hint = if ground { "It stands where its feet are now. Further back it gets smaller." } else { "Lays a ground below it. Then it stands there, and gets smaller further back." };
+        return ui.button("Put on the ground").on_hover_text(hint).clicked();
+    };
+    let mut up = stand.up * 100.0;
+    slide(ui, "Lift", egui::Slider::new(&mut up, 0.0..=250.0).suffix(" cm").max_decimals(0), "How high above the ground it is, for a jump. Its shadow stays below.");
+    if (up - stand.up * 100.0).abs() > 0.01 {
+        stand.up = up / 100.0;
+    }
+    ui.add_space(4.0);
+    if ui.button("Let it float again").on_hover_text("Then it goes wherever you drag it, in any size").clicked() {
+        l.stand = None;
+    }
+    false
+}
+
+fn ground_choices(ui: &mut egui::Ui, l: &mut Layer, eye: &mut Eye, size: Size) {
+    choice(ui, "Shows", |ui| {
+        let all = [(Ground::Lines, "Lines", "Lines for you. The image only gets the shadows."), (Ground::Shadows, "Shadows", "Only the shadows"), (Ground::Solid, "Grey", "A grey ground that becomes what you describe. It covers the background below the horizon.")];
+        l.ground = choices(ui, l.ground.unwrap_or_default(), &all).or(l.ground);
+    });
+    let high = size.h as f32;
+    let mut v = eye.horizon / high * 100.0;
+    slide(ui, "Horizon", egui::Slider::new(&mut v, -50.0..=99.0).suffix("%").max_decimals(0), "How far down in the image the ground ends. You can also drag its line. Draw a tile, a carpet or a door mat on the ground, and it can be found from that.");
+    if (v - eye.horizon / high * 100.0).abs() > 0.01 {
+        eye.horizon = v / 100.0 * high;
+    }
+    slide(ui, "Eye", egui::Slider::new(&mut eye.high, 0.2..=12.0).logarithmic(true).suffix(" m").max_decimals(1), "How high the camera is above the ground. Lower makes everybody larger.");
+    // As a photographer would say it, for a picture 24 mm high.
+    let mut lens = eye.lens / high * 24.0;
+    let old = lens;
+    slide(ui, "Lens", egui::Slider::new(&mut lens, 14.0..=135.0).logarithmic(true).suffix(" mm").max_decimals(0), "Short: wide, and what is near looks large. Long: far away, and flat.");
+    if (lens - old).abs() > 0.01 {
+        eye.lens = lens / 24.0 * high;
+    }
+}
+
+fn solid_choices(ui: &mut egui::Ui, l: &mut Layer, eye: &mut Eye) {
+    let (Some(solid), Some(stand)) = (&mut l.solid, &mut l.stand) else { return };
+    let mut size = solid.size;
+    let names: &[(usize, &str)] = match solid.form {
+        Form::Wall | Form::Panel => &[(0, "Width"), (1, "Height")],
+        _ => &[(0, "Width"), (1, "Height"), (2, "Depth")],
+    };
+    for (i, name) in names {
+        slide(ui, name, egui::Slider::new(&mut size[*i], 0.02..=20.0).logarithmic(true).clamping(egui::SliderClamping::Never).suffix(" m").max_decimals(2), "In metres. A person is about 1.7 m, a chair 0.45 m.");
+    }
+    if size != solid.size {
+        solid.resize(size);
+    }
+    slide(ui, "Turn", egui::Slider::new(&mut solid.turn, -180.0..=180.0).suffix("°").max_decimals(0), "Turns it on the ground");
+    slide(ui, "Lift", egui::Slider::new(&mut stand.up, 0.0..=5.0).suffix(" m").max_decimals(2), "How high it hangs above the ground");
+    if solid.form == Form::Area && solid.outline.is_some_and(|o| o.corners().len() == 4) {
+        ui.add_space(6.0);
+        let block = Block { solid: *solid, at: stand.at, up: 0.0 };
+        let pixels = block.corners(eye);
+        let new = eye.of_rectangle(&pixels);
+        let hint = "Is it a rectangle in real life, like a tile, a carpet or a door mat? Then this finds the horizon and the lens of your picture.";
+        if ui.add_enabled(new.is_some(), egui::Button::new("Fit the ground to it")).on_hover_text(hint).on_disabled_hover_text("No level camera sees a rectangle like that").clicked() {
+            if let Some(new) = new {
+                if let Some(b) = Block::drawn(Form::Area, &pixels, &new) {
+                    let high = solid.size[1];
+                    (*solid, stand.at) = (b.solid, b.at);
+                    solid.size[1] = high;
+                }
+                *eye = new;
+            }
+        }
+    }
+}
+
 /// Where a layer is, and how it looks.
 fn layer_choices(ui: &mut egui::Ui, l: &mut Layer) {
+    if let Some(stand) = &mut l.stand {
+        let mut tall = stand.tall * 100.0;
+        slide(ui, "Size", egui::Slider::new(&mut tall, 20.0..=300.0).logarithmic(true).clamping(egui::SliderClamping::Never).suffix("%").max_decimals(0), "Against a usual body. Drag it up in the image to bring it further away.");
+        if (tall - stand.tall * 100.0).abs() > 0.01 {
+            stand.tall = (tall / 100.0).clamp(0.05, 20.0);
+        }
+        return;
+    }
     let mut size = l.place.scale * 100.0;
     slide(ui, "Size", egui::Slider::new(&mut size, 2.0..=400.0).logarithmic(true).clamping(egui::SliderClamping::Never).suffix("%").max_decimals(0), "100% is one pixel of the picture for one of the scene. Above that it gets blurry.");
     if size != l.place.scale * 100.0 {
@@ -1718,7 +2169,10 @@ fn figure_choices(ui: &mut egui::Ui, l: &mut Layer, by: &Blend, cards: &mut Card
         });
     }
     slide(ui, "Turn", egui::Slider::new(&mut f.around, -180.0..=180.0).suffix("°").max_decimals(0), "Turns the figure around");
-    slide(ui, "Above", egui::Slider::new(&mut f.above, -80.0..=80.0).suffix("°").max_decimals(0), "Seen from above, or from below");
+    // On the ground, that follows from where it stands.
+    if l.stand.is_none() {
+        slide(ui, "Above", egui::Slider::new(&mut f.above, -80.0..=80.0).suffix("°").max_decimals(0), "Seen from above, or from below");
+    }
     for (name, value, hint) in [("Shape", &mut f.shape, "From a man's shape to a woman's"), ("Build", &mut f.build, "From slim to heavy"), ("Muscles", &mut f.muscles, "From soft to strong. Children have none."), ("Age", &mut f.age, "From a small child to a grown-up")] {
         let mut v = *value * 100.0;
         slide(ui, name, egui::Slider::new(&mut v, 0.0..=100.0).max_decimals(0), hint);
@@ -1760,7 +2214,7 @@ fn save(ctx: &Context, scene: Scene, to: PathBuf) -> Receiver<Result<(), String>
     let (out, inbox) = channel();
     let ctx = ctx.clone();
     std::thread::spawn(move || {
-        let _ = out.send(scene.save(&to));
+        let _ = out.send(if scene::is_json(&to) { scene.save_json(&to) } else { scene.save(&to) });
         ctx.request_repaint();
     });
     inbox
@@ -1924,7 +2378,7 @@ mod tests {
                 l.set_cut(mask);
             }
         }
-        let by = Blend { ready: vec![], missing: "", family: None, light: Light::Own, refmods: vec![], loras: vec![], person: String::new() };
+        let by = Blend { styles: vec![], mix: false, styling: false, ready: vec![], missing: "", family: None, light: Light::Own, refmods: vec![], loras: vec![], person: String::new() };
         let (words, pictures, _) = s.anew(&by, 4).unwrap();
         println!("{words}\n{pictures:?}");
     }
@@ -1939,17 +2393,42 @@ mod tests {
         let lora = Lora { path: "loras/Old Knight.safetensors".into(), name: "Old Knight".into(), triggers: vec!["0ldkn1ght".into(), "armour".into()] };
         let roles = s.roles(&[], &[lora]).unwrap();
         assert_eq!(roles.len(), 1);
-        assert!(roles[0].words.starts_with("Replace the person") && roles[0].words.ends_with("In the new image this is 0ldkn1ght, armour, smiling."), "{}", roles[0].words);
+        assert!(roles[0].words.starts_with("Replace the person") && roles[0].words.contains("In the new image this is 0ldkn1ght, armour, smiling."), "{}", roles[0].words);
         assert!(roles[0].lora.as_ref().is_some_and(|l| l.0.ends_with("Old Knight.safetensors") && (l.1 - 0.8).abs() < 1e-6));
         // It is for another model.
         assert!(s.roles(&[], &[]).unwrap().is_empty());
     }
 
     #[test]
+    fn everything_says_what_it_is() {
+        let mut s = Studio::default();
+        s.scene.add("sky".into(), RgbaImage::from_pixel(64, 48, image::Rgba([90, 120, 200, 255])));
+        assert_eq!(things(&s.scene), "");
+        let wall = s.scene.add_solid(Solid { size: [1.0, 2.0, 0.2], ..Solid::new(Form::Wall) }, Some([1.6, 5.0]));
+        s.scene.layer_mut(wall).unwrap().who = "a mossy stone wall.".into();
+        s.scene.add_solid(Solid::new(Form::Box), Some([-1.5, 5.0]));
+        let ground = s.scene.add_ground();
+        s.scene.layer_mut(ground).unwrap().who = "wet cobblestones".into();
+        s.scene.arrange(true);
+        let text = things(&s.scene);
+        assert!(text.starts_with("The ground is wet cobblestones. The grey shapes") && text.contains("The grey wall on the right is a mossy stone wall. The grey box on the left is whatever fits"), "{text}");
+        let look = |words: &str| Styled { name: "", words: words.into(), strength: 1.0 };
+        assert_eq!(in_style("A duck.", &[]), "A duck.");
+        assert!(in_style(&text, &[look("a watercolour")]).ends_with("made in one style: a watercolour."));
+        assert!(in_style(&text, &[look("a watercolour"), look("neon")]).ends_with("mixes these: a watercolour; neon."));
+        let mut by = Blend { styles: vec![look("a"), look("b")], mix: false, styling: false, ready: vec![], missing: "", family: None, light: Light::Own, refmods: vec![], loras: vec![], person: String::new() };
+        assert_eq!(by.takes().iter().map(|t| t.len()).collect::<Vec<_>>(), [1, 1]);
+        by.mix = true;
+        assert_eq!(by.takes()[0].len(), 2);
+        by.styles.clear();
+        assert_eq!(by.takes(), [&[] as &[Styled]]);
+    }
+
+    #[test]
     fn a_new_scene_needs_words() {
         let mut s = Studio::default();
         let id = s.scene.add_figure("A".into(), Figure::new(figure::pose(0).0));
-        let by = Blend { ready: vec![], missing: "", family: None, light: Light::Own, refmods: vec![], loras: vec![], person: String::new() };
+        let by = Blend { styles: vec![], mix: false, styling: false, ready: vec![], missing: "", family: None, light: Light::Own, refmods: vec![], loras: vec![], person: String::new() };
         assert!(s.anew(&by, 3).is_err());
         s.words = "two friends  drink coffee".into();
         s.scene.layer_mut(id).unwrap().who = "a man in a red jacket.".into();
@@ -1998,7 +2477,7 @@ mod tests {
             let input = egui::RawInput { screen_rect: Some(window), time: Some(time.get()), focused: true, events, ..Default::default() };
             let mut out = ctx.run_ui(input, |ui| {
                 let go = Rect::from_min_size(Pos2::new(1484.0, 740.0), Vec2::new(92.0, 236.0));
-                s.show(ui, window.shrink(24.0).with_min_y(76.0), go, &mut Blend { ready: vec![], missing: "", family: None, refmods: vec![], loras: vec![], person: String::new(), light: Light::Natural }, &mut None, None);
+                s.show(ui, window.shrink(24.0).with_min_y(76.0), go, &mut Blend { styles: vec![], mix: false, styling: false, ready: vec![], missing: "", family: None, refmods: vec![], loras: vec![], person: String::new(), light: Light::Natural }, &mut None, None);
                 s.settle(ui.ctx());
             });
             out.textures_delta.clear();
