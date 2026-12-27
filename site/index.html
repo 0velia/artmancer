@@ -50,7 +50,7 @@
     <div><dt>Python</dt><dd>Which Python? None Python.</dd></div>
     <div><dt>.venv</dt><dd>Go on, look.</dd></div>
     <div><dt>Nodes</dt><dd>0 nodes. 0 missing nodes.</dd></div>
-    <div><dt>git pull</dt><dd>It never updates itself. It worked yesterday, it works tomorrow.</dd></div>
+    <div><dt>git pull</dt><dd>It tells you when there is a new version, and never updates itself. It worked yesterday, it works tomorrow.</dd></div>
     <div><dt>The cloud</dt><dd>What you type and what you make stay on your PC.</dd></div>
     <div><dt>Red text</dt><dd>Not included.</dd></div>
   </dl>
@@ -105,6 +105,7 @@
   <h2>One window for all of it</h2>
   <div class="tabs" role="group" aria-label="Parts of the app" id="tabs">
     <button type="button" aria-pressed="true" data-i="app" data-t="Your prompt at the bottom, your image on the right, and one large button. Everything else stays out of the way until you want it.">Main screen</button>
+    <button type="button" aria-pressed="false" data-i="app-studio" data-t="Cut people out of photos, pose mannequins, build walls and floors. Put them where you want them, and a model turns it all into one image.">Studio</button>
     <button type="button" aria-pressed="false" data-i="app-styles" data-t="Over 1,100 styles, picked by their pictures. Krea's moodboards fit in there, too, if you have them.">Styles</button>
     <button type="button" aria-pressed="false" data-i="app-character" data-t="Describe a person from lists, or roll the dice. Lock what you like and roll the rest.">Character</button>
     <button type="button" aria-pressed="false" data-i="app-paint" data-t="Paint over what should change, with a brush, an eraser and a lasso.">Paint a part</button>
@@ -149,8 +150,8 @@
     </ol>
   </div>
   <div class="need">
-    <a class="big" href="https://github.com/0velia/artmancer/releases/download/v0.28.0/artmancer-0.28.0-windows.zip"><i class="stripes" aria-hidden="true"></i><span>Download for Windows</span></a>
-    <p><b>Version 0.28.0</b>, 26 December 2026, 682 MB. <a href="#new">What's new</a>, <a href="https://github.com/0velia/artmancer/releases">all versions</a></p>
+    <a class="big" href="https://github.com/0velia/artmancer/releases/download/v0.30.0/artmancer-0.30.0-windows.zip"><i class="stripes" aria-hidden="true"></i><span>Download for Windows</span></a>
+    <p><b>Version 0.30.0</b>, 28 December 2026, 686 MB. <a href="#new">What's new</a>, <a href="https://github.com/0velia/artmancer/releases">all versions</a></p>
     <p>Free and open source, under the Apache License 2.0.</p>
     <p><b>You need</b> Windows 10 or 11, an NVIDIA RTX 30 series or newer card with a recent driver, and 6 to 19 GB of space for each model. It has been tested on an RTX 4070 Super with 12 GB, and faiezyacob tested its RTX 50 fix on a 5070 Ti with 16 GB.</p>
     <p><b>AMD card?</b> Not yet, but alesys76 has a version <a href="https://github.com/0velia/artmancer/pull/6">running on an RX 6800</a>, and it's being tested.</p>
@@ -158,15 +159,16 @@
   <div id="new" class="new">
     <div>
       <h2>What's new</h2>
-      <p class="version">0.28.0</p>
+      <p class="version">0.30.0</p>
       <p><a href="https://github.com/0velia/artmancer/blob/main/CHANGELOG.md">Every change in every version</a></p>
     </div>
     <ul>
-      <li><b>Zen or Advanced</b> Zen shows only what an image needs. Advanced shows every setting there is.</li>
-      <li><b>Keep things out</b> Write what you don't want. It works with turbo models too, and costs no extra time.</li>
-      <li><b>Batches up to 100</b> Watch them come in, keep the best, and let a dice pick another style for each.</li>
-      <li><b>A second upscaler</b> Kandinsky ImageSR 2.0, with a slider for how much detail it may invent.</li>
-      <li><b>An update button</b> In Settings. It only looks when you press it, and the app still never updates by itself.</li>
+      <li><b>Studio</b> Compose first, blend later. People cut out of photos, 3D mannequins, walls and light, made into one image by Qwen Image 2.1 or FLUX.2 Klein.</li>
+      <li><b>Gambit</b> Eight cards, each a character with a style. Type Type &ldquo;a duck&rdquo;, or nothingldquo;a duckType &ldquo;a duck&rdquo;, or nothingrdquo;, or nothing at all, and pick one.</li>
+      <li><b>Costumes and archetypes</b> More than 2,000 of them, with a search. No masks, if you want to see the face.</li>
+      <li><b>RefMods keep to what counts</b> One click finds the face and hair, so the rest of your pictures stays out.</li>
+      <li><b>Splicer, a beta</b> The eyes of one, the jaw of another, and you have somebody new.</li>
+      <li><b>News of new versions</b> Beside the logo. Now or later, you choose. A switch turns it off.</li>
     </ul>
   </div>
 </section>
