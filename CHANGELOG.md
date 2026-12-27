@@ -2,7 +2,7 @@
 
 Every version that is sent out for testing gets its own number. It is in the window title, next to the app's name, in the log and in the zip's name.
 
-## 0.31.0
+## 0.30.1
 
 - A large window for long prompts, with the button below Copy and Paste or Ctrl+E. By Legija-Riff
 - More room for the choices: the size is a line like the others, and in Zen mode all eight of Gambit's cards fit into smaller windows. By Legija-Riff
