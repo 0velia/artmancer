@@ -412,6 +412,8 @@ impl Studio {
             // Its trigger words are what a LoRA listens to.
             let own = &lora.iter().flat_map(|(l, _)| l.triggers.iter().map(String::as_str)).chain(Some(own).filter(|o| !o.is_empty())).collect::<Vec<_>>().join(", ");
             let words = role(own, cast.and_then(|r| r.whom), pictures.len(), whole && clothes.is_empty() && own.is_empty(), clothes.len());
+            let front = if self.scene.is_covered(l) { " Whatever is in front of this person stays in front, exactly as it is, and hides the same parts of the new one." } else { "" };
+            let words = words + front;
             pictures.extend(clothes);
             all.push(Role { words, pictures, lora: lora.map(|(l, strength)| (l.path.clone(), strength)), painted: Painted { mask: Mask(self.scene.around(l)), soft: 6.0, close: true, alone: true } });
         }

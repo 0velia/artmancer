@@ -442,6 +442,13 @@ impl Scene {
         out
     }
 
+    /// Whether something lies in front of this layer.
+    pub fn is_covered(&self, l: &Layer) -> bool {
+        let above: Vec<&Layer> = self.layers.iter().skip_while(|o| o.id != l.id).skip(1).filter(|o| o.shown && o.opacity > 0.5).collect();
+        let places = (0..self.size.h).step_by(12).flat_map(|y| (0..self.size.w).step_by(12).map(move |x| [x as f32, y as f32]));
+        !above.is_empty() && places.into_iter().any(|p| l.is_at(p) && above.iter().any(|o| o.is_at(p)))
+    }
+
     /// Something taken out of a picture as a layer of its own, right above it. `mask` has the
     /// size of the picture.
     pub fn lift(&mut self, id: u64, mask: &GrayImage) -> Option<u64> {
@@ -836,6 +843,7 @@ mod tests {
         s.layer_mut(sword).unwrap().place = at(600.0);
         let mask = s.around(s.layer(body).unwrap());
         assert_eq!((mask.get_pixel(450, 500).0[0], mask.get_pixel(600, 500).0[0], mask.get_pixel(600, 400).0[0]), (255, 0, 255));
+        assert!(s.is_covered(s.layer(body).unwrap()) && !s.is_covered(s.layer(sword).unwrap()));
         s.layer_mut(sword).unwrap().shown = false;
         assert_eq!(s.around(s.layer(body).unwrap()).get_pixel(600, 500).0[0], 255);
     }
