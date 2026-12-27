@@ -21,6 +21,7 @@ const CREDITS: [(&str, &[Credit]); 5] = [
             ("SeedVR2", "ByteDance Seed", "Upscale", "Apache 2.0", "https://github.com/ByteDance-Seed/SeedVR"),
             ("Kandinsky ImageSR 2.0", "Kandinsky Lab", "Upscale", "MIT", "https://github.com/kandinskylab/kandinsky-image-sr"),
             ("MediaPipe Selfie Multiclass", "Google", "Finds people, faces, hair and clothes", "Apache 2.0", "https://ai.google.dev/edge/mediapipe/solutions/vision/image_segmenter"),
+            ("MediaPipe Pose Landmarker", "Google", "Finds how people stand, for mannequins", "Apache 2.0", "https://ai.google.dev/edge/mediapipe/solutions/vision/pose_landmarker"),
             ("Qwen3, Qwen3-VL and Qwen3.5", "Qwen", "Reading and writing prompts", "Apache 2.0", "https://github.com/QwenLM"),
         ],
     ),

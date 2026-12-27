@@ -50,6 +50,9 @@ pub struct Place {
     pub flip: bool,
 }
 
+/// The same place in two pictures, in pixels of each.
+pub type Pair = ([f32; 2], [f32; 2]);
+
 impl Place {
     /// From the layer, where the middle of its frame is 0, to the scene.
     pub fn out(&self, [x, y]: [f32; 2]) -> [f32; 2] {
@@ -277,6 +280,34 @@ impl Scene {
         // Even the first one is no background.
         l.place.scale = high * 0.8 / l.sides()[1];
         id
+    }
+
+    /// A mannequin that covers a person in the picture of a layer, right above it. `points`: the
+    /// same places of the body on the figure and in the picture, in pixels of each.
+    pub fn cover(&mut self, id: u64, name: String, figure: Figure, points: &[Pair]) -> Option<u64> {
+        let old = self.layer(id)?.clone();
+        let new = self.add_figure(name, figure);
+        // What size and place bring the points of the figure nearest to those of the person.
+        let n = points.len().max(1) as f32;
+        let mean = |f: &dyn Fn(&Pair) -> [f32; 2]| points.iter().map(f).fold([0.0; 2], |a, p| [a[0] + p[0] / n, a[1] + p[1] / n]);
+        let (from, to) = (mean(&|p| p.0), mean(&|p| p.1));
+        let (mut both, mut own) = (0.0, 0.0);
+        for (a, b) in points {
+            for i in 0..2 {
+                both += (a[i] - from[i]) * (b[i] - to[i]);
+                own += (a[i] - from[i]).powi(2);
+            }
+        }
+        let k = if own > 1.0 && both > 0.0 { both / own } else { 1.0 };
+        let l = self.layer_mut(new)?;
+        let [x0, y0, x1, y1] = l.frame.map(|v| v as f32);
+        let middle = [to[0] + k * ((x0 + x1) / 2.0 - from[0]), to[1] + k * ((y0 + y1) / 2.0 - from[1])];
+        l.place = Place { at: old.of_picture(middle), scale: old.place.scale * k, ..old.place };
+        // From the top of the pile to right above the picture, or above those that came before.
+        let made = self.layers.pop()?;
+        let i = self.layers.iter().position(|l| l.id == id)? + 1;
+        self.layers.insert(i, made);
+        Some(new)
     }
 
     /// Right above the old one, and a little beside it.
@@ -672,5 +703,27 @@ mod tests {
     fn flat_of_a_scene() {
         let file = std::path::PathBuf::from(std::env::var("SCENE").expect("the file in SCENE"));
         Scene::open(&file).unwrap().flat().save(file.with_extension("png")).unwrap();
+    }
+
+    #[test]
+    fn a_mannequin_covers_the_person() {
+        let mut s = Scene::default();
+        let photo = s.add("photo".into(), RgbaImage::from_pixel(400, 300, image::Rgba([90, 90, 90, 255])));
+        s.add("on top".into(), RgbaImage::from_pixel(20, 20, image::Rgba([9, 9, 9, 255])));
+        for flip in [false, true] {
+            let l = s.layer_mut(photo).unwrap();
+            (l.place.turn, l.place.flip) = (0.3, flip);
+            let (pose, _) = figure::pose(1);
+            let f = Figure::new(pose);
+            let joints = [figure::Joint::Hips, figure::Joint::Hand(0), figure::Joint::Foot(1), figure::Joint::Shoulder(0)];
+            // The person is a quarter as large as the figure, and somewhere else.
+            let points = joints.map(|j| (f.joint(j), f.joint(j).map(|v| v / 4.0 + 30.0)));
+            let new = s.cover(photo, "M".into(), f, &points).unwrap();
+            for (on, seen) in points {
+                let (a, b) = (s.layer(new).unwrap().of_picture(on), s.layer(photo).unwrap().of_picture(seen));
+                assert!((a[0] - b[0]).hypot(a[1] - b[1]) < 0.1, "{a:?} {b:?}");
+            }
+            assert_eq!(s.layers.iter().position(|l| l.id == new), Some(1));
+        }
     }
 }

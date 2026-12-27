@@ -95,6 +95,17 @@ pub enum Layer {
     Depthwise(Moves, After),
     /// Backwards: each place is spread over a window.
     Spread(Moves, After),
+    /// The largest number under each window.
+    Most(Moves, [usize; 2], After),
+    /// Nothing to do any more, because the file is read as numbers of 32 bits.
+    Same,
+    /// One behind the other, along this axis.
+    Join(i32),
+    /// Channels become places: blocks of this size.
+    Unfold(usize),
+    /// Zeros around it.
+    Pad,
+    Logistic,
     Reshape,
     Transpose,
     Sum,
@@ -111,6 +122,15 @@ impl Layer {
         let near = |t: &Table| Ok::<_, candle_core::Error>(t.int(4, 1)? == 1 && t.int(5, 1)? == 1);
         Ok(match code {
             0 => Layer::Add(ending(0)?),
+            2 => Layer::Join(need()?.int(0, 0)?),
+            5 => Layer::Unfold(need()?.int(0, 0)?.max(1) as usize),
+            6 | 124 => Layer::Same,
+            14 => Layer::Logistic,
+            17 => {
+                let t = need()?;
+                Layer::Most(Moves::read(&t)?, [t.int(4, 0)?.max(1) as usize, t.int(3, 0)?.max(1) as usize], ending(5)?)
+            }
+            34 => Layer::Pad,
             3 if near(&need()?)? => Layer::Conv(Moves::read(&need()?)?, ending(3)?),
             4 if need()?.int(3, 0)? == 1 && need()?.int(5, 1)? == 1 && need()?.int(6, 1)? == 1 => Layer::Depthwise(Moves::read(&need()?)?, ending(4)?),
             18 => Layer::Mul(ending(0)?),
@@ -132,6 +152,12 @@ impl Layer {
             (Layer::Conv(moves, after), [x, w, rest @ ..]) => Ok(after.done(conv(x, w, rest.first(), moves)?)),
             (Layer::Depthwise(moves, after), [x, w, rest @ ..]) => Ok(after.done(depthwise(x, w, rest.first(), moves)?)),
             (Layer::Spread(moves, after), [shape, w, x, rest @ ..]) => Ok(after.done(spread(shape, w, x, rest.first(), moves)?)),
+            (Layer::Most(moves, window, after), [x]) => Ok(after.done(most(x, *window, moves)?)),
+            (Layer::Same, [x]) => Array::new(x.shape.clone(), x.data.clone()),
+            (Layer::Join(axis), all) => join(all, *axis),
+            (Layer::Unfold(n), [x]) => unfold(x, *n),
+            (Layer::Pad, [x, by]) => pad(x, &by.numbers()),
+            (Layer::Logistic, [x]) => Array::new(x.shape.clone(), x.data.iter().map(|v| 1.0 / (1.0 + (-v).exp())).collect()),
             (Layer::Reshape, [x, shape]) => {
                 // One of them can be left open, as -1.
                 let known: usize = shape.data.iter().filter(|n| **n > 0.0).map(|n| *n as usize).product();
@@ -268,6 +294,73 @@ fn spread(shape: &Array, w: &Array, x: &Array, bias: Option<&&Array>, moves: &Mo
     }
     add_each(&mut data, bias, new)?;
     Array::new(vec![1, down, across, new], data)
+}
+
+fn most(x: &Array, [wh, ww]: [usize; 2], moves: &Moves) -> Result<Array> {
+    let [1, h, wide, c] = x.four()? else { bail!("only one picture at once") };
+    let ((down, top), (across, left)) = (moves.along(h, wh, moves.down)?, moves.along(wide, ww, moves.across)?);
+    let mut data = vec![f32::MIN; down * across * c];
+    for (i, new) in data.chunks_exact_mut(c).enumerate() {
+        let (y, x0) = (i / across * moves.down, i % across * moves.across);
+        for j in 0..wh * ww {
+            let (sy, sx) = ((y + j / ww).wrapping_sub(top), (x0 + j % ww).wrapping_sub(left));
+            if sy < h && sx < wide {
+                new.iter_mut().zip(&x.data[(sy * wide + sx) * c..][..c]).for_each(|(new, old)| *new = new.max(*old));
+            }
+        }
+    }
+    Array::new(vec![1, down, across, c], data)
+}
+
+fn join(all: &[&Array], axis: i32) -> Result<Array> {
+    let Some(first) = all.first() else { bail!("nothing to join") };
+    let axis = if axis < 0 { first.shape.len() as i32 + axis } else { axis } as usize;
+    let rest = |a: &Array| a.shape.iter().enumerate().filter(|(i, _)| *i != axis).map(|(_, n)| *n).collect::<Vec<_>>();
+    if axis >= first.shape.len() || all.iter().any(|a| a.shape.len() != first.shape.len() || rest(a) != rest(first)) {
+        bail!("things that don't fit can't be joined")
+    }
+    let mut shape = first.shape.clone();
+    shape[axis] = all.iter().map(|a| a.shape[axis]).sum();
+    let mut data = Vec::with_capacity(shape.iter().product());
+    for i in 0..shape[..axis].iter().product() {
+        for a in all {
+            let long: usize = a.shape[axis..].iter().product();
+            data.extend_from_slice(&a.data[i * long..][..long]);
+        }
+    }
+    Array::new(shape, data)
+}
+
+fn unfold(x: &Array, n: usize) -> Result<Array> {
+    let [1, h, w, c] = x.four()? else { bail!("only one picture at once") };
+    if !c.is_multiple_of(n * n) {
+        bail!("{c} channels don't make blocks of {n}")
+    }
+    let new = c / (n * n);
+    let mut data = Vec::with_capacity(x.data.len());
+    for y in 0..h * n {
+        for i in 0..w * n {
+            let at = ((y / n * w) + i / n) * c + (y % n * n + i % n) * new;
+            data.extend_from_slice(&x.data[at..][..new]);
+        }
+    }
+    Array::new(vec![1, h * n, w * n, new], data)
+}
+
+/// `by`: how many zeros before and after, for each axis.
+fn pad(x: &Array, by: &[usize]) -> Result<Array> {
+    if by.len() != 2 * x.shape.len() {
+        bail!("zeros for other axes than {:?}", x.shape)
+    }
+    let shape: Vec<usize> = x.shape.iter().zip(by.chunks_exact(2)).map(|(n, b)| n + b[0] + b[1]).collect();
+    let mut out = vec![0.0; shape.iter().product()];
+    let mut place = vec![0; x.shape.len()];
+    for v in &x.data {
+        let at = place.iter().zip(&shape).zip(by.chunks_exact(2)).fold(0, |at, ((p, n), b)| at * n + p + b[0]);
+        out[at] = *v;
+        step_on(&mut place, &x.shape);
+    }
+    Array::new(shape, out)
 }
 
 fn transpose(x: &Array, order: &[usize]) -> Result<Array> {

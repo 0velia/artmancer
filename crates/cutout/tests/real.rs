@@ -27,3 +27,23 @@ fn a_broken_file_is_an_error() {
     mostly[4..8].copy_from_slice(b"TFL3");
     assert!(Cutout::read(&mostly).is_err());
 }
+
+/// `POSE_MODEL=pose_landmarker_heavy.task POSE_PICTURES="a.jpg;b.jpg" cargo test -p cutout
+/// --release people -- --ignored --nocapture` writes what it found, to compare it.
+#[test]
+#[ignore = "needs the model"]
+fn finds_people() {
+    let model = std::env::var("POSE_MODEL").expect("POSE_MODEL");
+    let people = cutout::People::open(model.as_ref()).unwrap();
+    for file in std::env::var("POSE_PICTURES").expect("POSE_PICTURES").split(';') {
+        let picture = image::open(file).unwrap().to_rgb8();
+        let now = std::time::Instant::now();
+        let all = people.find(&picture).unwrap();
+        eprintln!("{file}: {} in {:?}", all.len(), now.elapsed());
+        for (n, p) in all.iter().enumerate() {
+            for i in 0..33 {
+                println!("{file} {n} {i} {:?} {:?} {}", p.points[i], p.world[i], p.seen[i]);
+            }
+        }
+    }
+}

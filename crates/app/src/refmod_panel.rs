@@ -8,7 +8,7 @@ use eframe::egui::{self, Align, Align2, Color32, Context, FontId, Layout, Margin
 
 use crate::app::{action, choices, icon_button, square};
 use crate::costume::Whom;
-use crate::finder::{self, Finder};
+use crate::finder::{self, Masks};
 use crate::gallery;
 use crate::icons;
 use crate::painter::Painter;
@@ -57,7 +57,7 @@ struct Form {
     /// Open while the user paints what counts in the first picture.
     painter: Option<Painter>,
     /// Looks for what counts in the pictures.
-    finder: Option<Finder>,
+    finder: Option<Masks>,
 }
 
 /// The part of the first picture that is wanted.
@@ -197,7 +197,7 @@ impl Form {
     fn find(&mut self, ctx: &Context, wanted: Wanted) {
         self.problem = None;
         let pictures = self.pages.iter().filter(|p| !p.0.by_hand).map(|p| p.0.picture.clone()).collect();
-        self.finder = Some(Finder::start(ctx, pictures, wanted, false));
+        self.finder = Some(Masks::start(ctx, pictures, wanted, false));
     }
 
     fn tend_finder(&mut self, ctx: &Context) {

@@ -10,7 +10,7 @@ use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use cutout::Wanted;
+use cutout::{Person, Wanted};
 use eframe::egui::{
     self, Align, Align2, Color32, ColorImage, Context, CursorIcon, FontId, Key, Layout, Modifiers, PointerButton, Popup, Pos2, Rect, RichText, Sense, Stroke, TextureHandle, TextureOptions, UiBuilder, Vec2,
 };
@@ -19,7 +19,7 @@ use image::{GrayImage, RgbImage, RgbaImage};
 use serde::{Deserialize, Serialize};
 
 use crate::app::{action, choice_row, choices, dropdown, fit, icon_button, rail, shape_chip, size_row};
-use crate::finder::Finder;
+use crate::finder::{self, Masks, Poses};
 use crate::gallery;
 use crate::icons::{self, Icon};
 use crate::models::Family;
@@ -181,7 +181,9 @@ pub struct Studio {
     offset: Vec2,
     reading: Vec<Receiver<Read>>,
     opening: Option<Receiver<Opened>>,
-    finder: Option<(u64, Finder)>,
+    finder: Option<(u64, Masks)>,
+    /// Looks for people in the picture of a layer, or in a photo for this mannequin.
+    poses: Option<(u64, Poses)>,
     painter: Option<(u64, Painter)>,
     made: Option<Made>,
     /// The last scene was asked for.
@@ -310,7 +312,7 @@ impl Studio {
         self.settled = scene;
         self.file = file;
         (self.before, self.after) = (Vec::new(), Vec::new());
-        (self.picked, self.grab, self.naming, self.made, self.finder) = (None, None, None, None, None);
+        (self.picked, self.grab, self.naming, self.made, self.finder, self.poses) = (None, None, None, None, None, None);
         (self.zoom, self.offset) = (None, Vec2::ZERO);
         self.looks.clear();
     }
@@ -346,6 +348,7 @@ impl Studio {
             }
         }
         self.tend_finder(ctx);
+        self.tend_poses(ctx);
         if let Some((id, mut painter)) = self.painter.take() {
             if painter.show(ctx) {
                 self.painter = Some((id, painter));
@@ -395,6 +398,44 @@ impl Studio {
                 self.problem = Some(e);
             }
         }
+    }
+
+    fn tend_poses(&mut self, ctx: &Context) {
+        let Some((id, finder)) = &mut self.poses else { return };
+        let id = *id;
+        let (found, done) = finder.tend(ctx).unwrap_or_else(|e| {
+            self.problem = Some(e);
+            (Vec::new(), true)
+        });
+        if done {
+            self.poses = None;
+        }
+        for (_, people) in found {
+            match people {
+                Ok(people) if people.is_empty() => self.problem = Some("No person was found in this image. It works best when the whole body can be seen.".into()),
+                Ok(people) => self.take_poses(id, &people),
+                Err(e) => self.problem = Some(e),
+            }
+        }
+    }
+
+    /// A mannequin takes the pose of the largest person. A picture gets a mannequin for each.
+    fn take_poses(&mut self, id: u64, people: &[Person]) {
+        let Some(l) = self.scene.layer_mut(id) else { return };
+        if let Some(old) = l.figure {
+            return l.set_figure(Figure { pose: figure::copied(&people[0].body(), &people[0].seen), around: 0.0, above: 0.0, ..old }, true);
+        }
+        // The largest is in front.
+        for p in people.iter().rev() {
+            let f = Figure { around: 0.0, ..Figure::new(figure::copied(&p.body(), &p.seen)) };
+            let name = self.next_mannequin();
+            self.picked = self.scene.cover(id, name, f, &same_places(&f, p)).or(self.picked);
+        }
+    }
+
+    fn next_mannequin(&self) -> String {
+        let count = self.scene.layers.iter().filter(|l| l.figure.is_some()).count();
+        if count == 0 { "Mannequin".into() } else { format!("Mannequin {}", count + 1) }
     }
 
     /// Once nothing is held or typed, what has changed can be undone, and is kept.
@@ -466,7 +507,7 @@ impl Studio {
     fn cut_out(&mut self, ctx: &Context, wanted: Wanted) {
         if let Some(l) = self.picked.and_then(|id| self.scene.layer(id)) {
             self.problem = None;
-            self.finder = Some((l.id, Finder::start(ctx, vec![rgb(&l.picture)], wanted, true)));
+            self.finder = Some((l.id, Masks::start(ctx, vec![rgb(&l.picture)], wanted, true)));
         }
     }
 
@@ -689,8 +730,7 @@ impl Studio {
             self.ask_for_files(&ctx);
         }
         if tool(ui, &icons::HUMAN, "Mannequin", "A figure that you can pose. In the image it becomes a person.", self.made.is_none()).clicked() {
-            let count = self.scene.layers.iter().filter(|l| l.figure.is_some()).count();
-            let name = if count == 0 { "Mannequin".into() } else { format!("Mannequin {}", count + 1) };
+            let name = self.next_mannequin();
             let (pose, around) = figure::pose(0);
             self.picked = Some(self.scene.add_figure(name, Figure { around, ..Figure::new(pose) }));
         }
@@ -738,6 +778,15 @@ impl Studio {
         }
     }
 
+    fn pose_from_photo(&mut self, ctx: &Context, id: u64) {
+        let Some(file) = rfd::FileDialog::new().set_title("A photo with the pose").add_filter("Image", &["png", "jpg", "jpeg", "webp"]).pick_file() else { return };
+        self.problem = None;
+        match gallery::open(&file) {
+            Ok(photo) => self.poses = Some((id, Poses::people(ctx, rgb(&scene::at_most(photo.into_rgba8(), scene::LONGEST))))),
+            Err(e) => self.problem = Some(format!("This photo can't be read: {e}")),
+        }
+    }
+
     fn ask_for_files(&mut self, ctx: &Context) {
         let files = rfd::FileDialog::new().set_title("Images for your scene").add_filter("Image", &["png", "jpg", "jpeg", "webp"]).pick_files();
         self.add_files(ctx, files.unwrap_or_default());
@@ -763,7 +812,7 @@ impl Studio {
         // The choices for one layer stay in sight below the list.
         let below = match self.picked.and_then(|id| self.scene.layer(id)) {
             Some(l) if l.figure.is_some() => 420.0,
-            Some(_) => 200.0,
+            Some(_) => 246.0,
             None => 0.0,
         };
         let all = ui.available_height();
@@ -773,13 +822,27 @@ impl Studio {
         let Some(l) = self.picked.and_then(|id| self.scene.layer_mut(id)) else { return };
         let name = l.name.chars().take(18).collect::<String>().to_uppercase();
         head(ui, &name);
-        let mut rough = false;
+        let (mut rough, mut photo, mut people) = (false, false, false);
+        let free = self.poses.is_none();
         egui::ScrollArea::vertical().id_salt("choices for a layer").auto_shrink([false, true]).show(ui, |ui| {
-            rough = figure_choices(ui, l);
+            (rough, photo) = figure_choices(ui, l);
             layer_choices(ui, l);
+            if l.figure.is_none() {
+                ui.add_space(6.0);
+                let more = if finder::poses_ready() { "" } else { " The first time, it fetches a small model by Google (31 MB), free for any use." };
+                people = ui.add_enabled(free, egui::Button::new("Turn its people into mannequins")).on_hover_text(format!("Puts a mannequin over each person, in the same pose.{more}")).clicked();
+            }
         });
+        let (id, picture) = (l.id, people.then(|| rgb(&l.picture)));
         if rough {
-            self.rough = self.picked;
+            self.rough = Some(id);
+        }
+        if let Some(picture) = picture {
+            self.problem = None;
+            self.poses = Some((id, Poses::people(ui.ctx(), picture)));
+        }
+        if photo && free {
+            self.pose_from_photo(ui.ctx(), id);
         }
     }
 
@@ -963,7 +1026,7 @@ impl Studio {
             inside.rect_filled(canvas, 0.0, Color32::from_black_alpha(130));
             return making(&inside, canvas);
         }
-        let words = self.finder.as_ref().map(|f| f.1.words()).or((!self.reading.is_empty()).then(|| "Reading…".into())).or(self.opening.is_some().then(|| "Opening…".into())).or(self.over.map(|j| j.hint().into()));
+        let words = self.finder.as_ref().map(|f| f.1.words()).or(self.poses.as_ref().map(|f| f.1.words())).or((!self.reading.is_empty()).then(|| "Reading…".into())).or(self.opening.is_some().then(|| "Opening…".into())).or(self.over.map(|j| j.hint().into()));
         if let Some(text) = words {
             let text = p.layout_no_wrap(text, FontId::proportional(14.0), theme::TEXT);
             let around = Rect::from_min_size(canvas.min.max(area.min), text.size() + Vec2::new(20.0, 10.0));
@@ -1161,11 +1224,18 @@ impl Studio {
                 self.picked = Some(id);
             }
         }
+        if let (Some(l), "studio-pose") = (self.scene.layers.first(), mode) {
+            self.poses = Some((l.id, Poses::people(ctx, rgb(&l.picture))));
+            self.picked = Some(l.id);
+        }
         self.scene.name = if files.is_empty() { String::new() } else { "Rainy night".into() };
         self.words = if files.is_empty() { String::new() } else { "a woman in a green raincoat on a rainy neon street at night, a photograph".into() };
         if mode == "studio-figure" {
             self.words = "a chase through a rainy neon street at night, a photograph".into();
             println!("{}", self.wish(Family::Klein9, Light::Natural));
+        }
+        if mode == "studio-pose" {
+            (self.scene.name, self.words) = ("Under the tree".into(), "an astronaut resting under a tree at night, a photograph".into());
         }
         if let (Some(id), "studio-cut") = (self.picked, mode) {
             // Beside the middle, on the ground.
@@ -1197,7 +1267,7 @@ fn slide(ui: &mut egui::Ui, name: &str, slider: egui::Slider, hint: &str) {
 /// Where a layer is, and how it looks.
 fn layer_choices(ui: &mut egui::Ui, l: &mut Layer) {
     let mut size = l.place.scale * 100.0;
-    slide(ui, "Size", egui::Slider::new(&mut size, 2.0..=400.0).logarithmic(true).suffix("%").max_decimals(0), "100% is one pixel of the picture for one of the scene. Above that it gets blurry.");
+    slide(ui, "Size", egui::Slider::new(&mut size, 2.0..=400.0).logarithmic(true).clamping(egui::SliderClamping::Never).suffix("%").max_decimals(0), "100% is one pixel of the picture for one of the scene. Above that it gets blurry.");
     if size != l.place.scale * 100.0 {
         l.resize(size / 100.0);
     }
@@ -1220,9 +1290,11 @@ fn layer_choices(ui: &mut egui::Ui, l: &mut Layer) {
 }
 
 /// Who a mannequin is and what it does. Says whether it was drawn again, quickly.
-fn figure_choices(ui: &mut egui::Ui, l: &mut Layer) -> bool {
-    let Some(old) = l.figure else { return false };
+/// Whether it changed, and whether a photo was asked for.
+fn figure_choices(ui: &mut egui::Ui, l: &mut Layer) -> (bool, bool) {
+    let Some(old) = l.figure else { return (false, false) };
     let mut f = old;
+    let mut photo = false;
     choice(ui, "Who", |ui| {
         let edit = egui::TextEdit::singleline(&mut l.who).hint_text("a man in a red jacket").desired_width(f32::INFINITY).margin(egui::Margin::symmetric(8, 6));
         ui.add(edit).on_hover_text("Who it becomes in the image. Clothes and hair, too.");
@@ -1242,6 +1314,8 @@ fn figure_choices(ui: &mut egui::Ui, l: &mut Layer) -> bool {
                     new = Some(n);
                 }
             }
+            ui.separator();
+            photo = choice_row(ui, "From a photo…", "", false).on_hover_text("Finds the person in a photo and takes over the pose").clicked();
         });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if icon_button(ui, "Another pose", &icons::DICE).clicked() {
@@ -1263,10 +1337,32 @@ fn figure_choices(ui: &mut egui::Ui, l: &mut Layer) -> bool {
         }
     }
     if f == old {
-        return false;
+        return (false, photo);
     }
     l.set_figure(f, false);
-    true
+    (true, photo)
+}
+
+/// Places of the body that both have, on the figure and in the picture. Only what can be seen.
+fn same_places(f: &Figure, p: &Person) -> Vec<scene::Pair> {
+    let all = [(Joint::Shoulder(0), 11), (Joint::Elbow(0), 13), (Joint::Hand(0), 15), (Joint::Knee(0), 25), (Joint::Foot(0), 27)];
+    let sides = all.iter().flat_map(|(j, i)| {
+        let other = match j {
+            Joint::Shoulder(_) => Joint::Shoulder(1),
+            Joint::Elbow(_) => Joint::Elbow(1),
+            Joint::Hand(_) => Joint::Hand(1),
+            Joint::Knee(_) => Joint::Knee(1),
+            _ => Joint::Foot(1),
+        };
+        [(*j, *i), (other, i + 1)]
+    });
+    let hips = [23, 24].map(|i| p.points[i]);
+    sides
+        // The shoulders are always taken, so that there is something to go by.
+        .filter(|(_, i)| *i < 13 || p.seen[*i] > 0.5)
+        .map(|(j, i)| (f.joint(j), p.points[i]))
+        .chain([(f.joint(Joint::Hips), [0, 1].map(|i| (hips[0][i] + hips[1][i]) / 2.0))])
+        .collect()
 }
 
 /// On a thread of its own: large pictures take a while.

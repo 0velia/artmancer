@@ -772,6 +772,55 @@ pub fn pose(n: usize) -> (Pose, f32) {
     (Pose { hips: [0.0, m.high, 0.0], hips_to, chest_to, back: unit(m.back), head: unit(m.head), face: unit(m.face), arms: two(m.arms), legs: two(m.legs), feet: m.feet.map(unit) }, around)
 }
 
+/// The pose of a person of whom these points are known, seen from the front: 33 in the order
+/// of Google's Pose Landmarker, in metres to the right, down, and away from the viewer. `seen`
+/// says from 0 to 1 how well each was visible.
+pub fn copied(points: &[V; 33], seen: &[f32; 33]) -> Pose {
+    let at = |i: usize| {
+        let [x, y, z] = points[i];
+        [x, -y, -z]
+    };
+    let middle = |a: usize, b: usize| mul(add(at(a), at(b)), 0.5);
+    let way = |a: usize, b: usize| unit(sub(at(b), at(a)));
+    let (hips, neck) = (middle(23, 24), middle(11, 12));
+    let back = unit(sub(neck, hips));
+    // The left side and up say where the front is.
+    let across = |left: usize, right: usize, up: V| unit(cross(sub(at(left), at(right)), up));
+    // Two hints for how the head is tilted: the way from the mouth to the eyes, and that from the
+    // ears to the nose. Of a head held upright, the model says that the first leans 28 degrees
+    // forward, and that the second points 11 degrees upwards. The middle of the two counts.
+    // To which side it leans and turns, the ears know better.
+    let ears = way(8, 7);
+    let (eyes, nose) = (unit(beside(sub(middle(2, 5), middle(9, 10)), ears)), unit(beside(sub(at(0), middle(7, 8)), ears)));
+    let front = unit(beside(nose, eyes));
+    let lean = 28f32.to_radians();
+    let nod = dot(nose, eyes).atan2(dot(nose, front)) - lean - 11f32.to_radians();
+    let (sin, cos) = (lean + nod / 2.0).sin_cos();
+    let (head, face) = (unit(sub(mul(eyes, cos), mul(front, sin))), unit(add(mul(front, cos), mul(eyes, sin))));
+    let arms = [0, 1].map(|i| [way(11 + i, 13 + i), way(13 + i, 15 + i)]);
+    let mut legs = [0, 1].map(|i| [way(23 + i, 25 + i), way(25 + i, 27 + i)]);
+    let mut feet = [0, 1].map(|i| way(29 + i, 31 + i));
+    // Legs that the picture doesn't show are only guessed. Those just stand.
+    let hips_to = across(23, 24, back);
+    if (25..29).all(|i| seen[i] < 0.15) {
+        let left = unit(cross(UP, hips_to));
+        for i in 0..2 {
+            let side = mul(left, if i == 0 { 1.0 } else { -1.0 });
+            legs[i] = [unit(add([0.0, -1.0, 0.0], mul(side, 0.05))), [0.0, -1.0, 0.0]];
+            feet[i] = unit(add(hips_to, mul(side, 0.25)));
+        }
+    }
+    let mut pose = Pose { hips: [0.0; 3], hips_to, chest_to: across(11, 12, back), back, head, face, arms, legs, feet };
+    // Its middle comes to the middle of the picture.
+    let p = Figure::new(pose).points();
+    let all: Vec<V> = [p.head, p.hips].into_iter().chain([p.hands, p.elbows, p.knees, p.feet, p.toes].into_iter().flatten()).collect();
+    for (i, v) in pose.hips.iter_mut().enumerate() {
+        let ends = all.iter().fold((f32::MAX, f32::MIN), |(a, b), q| (a.min(q[i]), b.max(q[i])));
+        *v = MIDDLE[i] - (ends.0 + ends.1) / 2.0;
+    }
+    pose
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -836,6 +885,41 @@ mod tests {
         assert!((before[0] - after[0]).abs() < 12.0 && (before[1] - after[1]).abs() < 12.0, "{before:?} {after:?}");
         f.through(Joint::Elbow(1));
         assert!((f.pose.arms[1][0][2] - old.arms[1][0][2]).abs() < 1e-4);
+    }
+
+    /// The points that Google's model would give for a figure seen from the front.
+    fn seen_from_the_front(f: &Figure) -> [V; 33] {
+        let p = f.points();
+        let mut all = [[0.0; 3]; 33];
+        let (up, face) = (f.pose.head, f.gaze());
+        let left = cross(up, face);
+        for i in 0..2 {
+            let side = mul(left, if i == 0 { 1.0 } else { -1.0 });
+            let ear = add(p.head, mul(side, 0.08));
+            let near = |high: f32| add(add(p.head, mul(up, high)), add(mul(face, 0.09 + high * 0.53), mul(side, 0.03)));
+            (all[2 + 3 * i], all[9 + i], all[7 + i]) = (near(0.03), near(-0.06), ear);
+            all[0] = add(p.head, add(mul(face, 0.11), mul(up, 0.021)));
+            (all[11 + i], all[13 + i], all[15 + i]) = (p.shoulders[i], p.elbows[i], p.hands[i]);
+            (all[23 + i], all[25 + i], all[27 + i]) = (p.hip[i], p.knees[i], p.feet[i]);
+            (all[29 + i], all[31 + i]) = (p.feet[i], add(p.feet[i], mul(f.pose.feet[i], 0.17)));
+        }
+        all.map(|[x, y, z]| [x, -y, -z])
+    }
+
+    #[test]
+    fn a_pose_can_be_copied() {
+        for n in 0..poses().len() {
+            let old = figure(n);
+            let new = copied(&seen_from_the_front(&old), &[1.0; 33]);
+            let list = |p: &Pose| -> Vec<V> { [p.back, p.head, p.chest_to, p.hips_to].into_iter().chain(p.arms.into_iter().chain(p.legs).flatten()).chain(p.feet).collect() };
+            for (i, (a, b)) in list(&old.pose).into_iter().zip(list(&new)).enumerate() {
+                // Chest and hips count only across the back.
+                let a = if i == 2 || i == 3 { unit(beside(a, old.pose.back)) } else { a };
+                assert!(dot(a, b) > 0.96, "{}, direction {i}: {a:?} became {b:?}", poses()[n]);
+            }
+        }
+        let unseen = copied(&seen_from_the_front(&figure(3)), &[0.0; 33]);
+        assert!(unseen.legs.iter().flatten().all(|v| v[1] < -0.95));
     }
 
     #[test]
