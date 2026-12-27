@@ -162,6 +162,26 @@ fn open(seen: &Seen, camera: &Camera, scale: f32, p: V, to: V, (x, y): (usize, u
     (1.0 - 1.5 * hidden / ROUND as f32).clamp(0.2, 1.0)
 }
 
+/// How far away the body is at every pixel of its picture. Beside it, as far as at the nearest
+/// pixel of it: there will be hair and a coat.
+pub(crate) fn depths(figure: &Figure) -> Vec<f32> {
+    let (camera, b) = (figure.camera(), body::body(figure));
+    let at: Vec<[f32; 3]> = b.at.iter().map(|p| camera.see(*p)).map(|([x, y], far)| [x, y, far]).collect();
+    let side = SIDE as usize;
+    let mut far = nearest(&at, side).far;
+    let mut next: std::collections::VecDeque<usize> = (0..far.len()).filter(|i| far[*i] < f32::MAX).collect();
+    while let Some(i) = next.pop_front() {
+        let (x, y) = (i % side, i / side);
+        for (there, j) in [(x > 0, i.wrapping_sub(1)), (x + 1 < side, i + 1), (y > 0, i.wrapping_sub(side)), (y + 1 < side, i + side)] {
+            if there && far[j] == f32::MAX {
+                far[j] = far[i];
+                next.push_back(j);
+            }
+        }
+    }
+    far
+}
+
 impl Figure {
     /// Grey, on nothing. `fine` takes four looks at each pixel instead of one, and has shadows.
     pub fn draw(&self, fine: bool) -> RgbaImage {

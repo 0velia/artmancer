@@ -135,11 +135,32 @@ impl Lora {
 /// The words, the pictures and the LoRAs with their strengths.
 type Anew = (String, Vec<PathBuf>, Vec<(PathBuf, f64)>);
 
-/// Something is taken out of the picture of a layer, and the model paints what was behind it.
+/// What the model paints for one layer: an image for a wall or the ground, or what was behind
+/// something that is taken out of its picture.
 pub struct Fill {
     pub words: String,
-    pub picture: PathBuf,
-    pub painted: Painted,
+    /// What it starts from, and where it paints.
+    pub from: Option<(PathBuf, Painted)>,
+    pub size: Option<Size>,
+}
+
+/// How an image for something flat is asked for.
+fn flat_of(l: &Layer, [w, h]: [f32; 2]) -> String {
+    let what = l.who.trim().trim_end_matches('.');
+    let (from, not) = match (l.solid.map(|s| s.form), l.ground) {
+        (Some(Form::Area), _) | (_, Some(_)) => ("from straight above, like a map", "no horizon, no walls and no feet"),
+        _ => ("straight from the front", "no ground, no sky"),
+    };
+    let metres = |v: f32| format!("{}", (v * 10.0).round().max(1.0) / 10.0);
+    let mut first = what.chars();
+    let what: String = first.next().into_iter().flat_map(char::to_uppercase).chain(first).collect();
+    format!("{what}, seen flat and {from}. It fills the whole picture from edge to edge, and the picture shows {} by {} metres of it. Only this surface: {not}, nothing in front of it, no frame, no perspective. Soft, even light without shadows, sharp from corner to corner.", metres(w), metres(h))
+}
+
+/// As large as one good image is, in the shape of these metres.
+fn size_of([w, h]: [f32; 2]) -> Size {
+    let k = (1.2e6 / (w * h)).sqrt();
+    crate::sizes::custom((w * k) as u32, (h * k) as u32)
 }
 
 const FILL: &str = "Something was taken out of <image_1>, and the flat grey shape is the hole it left. Paint only the background there, as if nothing had ever stood in front of it: the surface that lies right beside the hole on its left and right runs straight through it, with the same colour, brightness, pattern, sharpness and grain. The outline of the hole can't be made out any more. No object, no person, no island, no shadow and no reflection of what was there. No grey is left, and everything else stays as it is.";
@@ -257,10 +278,19 @@ fn place_of(scene: &Scene, l: &Layer) -> &'static str {
 fn things(scene: &Scene) -> String {
     let mut all = Vec::new();
     let mut grey = Vec::new();
+    let mut done = Vec::new();
     for (i, l) in scene.layers.iter().enumerate().filter(|(_, l)| l.shown && l.opacity > 0.0 && l.figure.is_none()) {
         let what = l.who.trim().trim_end_matches('.');
         let place = place_of(scene, l);
         match (l.solid, l.ground) {
+            _ if l.is_painted() => {
+                let name = match (l.solid.map(|s| s.form), l.ground) {
+                    (_, Some(_)) => "ground".to_string(),
+                    (Some(Form::Area), _) => format!("area on the ground {place}"),
+                    _ => format!("wall {place}"),
+                };
+                done.push(if what.is_empty() { format!("the {name}") } else { format!("the {name}, which is {what}") });
+            }
             (Some(solid), _) => {
                 let name = match solid.form {
                     Form::Area => "area on the ground".to_string(),
@@ -284,6 +314,9 @@ fn things(scene: &Scene) -> String {
             _ if i == 0 && l.cut.is_none() => all.push(format!("The background is {what}.")),
             _ => all.push(format!("What stands {place} in front of the background is {what}.")),
         }
+    }
+    if !done.is_empty() {
+        all.push(format!("Already finished: {}. Keep the material, the pattern and the perspective there exactly as they are, and only give them the light, the reflections and the shadows of the scene.", done.join("; ")));
     }
     if !grey.is_empty() {
         all.push(SHAPES.into());
@@ -433,6 +466,8 @@ pub struct Studio {
     /// What the model should fill next, and the layer it does that for.
     fill: Option<Fill>,
     filling: Option<u64>,
+    /// Layers that wait for an image of their own.
+    waiting: Vec<u64>,
     /// The layers only show who and what is in a new scene.
     pub fresh: bool,
     made: Option<Made>,
@@ -589,12 +624,30 @@ impl Studio {
 
     /// What is to be filled next, if something is.
     pub fn next_fill(&mut self) -> Option<Fill> {
+        while self.fill.is_none() && self.filling.is_none() && !self.waiting.is_empty() {
+            let id = self.waiting.remove(0);
+            let Some(l) = self.scene.layer(id) else { continue };
+            if let Some(metres) = l.plane().filter(|_| !l.who.trim().is_empty()) {
+                self.fill = Some(Fill { words: flat_of(l, metres), from: None, size: Some(size_of(metres)) });
+                self.filling = Some(id);
+            }
+        }
         self.fill.take()
+    }
+
+    /// The walls and the ground that are described and still grey.
+    fn grey(&self) -> Vec<u64> {
+        self.scene.layers.iter().filter(|l| l.shown && l.plane().is_some() && !l.is_painted() && !l.who.trim().is_empty() && !matches!(l.ground, Some(Ground::Lines | Ground::Shadows))).map(|l| l.id).collect()
+    }
+
+    fn is_waiting(&self, id: u64) -> bool {
+        self.filling == Some(id) || self.waiting.contains(&id)
     }
 
     /// The last image did not come.
     pub fn failed(&mut self) {
-        self.filling = None;
+        (self.filling, self.fill) = (None, None);
+        self.waiting.clear();
     }
 
     /// Takes the painted part out of the picture of a layer.
@@ -619,7 +672,7 @@ impl Studio {
             let whole = if mask.dimensions() == (w, h) { mask } else { image::imageops::resize(&mask, w, h, image::imageops::FilterType::Triangle) };
             self.picked = self.scene.lift(id, &whole).or(self.picked);
         }
-        self.fill = Some(Fill { words: FILL.into(), picture: file, painted: Painted { mask: Mask(hole), soft: 5.0, close: true, alone: false } });
+        self.fill = Some(Fill { words: FILL.into(), from: Some((file, Painted { mask: Mask(hole), soft: 5.0, close: true, alone: false })), size: None });
         self.filling = Some(id);
     }
 
@@ -635,7 +688,10 @@ impl Studio {
     pub fn made(&mut self, texture: TextureHandle, file: Option<PathBuf>) {
         if let Some(id) = self.filling.take() {
             match (file.ok_or("it was not saved".to_string()).and_then(|f| gallery::open(&f).map_err(|e| e.to_string())), self.scene.layer_mut(id)) {
-                (Ok(img), Some(l)) => l.repaint(&img.into_rgb8()),
+                (Ok(img), Some(l)) => match l.plane() {
+                    Some(metres) => l.cover(Some(img.into_rgb8()), metres),
+                    None => l.repaint(&img.into_rgb8()),
+                },
                 (Err(e), _) => self.problem = Some(format!("The new image can't be read: {e}")),
                 (_, None) => {}
             }
@@ -1340,8 +1396,8 @@ impl Studio {
         // The choices for one layer stay in sight below the list.
         let below = match self.picked.and_then(|id| self.scene.layer(id)) {
             Some(l) if l.figure.is_some() => 540.0,
-            Some(l) if l.ground.is_some() => 230.0,
-            Some(l) if l.solid.is_some() => 310.0,
+            Some(l) if l.ground.is_some() => 290.0,
+            Some(l) if l.solid.is_some() => 370.0,
             Some(_) => 284.0,
             None => 0.0,
         };
@@ -1354,12 +1410,20 @@ impl Studio {
         let Some(l) = self.picked.and_then(|id| self.scene.layer_mut(id)) else { return };
         let name = l.name.chars().take(18).collect::<String>().to_uppercase();
         head(ui, &name);
+        let l_id = l.id;
         let (mut rough, mut photo, mut people, mut stand) = (false, false, false, false);
         let free = self.poses.is_none();
+        let waits = self.is_waiting(l_id);
+        let grey = self.grey();
+        let Some(l) = self.scene.layer_mut(l_id) else { return };
+        let mut render = None;
         egui::ScrollArea::vertical().id_salt("choices for a layer").auto_shrink([false, true]).show(ui, |ui| {
             (rough, photo) = figure_choices(ui, l, by, &mut self.cards, &mut self.problem);
             if l.figure.is_none() {
                 description(ui, l);
+            }
+            if l.plane().is_some() {
+                render = surface(ui, l, waits, grey.iter().filter(|g| **g != l.id).count());
             }
             if l.ground.is_some() {
                 return ground_choices(ui, l, &mut eye, size);
@@ -1377,6 +1441,15 @@ impl Studio {
                 people = ui.add_enabled(free, egui::Button::new("Turn its people into mannequins")).on_hover_text(format!("Puts a mannequin over each person, in the same pose.{more}")).clicked();
             }
         });
+        match render {
+            Some(Surface::This) => self.waiting.push(l_id),
+            Some(Surface::All) => {
+                self.waiting.extend(grey.into_iter().filter(|g| *g != l_id));
+                self.waiting.push(l_id);
+            }
+            None => {}
+        }
+        let Some(l) = self.scene.layer(l_id) else { return };
         let (id, picture) = (l.id, people.then(|| rgb(&l.picture)));
         self.scene.eye = eye;
         if stand {
@@ -2155,13 +2228,24 @@ impl Studio {
                 self.picked = Some(id);
             }
             match mode {
+                "studio-set-paint" | "studio-set-paint-around" => {
+                    // Pictures of the demo, as a wall and as the ground.
+                    for (id, file) in [(ground, "APP_DEMO_GROUND"), (wall, "APP_DEMO_WALL")] {
+                        let img = std::env::var(file).ok().and_then(|f| gallery::open(Path::new(&f)).ok());
+                        if let (Some(img), Some(l)) = (img, self.scene.layer_mut(id)) {
+                            let metres = l.plane().expect("it is flat");
+                            l.cover(Some(img.into_rgb8()), metres);
+                        }
+                    }
+                    self.picked = Some(wall);
+                }
                 "studio-ground" => self.picked = Some(ground),
                 "studio-pen" => self.pen = Some((Form::Panel, vec![[200.0, 420.0], [620.0, 560.0], [620.0, 860.0]])),
                 _ => {}
             }
             let (middle, wide) = self.scene.center();
             match mode {
-                "studio-set-around" => {
+                "studio-set-around" | "studio-set-paint-around" => {
                     self.camera = Some(middle);
                     self.scene.look(self.scene.eye.orbit(middle, 55.0, 22.0));
                 }
@@ -2215,6 +2299,48 @@ fn description(ui: &mut egui::Ui, l: &mut Layer) {
         let edit = egui::TextEdit::singleline(&mut l.who).hint_text(hint).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(8, 6));
         ui.add(edit).on_hover_text("What it is, in your words. The model hears it, and where it is.");
     });
+}
+
+/// Which images were asked for.
+enum Surface {
+    This,
+    /// And all the others that are grey.
+    All,
+}
+
+/// An image for a wall or the ground, made on its own. It stays the same from every side.
+fn surface(ui: &mut egui::Ui, l: &mut Layer, waits: bool, others: usize) -> Option<Surface> {
+    let mut asked = None;
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        if waits {
+            ui.spinner();
+            ui.label(theme::muted("Its image is being made"));
+            return;
+        }
+        let painted = l.is_painted();
+        let said = !l.who.trim().is_empty();
+        let hint = "Makes an image of only this surface and lays it on in 3D. It stays the same from every angle, and the last image only has to light it.";
+        if ui.add_enabled(said, egui::Button::new(if painted { "Render again" } else { "Render" })).on_hover_text(hint).on_disabled_hover_text("Say what it is first").clicked() {
+            asked = Some(Surface::This);
+        }
+        if others > 0 && ui.add_enabled(said, egui::Button::new(format!("And {others} more"))).on_hover_text("Also the other walls and the ground, if you said what they are and they are still grey").clicked() {
+            asked = Some(Surface::All);
+        }
+        if ui.button("Image…").on_hover_text("Your own picture of a surface, like a photo of a wall or a floor, taken straight on").clicked() {
+            let file = rfd::FileDialog::new().set_title("A picture of a surface").add_filter("Image", &["png", "jpg", "jpeg", "webp"]).pick_file();
+            if let (Some(img), Some([w, h])) = (file.and_then(|f| gallery::open(&f).ok()), l.plane()) {
+                let img = image::DynamicImage::ImageRgba8(scene::at_most(img.into_rgba8(), 2048)).into_rgb8();
+                // Its own shape stays. It covers the longer side.
+                let shape = img.width() as f32 / img.height() as f32;
+                l.cover(Some(img), if w / h > shape { [w, w / shape] } else { [h * shape, h] });
+            }
+        }
+        if painted && ui.button("Grey").on_hover_text("Takes its image off").clicked() {
+            l.cover(None, [1.0; 2]);
+        }
+    });
+    asked
 }
 
 /// Whether a mannequin stands on the ground. Says when it should.
@@ -2617,9 +2743,10 @@ mod tests {
         let id = s.scene.add("P".into(), picture);
         s.take_out(id, mask, true);
         let fill = s.next_fill().expect("a hole");
-        std::fs::copy(&fill.picture, format!("{file}.hole.png")).unwrap();
-        fill.painted.mask.0.save(format!("{file}.mask.png")).unwrap();
-        println!("{}\nsoft {}, close {}, alone {}", fill.words, fill.painted.soft, fill.painted.close, fill.painted.alone);
+        let (from, painted) = fill.from.expect("a picture with a hole");
+        std::fs::copy(&from, format!("{file}.hole.png")).unwrap();
+        painted.mask.0.save(format!("{file}.mask.png")).unwrap();
+        println!("{}\nsoft {}, close {}, alone {}", fill.words, painted.soft, painted.close, painted.alone);
     }
 
     /// The words and pictures for a new scene: LAYERS as "a.jpg;b.jpg", and WORDS. With CUT, the
@@ -2702,6 +2829,52 @@ mod tests {
         assert!(words.contains("comes together: a man in a red jacket. ") && words.ends_with(" two friends drink coffee") && pictures.is_empty(), "{words}");
         s.scene.layer_mut(id).unwrap().shown = false;
         assert!(s.anew(&by, 3).is_err());
+    }
+
+    #[test]
+    fn a_wall_gets_its_own_image_and_keeps_it() {
+        let mut s = Studio::default();
+        let ids: Vec<u64> = (0..3).map(|i| s.scene.add_solid(Solid { size: [4.0, 2.0, 0.2], ..Solid::new(Form::Wall) }, Some([i as f32, 5.0]))).collect();
+        for id in &ids[..2] {
+            s.scene.layer_mut(*id).unwrap().who = "an old brick wall".into();
+        }
+        assert_eq!(s.grey(), ids[..2]);
+        s.waiting = ids.clone();
+        let file = std::env::temp_dir().join(format!("artmancer-wall-{}.png", std::process::id()));
+        image::RgbImage::from_pixel(40, 20, image::Rgb([150, 70, 50])).save(&file).unwrap();
+        let ctx = Context::default();
+        let texture = || ctx.load_texture("t", egui::ColorImage::example(), egui::TextureOptions::LINEAR);
+        for id in &ids[..2] {
+            let fill = s.next_fill().expect("a wall");
+            assert!(fill.from.is_none() && fill.words.starts_with("An old brick wall, seen flat and straight from the front.") && fill.words.contains("4 by 2 metres"), "{}", fill.words);
+            let size = fill.size.unwrap();
+            assert!((size.w as f32 / size.h as f32 - 2.0).abs() < 0.1);
+            // Only one at a time.
+            assert!(s.next_fill().is_none() && s.is_waiting(*id));
+            s.made(texture(), Some(file.clone()));
+        }
+        // Nobody said what the third one is.
+        assert!(s.next_fill().is_none() && s.grey().is_empty());
+        let words = things(&s.scene);
+        assert!(words.contains("Already finished: the wall") && words.contains("which is an old brick wall") && words.contains("The grey wall"), "{words}");
+        // It is there again when the scene is opened, and from another side.
+        for ending in ["scene", "json"] {
+            let saved = file.with_extension(ending);
+            if ending == "json" { s.scene.save_json(&saved) } else { s.scene.save(&saved) }.unwrap();
+            let mut new = Scene::open(&saved).unwrap();
+            assert_eq!(new.layers.iter().filter(|l| l.is_painted()).count(), 2);
+            new.look(new.eye.orbit(new.center().0, 20.0, 5.0));
+            new.arrange(true);
+            // In whatever light, it is not grey.
+            assert!(new.layers.iter().find(|l| l.is_painted()).unwrap().picture.pixels().any(|p| p.0[3] == 255 && p.0[0] as f32 > p.0[1] as f32 * 1.9), "{ending}: {:?} {:?}", new.eye, new.layers.iter().find(|l| l.is_painted()).unwrap().picture.pixels().find(|p| p.0[3] == 255));
+            let _ = std::fs::remove_file(saved);
+        }
+        let _ = (std::fs::remove_file(&file), std::fs::remove_dir_all(file.with_file_name(format!("{} images", file.file_stem().unwrap().to_string_lossy()))));
+        // Stop is for all of them.
+        s.waiting = ids.clone();
+        assert!(s.next_fill().is_some());
+        s.failed();
+        assert!(s.next_fill().is_none());
     }
 
     #[test]

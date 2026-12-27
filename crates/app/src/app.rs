@@ -1245,7 +1245,7 @@ impl App {
     /// Paints what was behind something that is taken out of a layer.
     fn fill(&mut self, fill: studio::Fill) {
         let with = self.blend_with();
-        let order = if self.has_own_engine() {
+        let order = if fill.from.is_none() || self.has_own_engine() {
             self.studio_order(&with)
         } else {
             self.notice = Some("Taking things out of an image needs Artmancer's own engine, which runs on NVIDIA cards.".into());
@@ -1253,7 +1253,8 @@ impl App {
         };
         let Some(order) = order else { return self.studio.failed() };
         self.casting.clear();
-        self.start_studio(Order { prompt: fill.words, edit: vec![fill.picture], painted: Some(fill.painted), ..order });
+        let (edit, painted) = fill.from.map_or((Vec::new(), None), |(f, p)| (vec![f], Some(p)));
+        self.start_studio(Order { prompt: fill.words, edit, painted, size: fill.size.unwrap_or(order.size), ..order });
     }
 
     fn start_studio(&mut self, order: Order) {
@@ -5478,8 +5479,11 @@ impl App {
                 self.studio_styles = false;
             }
         }
-        if let Some(fill) = self.studio.next_fill() {
-            self.fill(fill);
+        // One after the other.
+        if matches!(self.stage, Stage::Idle) {
+            if let Some(fill) = self.studio.next_fill() {
+                self.fill(fill);
+            }
         }
     }
 

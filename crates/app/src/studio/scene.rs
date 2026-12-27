@@ -4,7 +4,7 @@ use std::io::{Cursor, Read, Seek, Write};
 use std::path::Path;
 use std::sync::Arc;
 
-use figure::set::{self, Block, Eye, Form, Ground, Placed, Shade, Solid, Stand};
+use figure::set::{self, Block, Eye, Form, Ground, Paint, Placed, Shade, Solid, Stand};
 use figure::Figure;
 use image::{GrayImage, ImageFormat, Luma, Rgba, RgbaImage};
 use serde::{Deserialize, Serialize};
@@ -38,6 +38,8 @@ pub struct Layer {
     pub stand: Option<Stand>,
     pub solid: Option<Solid>,
     pub ground: Option<Ground>,
+    /// The image that lies on a wall, on an area or on the ground.
+    pub paint: Option<Arc<Paint>>,
     made: Option<Drawn>,
     /// How much of its turn comes from a camera that looks down on it.
     leans: f32,
@@ -96,6 +98,33 @@ impl Place {
 }
 
 impl Layer {
+    /// How wide and how high an image for all of it is in metres, if it is flat. A long wall is
+    /// too much for one image: then it goes on in a mirror.
+    pub fn plane(&self) -> Option<[f32; 2]> {
+        const LONG: f32 = 2.5;
+        let [w, h] = match (self.solid, self.ground) {
+            (_, Some(_)) => [6.0, 6.0],
+            (Some(s), _) if matches!(s.form, Form::Wall | Form::Panel) => [s.size[0], s.size[1]],
+            (Some(s), _) if s.form == Form::Area => [s.size[0], s.size[2]],
+            _ => return None,
+        };
+        Some([w.min(h * LONG), h.min(w * LONG)])
+    }
+
+    /// Lays an image on it, or takes it off again.
+    pub fn cover(&mut self, image: Option<image::RgbImage>, metres: [f32; 2]) {
+        self.paint = image.map(|i| Arc::new(Paint::new(i, metres)));
+        if self.paint.is_some() && self.ground.is_some() {
+            self.ground = Some(Ground::Solid);
+        }
+        self.made = None;
+    }
+
+    /// Whether its image can be seen.
+    pub fn is_painted(&self) -> bool {
+        self.paint.is_some() && self.ground.is_none_or(|g| g == Ground::Solid)
+    }
+
     /// Whether it's a picture of the user's, and not something drawn from numbers.
     pub fn is_picture(&self) -> bool {
         self.figure.is_none() && self.solid.is_none() && self.ground.is_none()
@@ -230,7 +259,11 @@ impl Layer {
         let turned = (around(self) - around(other) + 540.0).rem_euclid(360.0) - 180.0;
         let place = |l: &Self| if set(l) { (None, l.place.flip) } else { (Some((l.frame, l.place)), l.place.flip) };
         let rest = |l: &Self| (l.id, place(l), figure(l), l.shown, l.opacity, l.soft);
-        turned.abs() < 0.05 && cut && (self.stand, self.solid, self.ground) == (other.stand, other.solid, other.ground) && (set(self) || Arc::ptr_eq(&self.picture, &other.picture)) && rest(self) == rest(other) && self.name == other.name && (&self.who, &self.cast, &self.wears, &self.lora) == (&other.who, &other.cast, &other.wears, &other.lora)
+        let paint = match (&self.paint, &other.paint) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        turned.abs() < 0.05 && cut && paint && (self.stand, self.solid, self.ground) == (other.stand, other.solid, other.ground) && (set(self) || Arc::ptr_eq(&self.picture, &other.picture)) && rest(self) == rest(other) && self.name == other.name && (&self.who, &self.cast, &self.wears, &self.lora) == (&other.who, &other.cast, &other.wears, &other.lora)
     }
 
     /// As it is drawn: cut out, with its soft edge, and each colour times how solid it is.
@@ -355,6 +388,7 @@ impl Scene {
             stand: None,
             solid: None,
             ground: None,
+            paint: None,
             made: None,
             leans: 0.0,
             who: String::new(),
@@ -524,10 +558,12 @@ impl Scene {
         let lit = format!("{world}{men:?}");
         let mut shades: Option<Vec<Shade>> = None;
         for l in &mut self.layers {
+            // While it lives, no other image can be where this one is.
+            let paint = l.paint.as_ref().map(Arc::as_ptr);
             let (own, all) = match (l.figure, l.solid, l.stand, l.ground) {
                 (Some(f), _, Some(stand), _) => (format!("{eye:?}{:?}{stand:?}{:?}", Figure { above: 0.0, far: 0.0, ..f }, l.place.flip), world.clone()),
-                (_, Some(solid), Some(stand), _) => (format!("{eye:?}{size:?}{solid:?}{stand:?}"), lit.clone()),
-                (_, _, _, Some(how)) => (format!("{eye:?}{size:?}{how:?}"), lit.clone()),
+                (_, Some(solid), Some(stand), _) => (format!("{eye:?}{size:?}{solid:?}{stand:?}{paint:?}"), lit.clone()),
+                (_, _, _, Some(how)) => (format!("{eye:?}{size:?}{how:?}{paint:?}"), lit.clone()),
                 _ => continue,
             };
             if !l.shown || l.made.as_ref().is_some_and(|m| m.own == own && (!fine || m.fine && m.all == all)) {
@@ -547,8 +583,8 @@ impl Scene {
             } else {
                 let shades = shades.get_or_insert_with(|| if fine { men.iter().map(|(f, s)| Shade::new(Placed::new(*f, s, &eye, &blocks))).collect() } else { Vec::new() });
                 let (picture, [x, y]) = match (l.ground, named.iter().position(|b| b.0 == l.id)) {
-                    (Some(how), _) => (set::draw_ground(how, &blocks, shades, &eye, size, fine), [0, 0]),
-                    (_, Some(i)) => set::draw_block(i, &blocks, shades, &eye, size, fine),
+                    (Some(how), _) => (set::draw_ground(how, &blocks, shades, l.paint.as_deref(), &eye, size, fine), [0, 0]),
+                    (_, Some(i)) => set::draw_block(i, &blocks, shades, l.paint.as_deref(), &eye, size, fine),
                     _ => continue,
                 };
                 let (w, h) = picture.dimensions();
@@ -832,7 +868,7 @@ impl Scene {
             words: self.words.clone(),
             size: [self.size.w, self.size.h],
             eye: Some(self.eye),
-            layers: self.layers.iter().map(|l| LayerNote { name: l.name.clone(), frame: l.frame, place: l.place, figure: l.figure, stand: l.stand, solid: l.solid, ground: l.ground, leans: l.leans, who: l.who.clone(), cast: l.cast.clone(), wears: l.wears.clone(), lora: l.lora.clone(), shown: l.shown, opacity: l.opacity, soft: l.soft, cut: l.cut.is_some() }).collect(),
+            layers: self.layers.iter().map(|l| LayerNote { name: l.name.clone(), frame: l.frame, place: l.place, figure: l.figure, stand: l.stand, solid: l.solid, ground: l.ground, painted: l.paint.as_ref().map(|p| p.metres), leans: l.leans, who: l.who.clone(), cast: l.cast.clone(), wears: l.wears.clone(), lora: l.lora.clone(), shown: l.shown, opacity: l.opacity, soft: l.soft, cut: l.cut.is_some() }).collect(),
         }
     }
 
@@ -846,6 +882,10 @@ impl Scene {
             if let Some(c) = &l.cut {
                 c.save(beside.join(format!("cut-{i}.png"))).map_err(|e| e.to_string())?;
             }
+        }
+        for (i, p) in self.layers.iter().enumerate().filter_map(|(i, l)| Some((i, l.paint.as_ref()?))) {
+            std::fs::create_dir_all(&beside).map_err(|e| e.to_string())?;
+            p.image().save(beside.join(format!("paint-{i}.png"))).map_err(|e| e.to_string())?;
         }
         std::fs::write(file, serde_json::to_vec_pretty(&self.note()).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
     }
@@ -871,6 +911,9 @@ impl Scene {
             put(format!("layer-{i}.png"), &png((*l.picture).clone().into())?)?;
             if let Some(c) = &l.cut {
                 put(format!("cut-{i}.png"), &png((**c).clone().into())?)?;
+            }
+            if let Some(p) = &l.paint {
+                put(format!("paint-{i}.png"), &png(p.image().clone().into())?)?;
             }
         }
         out.finish().map_err(|e| say(&e))?;
@@ -925,13 +968,18 @@ impl Scene {
                 frame = [0, 0, picture.width(), picture.height()];
             }
             let cut = if l.cut { get(&format!("cut-{i}.png")).ok().map(open).transpose()?.map(|c| c.into_luma8()) } else { None };
+            // Without its image it is grey again.
+            let paint = match l.painted.filter(|m| m.iter().all(|v| (0.01..1000.0).contains(v))) {
+                Some(metres) => get(&format!("paint-{i}.png")).ok().map(open).transpose()?.map(|p| Arc::new(Paint::new(p.into_rgb8(), metres))),
+                None => None,
+            };
             let numbers = [l.place.at[0], l.place.at[1], l.place.scale, l.place.turn, l.opacity, l.soft, l.leans];
             if picture.width() * picture.height() == 0 || cut.as_ref().is_some_and(|c| c.dimensions() != picture.dimensions()) || numbers.iter().any(|n| !n.is_finite()) || l.solid.is_some_and(|s| !s.is_fine()) || l.stand.is_some_and(|s| ![s.at[0], s.at[1], s.up, s.tall].iter().all(|v| v.abs() < 1e4) || s.tall < 0.01) || l.place.scale <= 0.0 || frame[0] >= frame[2] || frame[1] >= frame[3] || frame[2] > picture.width() || frame[3] > picture.height() {
                 return Err(format!("Layer {} is damaged.", i + 1));
             }
             let id = scene.new_id();
             let (opacity, soft) = (l.opacity.clamp(0.0, 1.0), l.soft.clamp(0.0, 100.0));
-            scene.layers.push(Layer { id, name: l.name, picture: Arc::new(picture), cut: cut.map(Arc::new), frame, place: l.place, figure: l.figure, stand: l.stand, solid: l.solid, ground: l.ground, made: None, leans: l.leans, who: l.who, cast: l.cast, wears: l.wears, lora: l.lora.filter(|l| l.1.is_finite()), shown: l.shown, opacity, soft });
+            scene.layers.push(Layer { id, name: l.name, picture: Arc::new(picture), cut: cut.map(Arc::new), frame, place: l.place, figure: l.figure, stand: l.stand, solid: l.solid, ground: l.ground, paint, made: None, leans: l.leans, who: l.who, cast: l.cast, wears: l.wears, lora: l.lora.filter(|l| l.1.is_finite()), shown: l.shown, opacity, soft });
         }
         scene.arrange(true);
         Ok(scene)
@@ -981,6 +1029,9 @@ struct LayerNote {
     solid: Option<Solid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ground: Option<Ground>,
+    /// How wide and how high its image is, in metres.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    painted: Option<[f32; 2]>,
     #[serde(default)]
     leans: f32,
     #[serde(default)]
@@ -1242,6 +1293,57 @@ mod tests {
         // In the image only the shadow of the ground is left.
         let (a, b) = (s.flat(), s.for_model().flat());
         assert!(a.pixels().zip(b.pixels()).any(|(a, b)| a.0[0] as i32 > b.0[0] as i32 + 20) && b.pixels().any(|p| p.0[0] < BACK - 20));
+    }
+
+    /// `SCENE=a.scene`: every mannequin and box alone, and what hides them, for a trial.
+    #[test]
+    #[ignore = "needs a scene"]
+    fn parts_of_a_scene() {
+        let file = std::path::PathBuf::from(std::env::var("SCENE").expect("the file in SCENE"));
+        let scene = Scene::open(&file).unwrap().for_model();
+        let named = scene.blocks(None);
+        let blocks: Vec<Block> = named.iter().map(|b| b.1).collect();
+        for l in &scene.layers {
+            let part = |s: &str| file.with_file_name(format!("{}-{}{s}.png", file.file_stem().unwrap().to_string_lossy(), l.name.replace(' ', "-")));
+            if let (Some(f), Some(stand)) = (l.figure, l.stand) {
+                let placed = Placed::new(f, &stand, &scene.eye, &blocks);
+                let (img, hidden) = (placed.whole(), placed.hidden(&scene.eye, &blocks));
+                let mut whole = l.clone();
+                (whole.picture, whole.cut) = (Arc::new(img.clone()), None);
+                let [x0, y0, x1, y1] = whole.seen().unwrap();
+                let room = (y1 - y0) / 6;
+                let crop = [x0.saturating_sub(room), y0.saturating_sub(room), (x1 + room).min(1024), (y1 + room).min(1024)];
+                let (w, h) = (crop[2] - crop[0], crop[3] - crop[1]);
+                let back = image::RgbImage::from_fn(w, h, |x, y| {
+                    let p = img.get_pixel(crop[0] + x, crop[1] + y).0;
+                    image::Rgb([0, 1, 2].map(|c| (p[c] as u32 * p[3] as u32 / 255 + 225 * (255 - p[3] as u32) / 255) as u8))
+                });
+                back.save(part("")).unwrap();
+                image::imageops::crop_imm(&hidden, crop[0], crop[1], w, h).to_image().save(part("-hidden")).unwrap();
+                let [a, b] = [[crop[0] as f32, crop[1] as f32], [crop[2] as f32, crop[3] as f32]].map(|p| l.of_picture(p));
+                println!("{} {w}x{h} goes to left {:.1} top {:.1} right {:.1} bottom {:.1}, turn {}", l.name, a[0], a[1], b[0], b[1], l.place.turn);
+            } else if let Some(i) = named.iter().position(|b| b.0 == l.id) {
+                if blocks[i].solid.form == Form::Wall {
+                    let solid = blocks[i].solid;
+                    let (s, c) = solid.turn.to_radians().sin_cos();
+                    let on = |x: f32, y: f32| {
+                        let (x, z) = (x * solid.size[0], solid.size[2] / 2.0);
+                        scene.eye.see([blocks[i].at[0] + x * c + z * s, y * solid.size[1], -blocks[i].at[1] + z * c - x * s])
+                    };
+                    println!("{} {:?} m, corners left above, right above, right below, left below {:?}", l.name, solid.size, [on(-0.5, 1.0), on(0.5, 1.0), on(0.5, 0.0), on(-0.5, 0.0)]);
+                    continue;
+                }
+                let r = blocks[i].around(&scene.eye, [scene.size.w, scene.size.h]).map(|v| v as i32);
+                let (w, h) = (r[2] - r[0], r[3] - r[1]);
+                let r = [r[0] - w / 6, r[1] - h, r[2] + w / 6, r[3] + h / 5];
+                let (img, [x, y]) = set::draw_block(0, &[blocks[i]], &[], None, &scene.eye, [scene.size.w, scene.size.h], true);
+                let mut back = image::RgbaImage::from_pixel((r[2] - r[0]) as u32, (r[3] - r[1]) as u32, Rgba([225, 225, 225, 255]));
+                image::imageops::overlay(&mut back, &img, x as i64 - r[0] as i64, y as i64 - r[1] as i64);
+                image::DynamicImage::ImageRgba8(back).into_rgb8().save(part("")).unwrap();
+                set::hides(i, &blocks, &scene.eye, r).save(part("-hidden")).unwrap();
+                println!("{} goes to {r:?}", l.name);
+            }
+        }
     }
 
     /// `SCENE=a.scene cargo test -p app flat_of -- --ignored`: writes a.png beside it.
