@@ -62,7 +62,7 @@ const BLEND: &str = "Turn this collage into one seamless image.";
 const KEEP: &str = "Keep every person and every object at the same place, with the same size, pose, face and clothes, and keep the background. Match the light, the shadows, the reflections, the colours and the sharpness of everything, so that nothing looks cut out and pasted.";
 
 /// What happens to the light on people and things. Tried with FLUX.2 Klein, which follows it.
-/// Qwen Image 2.1 only made everything darker.
+/// Qwen Image 2.1 only made everything darker, so there the light has a step of its own: `relit`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub enum Light {
     /// They keep that of the picture they were cut out of.
@@ -388,6 +388,16 @@ pub fn only_look(words: &str) -> String {
         }
     }
     if all.is_empty() { words.trim().trim_end_matches(['.', ',', ' ']).into() } else { all.join(". ") }
+}
+
+/// A step that only changes the light, for a model that leaves everybody in the light of their
+/// own photo while it puts them together.
+pub fn relit(light: Light) -> String {
+    let how = match light {
+        Light::Strong => "The light is dramatic: deep shadows, and strong coloured light on the edges of hair, shoulders, arms and clothes.",
+        _ => "The light is natural and believable.",
+    };
+    format!("Relight <image_1>. The people and things in front were photographed somewhere else in flat light, and look pasted on. Light them only with what this place has: its lamps, its sky, its windows and its reflections. The side that faces a light takes on its brightness and its colour, the side that is turned away falls into shadow, and a light behind them draws a rim along hair and shoulders. Skin, hair and clothes are as bright or as dark as anything else at that spot, with the colour of the surroundings on them, and soft shadows and reflections lie where they touch the ground. {how} It is one photo, taken at this place in one shot. Only the light changes: the same people with the same faces, hair, clothes and poses, at the same place and as large, and the same background.")
 }
 
 /// The last step: a finished scene in another style. It is for all of the image, or people would
@@ -1303,12 +1313,21 @@ impl Studio {
     }
 
     /// The scene as a file, for the model.
-    pub fn flat(&self, light: Light) -> Result<PathBuf, String> {
+    /// Whether somebody or something was cut out of a photo, and brings its light along.
+    pub fn has_cuts(&self) -> bool {
+        self.scene.layers.iter().any(|l| l.shown && l.opacity > 0.0 && l.is_picture() && l.cut.is_some())
+    }
+
+    /// `dim`: the cut-outs come nearer to the light of the background, for a model that copies them.
+    pub fn flat(&self, light: Light, dim: bool) -> Result<PathBuf, String> {
         let file = store::home().join("user/scene.png");
         std::fs::create_dir_all(store::home().join("user")).map_err(|e| e.to_string())?;
         let mut scene = self.scene.for_model();
         if light != Light::Own {
             scene.tone_finished();
+            if dim {
+                scene.tone_cuts();
+            }
         }
         let img = scene.flat();
         store::write_png(&file, &img, img.width(), img.height(), "", "", "").map_err(|e| e.to_string())?;
@@ -2018,7 +2037,7 @@ impl Studio {
                     let name = times.filter(|_| on).map_or("Off".into(), |n| format!("{n}×"));
                     self.upscaler = Some(dropdown(ui, &name, theme::TEXT).on_hover_text("Makes the finished image larger and sharper"));
                 }
-                if now.is_klein() && !self.fresh {
+                if !self.fresh {
                     ui.add_space(12.0);
                     ui.label(theme::muted("Light").size(14.5));
                     let all = [
@@ -2589,9 +2608,9 @@ impl Studio {
             if old.is_some_and(|o| o.from == from && o.soft == l.soft) {
                 continue;
             }
-            let mut small = old.filter(|o| o.from == from).map_or_else(|| l.small(SHARP), |o| o.small.clone());
+            let mut small = old.filter(|o| o.from == from).map_or_else(|| l.small(SHARP).cleaned(), |o| o.small.clone());
             small.soft = l.soft;
-            let img = small.look();
+            let img = small.drawn();
             let pixels = img.pixels().map(|p| Color32::from_rgba_premultiplied(p.0[0], p.0[1], p.0[2], p.0[3])).collect();
             let color = ColorImage::new([img.width() as usize, img.height() as usize], pixels);
             let options = TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..TextureOptions::LINEAR };
@@ -4577,6 +4596,27 @@ mod tests {
                 }
             }
             out.save(get("OUT").join(format!("{}-bare.png", std::path::Path::new(file).file_stem().unwrap().to_string_lossy()))).unwrap();
+        }
+    }
+
+    /// `CUT=things.pth PHOTOS=a.jpg OUT=dir`: cut out, on black, without and with cleaning.
+    #[test]
+    #[ignore = "needs a model and photos"]
+    fn cuts_on_black() {
+        let get = |n: &str| std::path::PathBuf::from(std::env::var(n).unwrap());
+        let model = cutout::Things::open(&get("CUT")).unwrap();
+        for file in std::env::var("PHOTOS").unwrap().split(',') {
+            let photo = scene::at_most(image::open(file).unwrap().into_rgba8(), 1200);
+            let mut s = Scene::default();
+            let mask = model.mask(&rgb(&photo)).unwrap();
+            let id = s.add("P".into(), photo);
+            let l = s.layer_mut(id).unwrap();
+            l.set_cut(mask);
+            let l = l.small(u32::MAX);
+            for (n, img) in [("before", l.drawn()), ("after", l.clone().cleaned().drawn())] {
+                let img = image::DynamicImage::ImageRgba8(img).into_rgb8();
+                img.save(get("OUT").join(format!("{}-{n}.png", std::path::Path::new(file).file_stem().unwrap().to_string_lossy()))).unwrap();
+            }
         }
     }
 

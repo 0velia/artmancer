@@ -421,7 +421,7 @@ With **Camera** on, every drag moves only the camera. Your image keeps its own c
 
 ### Style and light
 
-**Style** takes one or more styles, each with its own strength. You get one image for each with the same seed, or one image with all of them mixed. With FLUX.2 Klein, **Light** says whether people and things keep their own light or take that of the background.
+**Style** takes one or more styles, each with its own strength. You get one image for each with the same seed, or one image with all of them mixed. **Light** says whether people and things keep the light of their own photo or take that of the background. With Qwen Image 2.1 this is a step of its own for scenes with cut-outs, so they take a little longer. **As it is** leaves it out.
 
 ### Recipes
 

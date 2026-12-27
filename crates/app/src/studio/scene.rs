@@ -327,11 +327,83 @@ impl Layer {
 
     /// As it is drawn: cut out, with its soft edge, and each colour times how solid it is.
     pub fn look(&self) -> RgbaImage {
-        let [l, t, r, b] = self.frame;
-        let (w, h) = (r - l, b - t);
-        if (w, h) != self.picture.dimensions() {
-            return self.small(u32::MAX).look();
+        self.small(u32::MAX).cleaned().drawn()
+    }
+
+    /// Takes the old background out along the cut: out of the colours there, and what is nothing
+    /// but background goes. Hair that stood before a white wall had a pale line around it in the
+    /// dark otherwise, and models kept it.
+    pub fn cleaned(mut self) -> Self {
+        /// So many pixels of the picture are one here, on both sides.
+        const LESS: usize = 4;
+        let Some(cut) = &self.cut else { return self };
+        let (w, h) = (cut.width() as usize, cut.height() as usize);
+        if cut.dimensions() != self.picture.dimensions() || w < LESS || h < LESS {
+            return self;
         }
+        let near = ((w.max(h) as f32 * 0.002).round() as usize).max(3);
+        let there: Vec<f32> = self.picture.pixels().zip(cut.iter()).map(|(p, c)| p.0[3] as f32 * *c as f32 / 65025.0).collect();
+        // Surely the one, and surely the other: nothing else is close by.
+        let around = mean(&there, w, h, near);
+        let inside: Vec<f32> = around.iter().map(|m| ((m - 0.85) / 0.15).clamp(0.0, 1.0)).collect();
+        let outside: Vec<f32> = around.iter().zip(self.picture.pixels()).map(|(m, p)| if p.0[3] == 255 { ((0.05 - m) / 0.05).clamp(0.0, 1.0) } else { 0.0 }).collect();
+        let (sw, sh) = (w.div_ceil(LESS), h.div_ceil(LESS));
+        // The colour that surely belongs to one of them, around each place. What is near counts
+        // most, and what is far only where nothing is near.
+        let color = |weight: &[f32]| -> Vec<[f32; 4]> {
+            let mut all = [0; 4].map(|_| vec![0.0f32; sw * sh]);
+            for (i, (p, m)) in self.picture.pixels().zip(weight).enumerate().filter(|(_, (_, m))| **m > 0.0) {
+                let to = i / w / LESS * sw + i % w / LESS;
+                (0..3).for_each(|c| all[c][to] += p.0[c] as f32 * m);
+                all[3][to] += m;
+            }
+            let mut out = vec![[0.0; 4]; sw * sh];
+            for (far, much) in [(1, 1.0), (4, 0.01), (16, 0.0001), (64, 0.000001)] {
+                for (c, v) in all.iter().enumerate() {
+                    let far = (near * 3 / LESS).max(1) * far;
+                    let v = mean(&mean(v, sw, sh, far), sw, sh, far);
+                    out.iter_mut().zip(v).for_each(|(o, v)| o[c] += v * much);
+                }
+            }
+            out
+        };
+        let [own, old] = [color(&inside), color(&outside)];
+        let at = |v: &[[f32; 4]], x: usize, y: usize| -> Option<[f32; 3]> {
+            let place = |v: usize, most: usize| {
+                let v = ((v as f32 + 0.5) / LESS as f32 - 0.5).clamp(0.0, most as f32 - 1.0);
+                (v as usize, (v as usize + 1).min(most - 1), v.fract())
+            };
+            let ((x0, x1, u), (y0, y1, t)) = (place(x, sw), place(y, sh));
+            let sum: [f32; 4] = std::array::from_fn(|c| {
+                let row = |y: usize| v[y * sw + x0][c] * (1.0 - u) + v[y * sw + x1][c] * u;
+                row(y0) * (1.0 - t) + row(y1) * t
+            });
+            (sum[3] > 1e-9).then(|| [0, 1, 2].map(|c| sum[c] / sum[3]))
+        };
+        let (mut picture, mut cut) = ((*self.picture).clone(), (**cut).clone());
+        for (i, (p, k)) in picture.pixels_mut().zip(cut.iter_mut()).enumerate() {
+            if inside[i] >= 1.0 || there[i] <= 0.0 {
+                continue;
+            }
+            let Some((own, old)) = at(&own, i % w, i / w).zip(at(&old, i % w, i / w)) else { continue };
+            let way = [0, 1, 2].map(|c| old[c] - own[c]);
+            let long: f32 = way.iter().map(|v| v * v).sum();
+            // Too much alike to tell them apart, and then hardly a line shows either.
+            let sure = ((long.sqrt() - 70.0) / 60.0).clamp(0.0, 1.0) * (1.0 - inside[i]);
+            let much = (0..3).map(|c| (p.0[c] as f32 - own[c]) * way[c]).sum::<f32>() / long.max(1.0);
+            let much = ((much - 0.08) / 0.8).clamp(0.0, 1.0) * sure;
+            for (v, way) in p.0.iter_mut().zip(way) {
+                *v = (*v as f32 - much * way).round().clamp(0.0, 255.0) as u8;
+            }
+            *k = (*k).min(((1.0 - much) * 255.0).round() as u8);
+        }
+        (self.picture, self.cut) = (Arc::new(picture), Some(Arc::new(cut)));
+        self
+    }
+
+    /// For a layer without a frame of its own, see `small`.
+    pub fn drawn(&self) -> RgbaImage {
+        let (w, h) = self.picture.dimensions();
         let mut solid: Vec<f32> = self.picture.pixels().map(|p| p.0[3] as f32 / 255.0).collect();
         if let Some(cut) = &self.cut {
             solid.iter_mut().zip(cut.iter()).for_each(|(s, c)| *s *= *c as f32 / 255.0);
@@ -712,6 +784,17 @@ impl Scene {
         let mean = [0, 1, 2].map(|c| all.iter().map(|p| p[c]).sum::<f32>() / all.len() as f32);
         let whole = light(mean).max(0.02);
         mean.map(|c| bright * (1.0 + TINT * (c / whole - 1.0)))
+    }
+
+    /// People and things from photos go part of the way: the model still has to see them well.
+    pub fn tone_cuts(&mut self) {
+        const MUCH: f32 = 0.5;
+        let tone = self.tone().map(|t| 1.0 + MUCH * (t - 1.0));
+        for l in self.layers.iter_mut().filter(|l| l.is_picture() && l.cut.is_some()) {
+            for p in Arc::make_mut(&mut l.picture).pixels_mut() {
+                (0..3).for_each(|c| p.0[c] = (p.0[c] as f32 * tone[c]).round().min(255.0) as u8);
+            }
+        }
     }
 
     /// Gives the walls, the ground and the objects that are finished the brightness of the
@@ -1362,6 +1445,23 @@ mod tests {
 
     fn near(a: [f32; 2], b: [f32; 2]) -> bool {
         (a[0] - b[0]).abs() < 0.01 && (a[1] - b[1]).abs() < 0.01
+    }
+
+    #[test]
+    fn the_old_background_leaves_no_line() {
+        // Dark hair before a white wall, cut out three pixels too wide.
+        let picture = RgbaImage::from_fn(300, 300, |x, _| if x < 150 { Rgba([30, 25, 20, 255]) } else { Rgba([240, 240, 240, 255]) });
+        let mut s = Scene::default();
+        let id = s.add("Hair".into(), picture);
+        s.layer_mut(id).unwrap().set_cut(Some(GrayImage::from_fn(300, 300, |x, _| Luma([if x < 153 { 255 } else { 0 }]))));
+        let look = s.layer(id).unwrap().look();
+        for x in 100..153 {
+            // Only the hair is left, and all of it.
+            let [r, _, _, a] = look.get_pixel(x, 150).0;
+            assert!(r < 40 && if x < 150 { a == 255 } else { a < 30 }, "{x} {r} {a}");
+        }
+        // The picture itself is still there.
+        assert_eq!(s.layer(id).unwrap().picture.get_pixel(151, 150).0[0], 240);
     }
 
     #[test]

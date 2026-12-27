@@ -1260,7 +1260,7 @@ impl App {
             }
             // Changing a part of an image needs our own engine.
             let roles = if self.has_own_engine() { self.studio.roles(&with.refmods, &with.loras) } else { Ok(Vec::new()) };
-            self.studio.flat(with.light).and_then(|f| {
+            self.studio.flat(with.light, !order.family.is_klein()).and_then(|f| {
                 order.edit = vec![f];
                 roles
             })
@@ -1280,6 +1280,11 @@ impl App {
         self.casting.clear();
         self.composed = None;
         self.casting.push_back((Step::Scene, order.clone()));
+        // Before anybody gets a face, as it may change a little.
+        if !self.studio.fresh && !order.family.is_klein() && with.light != studio::Light::Own && self.studio.has_cuts() && self.has_own_engine() {
+            let seed = (order.seed as u32).wrapping_add(1).into();
+            self.casting.push_back((Step::Light, Order { prompt: studio::relit(with.light), seed, edit: Vec::new(), over: Some((PathBuf::new(), studio::HELD)), painted: None, ..order.clone() }));
+        }
         // The image to change is there once the one before is done.
         for (n, r) in roles.into_iter().enumerate() {
             let loras = order.loras.iter().filter(|l| r.lora.as_ref().is_none_or(|own| own.0 != l.0)).cloned().chain(r.lora.clone()).collect();
@@ -1410,6 +1415,7 @@ impl App {
         let Some((step, mut order)) = self.casting.pop_front() else { return false };
         match step {
             Step::Scene => {}
+            Step::Light => begin_from(&mut order, image),
             Step::Person => order.edit.insert(0, image),
             Step::Style => begin_from(&mut order, self.composed.get_or_insert(image).clone()),
         }
@@ -5450,6 +5456,8 @@ fn mannequin_words(who: &Character, shape: &str, known: bool) -> String {
 enum Step {
     /// Puts the scene together.
     Scene,
+    /// The light of the place falls on what was cut out of photos.
+    Light,
     /// Somebody in it becomes who they are.
     Person,
     /// The finished scene gets a style.
