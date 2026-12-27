@@ -4,7 +4,7 @@ use std::io::{Cursor, Read, Seek, Write};
 use std::path::Path;
 use std::sync::Arc;
 
-use figure::set::{self, Block, Eye, Form, Ground, Paint, Placed, Shade, Solid, Stand};
+use figure::set::{self, Block, Eye, Form, Ground, Paint, Placed, Shade, Side, Skin, Solid, Stand};
 use figure::Figure;
 use image::{GrayImage, ImageFormat, Luma, Rgba, RgbaImage};
 use serde::{Deserialize, Serialize};
@@ -40,6 +40,8 @@ pub struct Layer {
     pub ground: Option<Ground>,
     /// The image that lies on a wall, on an area or on the ground.
     pub paint: Option<Arc<Paint>>,
+    /// The finished picture of an object, from the side it was made for.
+    pub skin: Option<Arc<Skin>>,
     made: Option<Drawn>,
     /// How much of its turn comes from a camera that looks down on it.
     leans: f32,
@@ -118,6 +120,16 @@ impl Layer {
             self.ground = Some(Ground::Solid);
         }
         self.made = None;
+    }
+
+    /// The picture of an object, or none.
+    pub fn dress(&mut self, skin: Option<Skin>) {
+        (self.skin, self.made) = (skin.map(Arc::new), None);
+    }
+
+    /// An object of the set, which isn't flat.
+    pub fn is_object(&self) -> bool {
+        self.solid.is_some() && self.plane().is_none()
     }
 
     /// Whether its image can be seen.
@@ -263,7 +275,11 @@ impl Layer {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
             (a, b) => a.is_none() && b.is_none(),
         };
-        turned.abs() < 0.05 && cut && paint && (self.stand, self.solid, self.ground) == (other.stand, other.solid, other.ground) && (set(self) || Arc::ptr_eq(&self.picture, &other.picture)) && rest(self) == rest(other) && self.name == other.name && (&self.who, &self.cast, &self.wears, &self.lora) == (&other.who, &other.cast, &other.wears, &other.lora)
+        let skin = match (&self.skin, &other.skin) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        turned.abs() < 0.05 && cut && paint && skin && (self.stand, self.solid, self.ground) == (other.stand, other.solid, other.ground) && (set(self) || Arc::ptr_eq(&self.picture, &other.picture)) && rest(self) == rest(other) && self.name == other.name && (&self.who, &self.cast, &self.wears, &self.lora) == (&other.who, &other.cast, &other.wears, &other.lora)
     }
 
     /// As it is drawn: cut out, with its soft edge, and each colour times how solid it is.
@@ -389,6 +405,7 @@ impl Scene {
             solid: None,
             ground: None,
             paint: None,
+            skin: None,
             made: None,
             leans: 0.0,
             who: String::new(),
@@ -477,6 +494,16 @@ impl Scene {
         all
     }
 
+    /// A shape as it stands in the set.
+    pub fn block(&self, id: u64) -> Option<Block> {
+        self.blocks(None).into_iter().find(|b| b.0 == id).map(|b| b.1)
+    }
+
+    /// Whether an image of its own is seen on a layer, from here.
+    pub fn is_finished(&self, l: &Layer) -> bool {
+        l.is_painted() || l.skin.as_ref().is_some_and(|s| self.block(l.id).is_some_and(|b| s.fits(&b, &self.eye)))
+    }
+
     /// Lets a mannequin stand on the ground, where its feet are now.
     pub fn put_on_ground(&mut self, id: u64) {
         self.add_ground();
@@ -554,15 +581,17 @@ impl Scene {
         let (named, eye, size) = (self.blocks(None), self.eye, [self.size.w, self.size.h]);
         let blocks: Vec<Block> = named.iter().map(|b| b.1).collect();
         let men: Vec<(Figure, Stand)> = self.layers.iter().filter(|l| l.shown).filter_map(|l| Some((Figure { above: 0.0, far: 0.0, ..l.figure? }, l.stand?))).collect();
-        let world = format!("{eye:?}{size:?}{blocks:?}");
+        let kept: Vec<Option<Arc<Skin>>> = named.iter().map(|(id, b)| self.layer(*id).and_then(|l| l.skin.clone()).filter(|s| s.fits(b, &eye))).collect();
+        let skins: Vec<Option<&Skin>> = kept.iter().map(Option::as_deref).collect();
+        let world = format!("{eye:?}{size:?}{blocks:?}{:?}", kept.iter().map(|s| s.as_ref().map(Arc::as_ptr)).collect::<Vec<_>>());
         let lit = format!("{world}{men:?}");
         let mut shades: Option<Vec<Shade>> = None;
         for l in &mut self.layers {
             // While it lives, no other image can be where this one is.
-            let paint = l.paint.as_ref().map(Arc::as_ptr);
+            let (paint, skin) = (l.paint.as_ref().map(Arc::as_ptr), l.skin.as_ref().map(Arc::as_ptr));
             let (own, all) = match (l.figure, l.solid, l.stand, l.ground) {
                 (Some(f), _, Some(stand), _) => (format!("{eye:?}{:?}{stand:?}{:?}", Figure { above: 0.0, far: 0.0, ..f }, l.place.flip), world.clone()),
-                (_, Some(solid), Some(stand), _) => (format!("{eye:?}{size:?}{solid:?}{stand:?}{paint:?}"), lit.clone()),
+                (_, Some(solid), Some(stand), _) => (format!("{eye:?}{size:?}{solid:?}{stand:?}{paint:?}{skin:?}"), lit.clone()),
                 (_, _, _, Some(how)) => (format!("{eye:?}{size:?}{how:?}{paint:?}"), lit.clone()),
                 _ => continue,
             };
@@ -572,7 +601,7 @@ impl Scene {
             if let (Some(f), Some(stand)) = (l.figure, l.stand) {
                 let placed = Placed::new(f, &stand, &eye, &blocks);
                 l.figure = Some(placed.figure);
-                l.picture = Arc::new(placed.draw(fine, &eye, &blocks));
+                l.picture = Arc::new(placed.draw(fine, &eye, &blocks, &skins));
                 let (from, to, scale) = placed.touch(&eye);
                 l.place.scale = scale;
                 let leans = placed.leans(&eye).to_radians();
@@ -584,7 +613,8 @@ impl Scene {
                 let shades = shades.get_or_insert_with(|| if fine { men.iter().map(|(f, s)| Shade::new(Placed::new(*f, s, &eye, &blocks))).collect() } else { Vec::new() });
                 let (picture, [x, y]) = match (l.ground, named.iter().position(|b| b.0 == l.id)) {
                     (Some(how), _) => (set::draw_ground(how, &blocks, shades, l.paint.as_deref(), &eye, size, fine), [0, 0]),
-                    (_, Some(i)) => set::draw_block(i, &blocks, shades, l.paint.as_deref(), &eye, size, fine),
+                    (_, Some(i)) if skins[i].is_some() => set::draw_skin(i, &blocks, &skins, shades, &eye, size, fine),
+                    (_, Some(i)) => set::draw_block(i, &blocks, &skins, shades, l.paint.as_deref(), &eye, size, fine),
                     _ => continue,
                 };
                 let (w, h) = picture.dimensions();
@@ -868,7 +898,7 @@ impl Scene {
             words: self.words.clone(),
             size: [self.size.w, self.size.h],
             eye: Some(self.eye),
-            layers: self.layers.iter().map(|l| LayerNote { name: l.name.clone(), frame: l.frame, place: l.place, figure: l.figure, stand: l.stand, solid: l.solid, ground: l.ground, painted: l.paint.as_ref().map(|p| p.metres), leans: l.leans, who: l.who.clone(), cast: l.cast.clone(), wears: l.wears.clone(), lora: l.lora.clone(), shown: l.shown, opacity: l.opacity, soft: l.soft, cut: l.cut.is_some() }).collect(),
+            layers: self.layers.iter().map(|l| LayerNote { name: l.name.clone(), frame: l.frame, place: l.place, figure: l.figure, stand: l.stand, solid: l.solid, ground: l.ground, painted: l.paint.as_ref().map(|p| p.metres), finished: l.skin.as_ref().map(|s| s.side), leans: l.leans, who: l.who.clone(), cast: l.cast.clone(), wears: l.wears.clone(), lora: l.lora.clone(), shown: l.shown, opacity: l.opacity, soft: l.soft, cut: l.cut.is_some() }).collect(),
         }
     }
 
@@ -886,6 +916,10 @@ impl Scene {
         for (i, p) in self.layers.iter().enumerate().filter_map(|(i, l)| Some((i, l.paint.as_ref()?))) {
             std::fs::create_dir_all(&beside).map_err(|e| e.to_string())?;
             p.image().save(beside.join(format!("paint-{i}.png"))).map_err(|e| e.to_string())?;
+        }
+        for (i, s) in self.layers.iter().enumerate().filter_map(|(i, l)| Some((i, l.skin.as_ref()?))) {
+            std::fs::create_dir_all(&beside).map_err(|e| e.to_string())?;
+            s.image().save(beside.join(format!("object-{i}.png"))).map_err(|e| e.to_string())?;
         }
         std::fs::write(file, serde_json::to_vec_pretty(&self.note()).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
     }
@@ -914,6 +948,9 @@ impl Scene {
             }
             if let Some(p) = &l.paint {
                 put(format!("paint-{i}.png"), &png(p.image().clone().into())?)?;
+            }
+            if let Some(s) = &l.skin {
+                put(format!("object-{i}.png"), &png(s.image().clone().into())?)?;
             }
         }
         out.finish().map_err(|e| say(&e))?;
@@ -973,13 +1010,17 @@ impl Scene {
                 Some(metres) => get(&format!("paint-{i}.png")).ok().map(open).transpose()?.map(|p| Arc::new(Paint::new(p.into_rgb8(), metres))),
                 None => None,
             };
+            let skin = match l.finished.filter(Side::is_fine) {
+                Some(side) => get(&format!("object-{i}.png")).ok().map(open).transpose()?.map(|p| Arc::new(Skin::new(p.into_rgba8(), side))),
+                None => None,
+            };
             let numbers = [l.place.at[0], l.place.at[1], l.place.scale, l.place.turn, l.opacity, l.soft, l.leans];
             if picture.width() * picture.height() == 0 || cut.as_ref().is_some_and(|c| c.dimensions() != picture.dimensions()) || numbers.iter().any(|n| !n.is_finite()) || l.solid.is_some_and(|s| !s.is_fine()) || l.stand.is_some_and(|s| ![s.at[0], s.at[1], s.up, s.tall].iter().all(|v| v.abs() < 1e4) || s.tall < 0.01) || l.place.scale <= 0.0 || frame[0] >= frame[2] || frame[1] >= frame[3] || frame[2] > picture.width() || frame[3] > picture.height() {
                 return Err(format!("Layer {} is damaged.", i + 1));
             }
             let id = scene.new_id();
             let (opacity, soft) = (l.opacity.clamp(0.0, 1.0), l.soft.clamp(0.0, 100.0));
-            scene.layers.push(Layer { id, name: l.name, picture: Arc::new(picture), cut: cut.map(Arc::new), frame, place: l.place, figure: l.figure, stand: l.stand, solid: l.solid, ground: l.ground, paint, made: None, leans: l.leans, who: l.who, cast: l.cast, wears: l.wears, lora: l.lora.filter(|l| l.1.is_finite()), shown: l.shown, opacity, soft });
+            scene.layers.push(Layer { id, name: l.name, picture: Arc::new(picture), cut: cut.map(Arc::new), frame, place: l.place, figure: l.figure, stand: l.stand, solid: l.solid, ground: l.ground, paint, skin, made: None, leans: l.leans, who: l.who, cast: l.cast, wears: l.wears, lora: l.lora.filter(|l| l.1.is_finite()), shown: l.shown, opacity, soft });
         }
         scene.arrange(true);
         Ok(scene)
@@ -1032,6 +1073,9 @@ struct LayerNote {
     /// How wide and how high its image is, in metres.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     painted: Option<[f32; 2]>,
+    /// From which side its finished picture is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    finished: Option<Side>,
     #[serde(default)]
     leans: f32,
     #[serde(default)]
@@ -1336,7 +1380,7 @@ mod tests {
                 let r = blocks[i].around(&scene.eye, [scene.size.w, scene.size.h]).map(|v| v as i32);
                 let (w, h) = (r[2] - r[0], r[3] - r[1]);
                 let r = [r[0] - w / 6, r[1] - h, r[2] + w / 6, r[3] + h / 5];
-                let (img, [x, y]) = set::draw_block(0, &[blocks[i]], &[], None, &scene.eye, [scene.size.w, scene.size.h], true);
+                let (img, [x, y]) = set::draw_block(0, &[blocks[i]], &[], &[], None, &scene.eye, [scene.size.w, scene.size.h], true);
                 let mut back = image::RgbaImage::from_pixel((r[2] - r[0]) as u32, (r[3] - r[1]) as u32, Rgba([225, 225, 225, 255]));
                 image::imageops::overlay(&mut back, &img, x as i64 - r[0] as i64, y as i64 - r[1] as i64);
                 image::DynamicImage::ImageRgba8(back).into_rgb8().save(part("")).unwrap();

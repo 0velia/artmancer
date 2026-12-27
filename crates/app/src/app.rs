@@ -564,7 +564,7 @@ impl App {
             }
             if mode == "studio-made" {
                 let img = image::open(files.last().expect("a file")).expect("a picture").into_rgb8();
-                self.studio.made(ctx.load_texture("made", gallery::for_screen(img), egui::TextureOptions::LINEAR), files.last().cloned());
+                self.studio.made(ctx, ctx.load_texture("made", gallery::for_screen(img), egui::TextureOptions::LINEAR), files.last().cloned());
             }
         }
         if mode == "gambit" {
@@ -1245,7 +1245,7 @@ impl App {
     /// Paints what was behind something that is taken out of a layer.
     fn fill(&mut self, fill: studio::Fill) {
         let with = self.blend_with();
-        let order = if fill.from.is_none() || self.has_own_engine() {
+        let order = if fill.painted.is_none() || self.has_own_engine() {
             self.studio_order(&with)
         } else {
             self.notice = Some("Taking things out of an image needs Artmancer's own engine, which runs on NVIDIA cards.".into());
@@ -1253,8 +1253,7 @@ impl App {
         };
         let Some(order) = order else { return self.studio.failed() };
         self.casting.clear();
-        let (edit, painted) = fill.from.map_or((Vec::new(), None), |(f, p)| (vec![f], Some(p)));
-        self.start_studio(Order { prompt: fill.words, edit, painted, size: fill.size.unwrap_or(order.size), ..order });
+        self.start_studio(Order { prompt: fill.words, edit: fill.picture.into_iter().collect(), painted: fill.painted, size: fill.size.unwrap_or(order.size), ..order });
     }
 
     fn start_studio(&mut self, order: Order) {
@@ -1979,7 +1978,7 @@ impl App {
                         self.notice = remark;
                     }
                     let scene = if std::mem::take(&mut self.blending) {
-                        self.studio.made(texture.clone(), file.clone());
+                        self.studio.made(ctx, texture.clone(), file.clone());
                         file.clone()
                     } else {
                         None

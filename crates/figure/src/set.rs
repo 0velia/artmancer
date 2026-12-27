@@ -605,10 +605,10 @@ impl Placed {
     }
 
     /// Without what stands in front of it.
-    pub fn draw(&self, fine: bool, eye: &Eye, blocks: &[Block]) -> RgbaImage {
+    pub fn draw(&self, fine: bool, eye: &Eye, blocks: &[Block], skins: &[Option<&Skin>]) -> RgbaImage {
         self.figure.draw_behind(fine, Some(round(sun(), -self.round)), &|p| {
             let p = self.out(p);
-            blocks.iter().any(|b| b.hit(eye.at(), sub(p, eye.at())).is_some_and(|(t, _)| t < 0.995))
+            blocks.iter().enumerate().any(|(i, b)| b.hit(eye.at(), sub(p, eye.at())).is_some_and(|(t, _)| t < 0.995) && covers(i, blocks, skins, eye, eye.see(p)))
         })
     }
 }
@@ -802,6 +802,189 @@ impl Block {
     }
 }
 
+/// From which side an object is seen, and where its picture is.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Side {
+    /// In degrees: how far it is turned for whoever looks at it, and from how far above.
+    turn: f32,
+    above: f32,
+    size: V,
+    /// Left, top, right and bottom, in metres to the right of and below the middle of its foot.
+    card: [f32; 4],
+}
+
+/// How far the side can change before the picture looks wrong.
+const TURNED: f32 = 6.0;
+
+impl Side {
+    fn of(block: &Block, eye: &Eye) -> Self {
+        let from = sub(eye.at(), block.middle());
+        Self { turn: block.solid.turn - eye.bearing(block.at), above: from[1].atan2(from[0].hypot(from[2])).to_degrees(), size: block.solid.size, card: [0.0; 4] }
+    }
+
+    /// Numbers from a file can be anything.
+    pub fn is_fine(&self) -> bool {
+        self.card.iter().chain(&self.size).chain([&self.turn, &self.above]).all(|v| v.abs() < 1e4) && self.card[0] < self.card[2] && self.card[1] < self.card[3]
+    }
+}
+
+/// The finished picture of an object, seen from one side, with nothing around it.
+pub struct Skin {
+    /// Each half as large as the one before. The colours are as dark as they are clear.
+    levels: Vec<RgbaImage>,
+    image: RgbaImage,
+    pub side: Side,
+}
+
+impl Skin {
+    pub fn new(image: RgbaImage, mut side: Side) -> Self {
+        // Only as large as the object is.
+        let (w, h) = image.dimensions();
+        let [mut l, mut t, mut r, mut b] = [w, h, 0, 0];
+        for (x, y, _) in image.enumerate_pixels().filter(|(_, _, p)| p.0[3] > 12) {
+            (l, t, r, b) = (l.min(x), t.min(y), r.max(x + 1), b.max(y + 1));
+        }
+        let image = if l < r {
+            let [a, c, d, e] = side.card;
+            let at = |v: u32, all: u32, from: f32, to: f32| mix(from, to, v as f32 / all as f32);
+            side.card = [at(l, w, a, d), at(t, h, c, e), at(r, w, a, d), at(b, h, c, e)];
+            image::imageops::crop_imm(&image, l, t, r - l, b - t).to_image()
+        } else {
+            image
+        };
+        let mut first = image.clone();
+        for p in first.pixels_mut() {
+            let a = p.0[3] as u32;
+            p.0 = [0, 1, 2, 3].map(|c| if c < 3 { (p.0[c] as u32 * a / 255) as u8 } else { a as u8 });
+        }
+        let mut levels = vec![first];
+        while let Some(last) = levels.last().filter(|l| l.width().min(l.height()) > 8) {
+            let new = image::imageops::thumbnail(last, last.width() / 2, last.height() / 2);
+            levels.push(new);
+        }
+        Self { levels, image, side }
+    }
+
+    pub fn image(&self) -> &RgbaImage {
+        &self.image
+    }
+
+    /// Whether it still looks right on this object, for this eye.
+    pub fn fits(&self, block: &Block, eye: &Eye) -> bool {
+        let now = Side::of(block, eye);
+        let turn = (now.turn - self.side.turn + 540.0).rem_euclid(360.0) - 180.0;
+        turn.abs() < TURNED && (now.above - self.side.above).abs() < TURNED && now.size.iter().zip(&self.side.size).all(|(a, b)| (a / b - 1.0).abs() < 0.03)
+    }
+
+    /// Where it is in the picture, and how many pixels a metre has there.
+    fn place(&self, block: &Block, eye: &Eye) -> Option<([f32; 4], f32)> {
+        let far = eye.far(block.middle());
+        if far < 0.1 {
+            return None;
+        }
+        let ([x, y], k) = (eye.see(block.middle()), eye.lens / far);
+        let [l, t, r, b] = self.side.card.map(|v| v * k);
+        Some(([x + l, y + t, x + r, y + b], k))
+    }
+
+    /// What is seen of it at a pixel. `place`: where it is.
+    fn at(&self, [l, t, r, b]: [f32; 4], [x, y]: [f32; 2]) -> [f32; 4] {
+        let (u, v) = ((x - l) / (r - l), (y - t) / (b - t));
+        if !(0.0..1.0).contains(&u) || !(0.0..1.0).contains(&v) {
+            return [0.0; 4];
+        }
+        let level = (self.image.width() as f32 / (r - l)).max(1.0).log2().round().min((self.levels.len() - 1) as f32);
+        let img = &self.levels[level as usize];
+        let (w, h) = img.dimensions();
+        let (x, y) = ((u * w as f32 - 0.5).max(0.0), (v * h as f32 - 0.5).max(0.0));
+        let of = |i: u32, j: u32| img.get_pixel(i.min(w - 1), j.min(h - 1)).0.map(|c| c as f32 / 255.0);
+        let (i, j) = (x as u32, y as u32);
+        let mixed = |a: [f32; 4], b: [f32; 4], t: f32| [0, 1, 2, 3].map(|c| mix(a[c], b[c], t));
+        mixed(mixed(of(i, j), of(i + 1, j), x.fract()), mixed(of(i, j + 1), of(i + 1, j + 1), x.fract()), y.fract())
+    }
+}
+
+/// Whether a shape is there at a pixel that it could be at: a bench has gaps where its box has none.
+fn covers(i: usize, blocks: &[Block], skins: &[Option<&Skin>], eye: &Eye, pixel: [f32; 2]) -> bool {
+    let Some(skin) = skins.get(i).copied().flatten() else { return true };
+    skin.place(&blocks[i], eye).is_none_or(|(place, _)| skin.at(place, pixel)[3] > 0.5)
+}
+
+impl Block {
+    /// The part of the picture that its own picture needs, with room for a back or for leaves.
+    /// None if the eye is too close.
+    pub fn room(&self, eye: &Eye) -> Option<[f32; 4]> {
+        let [x, y, z] = self.solid.size;
+        let mut all = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+        for i in 0..8 {
+            let c = add(round([if i & 1 > 0 { x } else { -x } / 2.0, if i & 2 > 0 { y } else { 0.0 }, if i & 4 > 0 { z } else { -z } / 2.0], self.solid.turn), self.middle());
+            if eye.far(c) < 0.2 {
+                return None;
+            }
+            let [x, y] = eye.see(c);
+            all = [all[0].min(x), all[1].min(y), all[2].max(x), all[3].max(y)];
+        }
+        let [l, t, r, b] = all;
+        let (w, h) = (r - l, b - t);
+        Some([l - w / 6.0, t - h.min(0.6 * w).max(h / 4.0), r + w / 6.0, b + h.min(w) / 5.0])
+    }
+
+    /// Only this one, large and grey on a light background, for the model that finishes it.
+    pub fn alone(&self, eye: &Eye, size: [u32; 2]) -> Option<(RgbImage, Side)> {
+        let [l, t, r, b] = self.room(eye)?;
+        let [w, h] = size.map(|v| v as f32);
+        let k = (w / (r - l)).min(h / (b - t));
+        // The rest of the shape is room at both sides and above.
+        let (l, t) = ((l + r) / 2.0 - w / k / 2.0, b - h / k);
+        let near = Eye { middle: (eye.middle - l) * k, horizon: (eye.horizon - t) * k, lens: eye.lens * k, ..*eye };
+        let (grey, at) = draw_block(0, &[*self], &[], &[], None, &near, size, true);
+        let mut out = RgbImage::from_pixel(size[0], size[1], image::Rgb([225; 3]));
+        for (x, y, p) in grey.enumerate_pixels() {
+            let a = p.0[3] as u32;
+            if a > 0 {
+                out.get_pixel_mut(x + at[0], y + at[1]).0 = [0, 1, 2].map(|c| ((p.0[c] as u32 * a + 225 * (255 - a)) / 255) as u8);
+            }
+        }
+        let (foot, metre) = (near.see(self.middle()), near.lens / near.far(self.middle()));
+        let card = [-foot[0], -foot[1], w - foot[0], h - foot[1]].map(|v| v / metre);
+        Some((out, Side { card, ..Side::of(self, eye) }))
+    }
+}
+
+/// An object that has its picture, without what the others hide of it, and its left upper corner.
+pub fn draw_skin(one: usize, blocks: &[Block], skins: &[Option<&Skin>], shades: &[Shade], eye: &Eye, size: [u32; 2], fine: bool) -> (RgbaImage, [u32; 2]) {
+    let nothing = (RgbaImage::new(1, 1), [0, 0]);
+    let Some(skin) = skins.get(one).copied().flatten() else { return nothing };
+    let Some((place, _)) = skin.place(&blocks[one], eye) else { return nothing };
+    let end = |v: f32, most: u32| v.clamp(0.0, most as f32) as u32;
+    let [l, t, r, b] = [end(place[0], size[0]), end(place[1], size[1]), end(place[2] + 1.0, size[0]), end(place[3] + 1.0, size[1])];
+    let w = r.saturating_sub(l).max(1);
+    let mut img = RgbaImage::new(w, b.saturating_sub(t).max(1));
+    let middle = eye.far(blocks[one].middle());
+    lines(&mut img, w as usize * 4, |y, line| {
+        for (x, pixel) in line.chunks_exact_mut(4).enumerate() {
+            let at = [(l as usize + x) as f32 + 0.5, (t as usize + y) as f32 + 0.5];
+            let [r, g, b, a] = skin.at(place, at);
+            if a < 0.004 {
+                continue;
+            }
+            let way = eye.way(at);
+            let own = blocks[one].hit(eye.at(), way);
+            let far = own.map_or(middle, |h| h.0);
+            if blocks.iter().enumerate().any(|(i, b)| i != one && b.hit(eye.at(), way).is_some_and(|h| h.0 < far * 0.995) && covers(i, blocks, skins, eye, at)) {
+                continue;
+            }
+            // The shadow of whoever sits on it.
+            let lit = own.filter(|_| fine).map_or(1.0, |(far, n)| {
+                let (lit, open) = light(add(eye.at(), mul(way, far)), n, shades, blocks);
+                mix(1.0, shaded(lit, open, n), 0.7)
+            });
+            pixel.copy_from_slice(&[r / a * lit, g / a * lit, b / a * lit, a].map(|v| (v * 255.0).round() as u8));
+        }
+    });
+    (img, [l, t])
+}
+
 /// How the light on an image differs from full light.
 fn shaded(lit: f32, open: f32, n: V) -> f32 {
     grey(lit, open, n) / grey(1.0, 1.0, n).max(0.01)
@@ -812,7 +995,8 @@ fn looks(fine: bool) -> &'static [[f32; 2]] {
 }
 
 /// One shape without what the others hide of it, and its left upper corner in the scene.
-pub fn draw_block(one: usize, blocks: &[Block], shades: &[Shade], paint: Option<&Paint>, eye: &Eye, size: [u32; 2], fine: bool) -> (RgbaImage, [u32; 2]) {
+#[allow(clippy::too_many_arguments)]
+pub fn draw_block(one: usize, blocks: &[Block], skins: &[Option<&Skin>], shades: &[Shade], paint: Option<&Paint>, eye: &Eye, size: [u32; 2], fine: bool) -> (RgbaImage, [u32; 2]) {
     let [l, t, r, b] = blocks[one].around(eye, size);
     let w = (r - l).max(1);
     let mut img = RgbaImage::new(w, (b - t).max(1));
@@ -822,9 +1006,10 @@ pub fn draw_block(one: usize, blocks: &[Block], shades: &[Shade], paint: Option<
             // The light is looked up once for each side that shows in a pixel.
             let mut known: Option<(V, (f32, f32))> = None;
             let all = looks(fine).iter().filter_map(|o| {
-                let way = eye.way([(l as usize + x) as f32 + o[0], (t as usize + y) as f32 + o[1]]);
+                let at = [(l as usize + x) as f32 + o[0], (t as usize + y) as f32 + o[1]];
+                let way = eye.way(at);
                 let (far, n) = blocks[one].hit(eye.at(), way)?;
-                if blocks.iter().enumerate().any(|(i, b)| i != one && b.hit(eye.at(), way).is_some_and(|h| h.0 < far)) {
+                if blocks.iter().enumerate().any(|(i, b)| i != one && b.hit(eye.at(), way).is_some_and(|h| h.0 < far) && covers(i, blocks, skins, eye, at)) {
                     return None;
                 }
                 let (lit, open) = match known {
@@ -943,7 +1128,7 @@ mod tests {
         let paint = Paint::new(img, [2.0, 1.0]);
         let wall = Block { solid: Solid { size: [2.0, 1.0, 0.1], turn: 25.0, ..Solid::new(Form::Wall) }, at: [0.0, 5.0], up: 0.0 };
         for eye in [EYE, EYE.orbit([0.0, 0.5, -5.0], 30.0, 5.0)] {
-            let (img, [l, t]) = draw_block(0, &[wall], &[], Some(&paint), &eye, [1664, 1248], true);
+            let (img, [l, t]) = draw_block(0, &[wall], &[], &[], Some(&paint), &eye, [1664, 1248], true);
             let on = |x: f32, y: f32| {
                 let p = eye.see(add(round([x, y, 0.05], 25.0), wall.middle()));
                 img.get_pixel(p[0] as u32 - l, p[1] as u32 - t).0
@@ -955,6 +1140,40 @@ mod tests {
         // Beyond its edge it is mirrored, and far away it is its mean.
         assert_eq!(paint.at([-0.3, 0.8], 0.001), paint.at([0.3, 0.8], 0.001));
         assert!((paint.at([0.3, 0.8], 50.0)[0] - paint.at([1.7, 0.2], 50.0)[0]).abs() < 0.01);
+    }
+
+    #[test]
+    fn an_object_keeps_its_picture_where_it_was() {
+        let seat = Block { solid: Solid { size: [1.5, 0.45, 0.5], turn: 12.0, ..Solid::new(Form::Box) }, at: [-0.9, 4.5], up: 0.0 };
+        let size = [1664, 1248];
+        let (img, side) = seat.alone(&EYE, [1376, 880]).unwrap();
+        // The model gave back the same, and its background was cut away.
+        let cut = RgbaImage::from_fn(img.width(), img.height(), |x, y| {
+            let [r, g, b] = img.get_pixel(x, y).0;
+            image::Rgba([r, g, b, if r == 225 { 0 } else { 255 }])
+        });
+        let skin = Skin::new(cut, side);
+        assert!(skin.fits(&seat, &EYE) && side.is_fine());
+        let (a, p) = draw_block(0, &[seat], &[], &[], None, &EYE, size, true);
+        let (b, q) = draw_skin(0, &[seat], &[Some(&skin)], &[], &EYE, size, true);
+        let mut wrong = 0;
+        for (x, y, v) in a.enumerate_pixels() {
+            let w = (x + p[0]).checked_sub(q[0]).zip((y + p[1]).checked_sub(q[1])).and_then(|(x, y)| b.get_pixel_checked(x, y)).map_or([0; 4], |p| p.0);
+            wrong += ((v.0[3] as i32 - w[3] as i32).abs() > 128 || v.0[3] == 255 && w[3] == 255 && (v.0[0] as i32 - w[0] as i32).abs() > 12) as u32;
+        }
+        assert!(wrong < a.width() * a.height() / 100, "{wrong}");
+        // Going around it is like turning it. It fits again after both.
+        let around = EYE.orbit(seat.middle(), 25.0, 0.0);
+        assert!(!skin.fits(&seat, &around));
+        assert!(skin.fits(&Block { solid: Solid { turn: 12.0 + 25.0, ..seat.solid }, ..seat }, &around));
+        // Nearer is only larger. Something else is not the same.
+        assert!(skin.fits(&seat, &EYE.nearer(seat.middle(), 1.1)));
+        assert!(!skin.fits(&Block { solid: Solid { size: [1.0, 0.45, 0.5], ..seat.solid }, ..seat }, &EYE));
+        // A wall behind it shows through its gaps.
+        let wall = Block { solid: Solid { size: [6.0, 3.0, 0.1], ..Solid::new(Form::Wall) }, at: [0.0, 6.0], up: 0.0 };
+        let empty = Skin::new(RgbaImage::new(64, 64), side);
+        let seen = |skins: &[Option<&Skin>]| draw_block(0, &[wall, seat], skins, &[], None, &EYE, size, false).0.pixels().filter(|p| p.0[3] > 0).count();
+        assert!(seen(&[None, Some(&empty)]) > seen(&[None, None]) + 10_000);
     }
 
     #[test]
@@ -997,7 +1216,7 @@ mod tests {
         assert!((on.touch(&EYE).1[1] - (950.0 - 0.45 * 300.0)).abs() < 0.2);
         let front = Block { at: [0.4, 4.0], ..one };
         let whole = |img: RgbaImage| img.pixels().filter(|p| p.0[3] > 128).count();
-        let (all, less) = (whole(alone.draw(false, &EYE, &[])), whole(alone.draw(false, &EYE, &[front])));
+        let (all, less) = (whole(alone.draw(false, &EYE, &[], &[])), whole(alone.draw(false, &EYE, &[front], &[])));
         assert!(less < all * 95 / 100 && less > all / 2, "{all} {less}");
         assert_eq!(floor(&EYE, &[one], EYE.see([0.4, 0.45, -5.0])).map(|v| (v * 100.0).round()), [40.0, 500.0]);
     }
@@ -1060,12 +1279,12 @@ mod tests {
         println!("{:?} with the ground", now.elapsed());
         image::imageops::overlay(&mut out, &ground, 0, 0);
         for i in 0..blocks.len() {
-            let (img, at) = draw_block(i, &blocks, &shades, None, &EYE, size, true);
+            let (img, at) = draw_block(i, &blocks, &[], &shades, None, &EYE, size, true);
             image::imageops::overlay(&mut out, &img, at[0] as i64, at[1] as i64);
         }
         println!("{:?} with the shapes", now.elapsed());
         for s in &shades {
-            let img = s.placed.draw(true, &EYE, &blocks);
+            let img = s.placed.draw(true, &EYE, &blocks, &[]);
             let (from, to, k) = s.placed.touch(&EYE);
             let side = (super::super::SIDE as f32 * k) as u32;
             let img = image::imageops::resize(&img, side, side, image::imageops::FilterType::Triangle);

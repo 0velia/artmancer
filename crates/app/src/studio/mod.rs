@@ -15,7 +15,7 @@ use cutout::{Person, Wanted};
 use eframe::egui::{
     self, Align, Align2, Color32, ColorImage, Context, CursorIcon, FontId, Key, Layout, Modifiers, PointerButton, Popup, Pos2, Rect, RichText, Sense, Stroke, TextureHandle, TextureOptions, UiBuilder, Vec2,
 };
-use figure::set::{Block, Eye, Form, Ground, Solid};
+use figure::set::{Block, Eye, Form, Ground, Side, Skin, Solid};
 use figure::{Figure, Grip, Joint};
 use image::{GrayImage, RgbImage, RgbaImage};
 use serde::{Deserialize, Serialize};
@@ -135,12 +135,13 @@ impl Lora {
 /// The words, the pictures and the LoRAs with their strengths.
 type Anew = (String, Vec<PathBuf>, Vec<(PathBuf, f64)>);
 
-/// What the model paints for one layer: an image for a wall or the ground, or what was behind
-/// something that is taken out of its picture.
+/// What the model paints for one layer: an image for a wall or the ground, a finished object, or
+/// what was behind something that is taken out of its picture.
 pub struct Fill {
     pub words: String,
     /// What it starts from, and where it paints.
-    pub from: Option<(PathBuf, Painted)>,
+    pub picture: Option<PathBuf>,
+    pub painted: Option<Painted>,
     pub size: Option<Size>,
 }
 
@@ -157,7 +158,35 @@ fn flat_of(l: &Layer, [w, h]: [f32; 2]) -> String {
     format!("{what}, seen flat and {from}. It fills the whole picture from edge to edge, and the picture shows {} by {} metres of it. Only this surface: {not}, nothing in front of it, no frame, no perspective. Soft, even light without shadows, sharp from corner to corner.", metres(w), metres(h))
 }
 
-/// As large as one good image is, in the shape of these metres.
+/// An image with nothing where the mask is black. Its edge loses the last of the background.
+fn without_back(img: &image::RgbImage, mask: &GrayImage) -> RgbaImage {
+    let (w, h) = img.dimensions();
+    let resized;
+    let mask = if mask.dimensions() == (w, h) { mask } else { resized = image::imageops::resize(mask, w, h, image::imageops::FilterType::Triangle); &resized };
+    // The model's own grey.
+    let back = img.get_pixel(w / 50, h / 50).0;
+    RgbaImage::from_fn(w, h, |x, y| {
+        let (p, a) = (img.get_pixel(x, y).0, mask.get_pixel(x, y).0[0]);
+        let clear = 1.0 - a as f32 / 255.0;
+        let [r, g, b] = if a > 250 { p } else { [0, 1, 2].map(|c| ((p[c] as f32 - back[c] as f32 * clear) / (1.0 - clear).max(0.05)).clamp(0.0, 255.0) as u8) };
+        image::Rgba([r, g, b, a])
+    })
+}
+
+/// How the grey shape becomes an object.
+fn object_of(what: &str, form: Form) -> String {
+    let what = what.trim().trim_end_matches('.');
+    let name = form.name().to_lowercase();
+    format!("Turn the grey {name} into {what} with its real material and details, at the same place, as large, and in the same perspective.{} It is the only thing in the picture. The background stays plain light grey, without a shadow. A sharp, detailed photo in soft, even light.", gone(what, &name))
+}
+
+/// Klein set a bench beside its box, which had become a block of concrete.
+fn gone(what: &str, name: &str) -> String {
+    let hard = ["stone", "concrete", "brick", "rock", "marble", "granite"].iter().any(|w| what.to_lowercase().contains(w));
+    format!(" It takes the place of the whole grey {name}: nothing of the {name} is left{}.", if hard { "" } else { ", neither as concrete nor as stone" })
+}
+
+/// As large as one good image is, in this shape.
 fn size_of([w, h]: [f32; 2]) -> Size {
     let k = (1.2e6 / (w * h)).sqrt();
     crate::sizes::custom((w * k) as u32, (h * k) as u32)
@@ -283,11 +312,12 @@ fn things(scene: &Scene) -> String {
         let what = l.who.trim().trim_end_matches('.');
         let place = place_of(scene, l);
         match (l.solid, l.ground) {
-            _ if l.is_painted() => {
+            _ if scene.is_finished(l) => {
                 let name = match (l.solid.map(|s| s.form), l.ground) {
                     (_, Some(_)) => "ground".to_string(),
                     (Some(Form::Area), _) => format!("area on the ground {place}"),
-                    _ => format!("wall {place}"),
+                    (Some(Form::Wall | Form::Panel), _) => format!("wall {place}"),
+                    _ => format!("object {place}"),
                 };
                 done.push(if what.is_empty() { format!("the {name}") } else { format!("the {name}, which is {what}") });
             }
@@ -296,14 +326,10 @@ fn things(scene: &Scene) -> String {
                     Form::Area => "area on the ground".to_string(),
                     form => form.name().to_lowercase(),
                 };
-                // Klein set a bench beside its box, which had become a block of concrete.
                 let whole = match solid.form {
                     _ if what.is_empty() => String::new(),
                     Form::Wall | Form::Panel | Form::Area => String::new(),
-                    _ => {
-                        let hard = ["stone", "concrete", "brick", "rock", "marble", "granite"].iter().any(|w| what.to_lowercase().contains(w));
-                        format!(" It takes the place of the whole grey {name}: nothing of the {name} is left{}.", if hard { "" } else { ", neither as concrete nor as stone" })
-                    }
+                    _ => gone(what, &name),
                 };
                 let what = if what.is_empty() { "whatever fits the scene there" } else { what };
                 grey.push(format!("The grey {name} {place} is {what}.{whole}"));
@@ -466,6 +492,9 @@ pub struct Studio {
     /// What the model should fill next, and the layer it does that for.
     fill: Option<Fill>,
     filling: Option<u64>,
+    /// The side a finished object is seen from, until its background is cut away.
+    side: Option<Side>,
+    dressing: Option<(u64, Side, Masks)>,
     /// Layers that wait for an image of their own.
     waiting: Vec<u64>,
     /// The layers only show who and what is in a new scene.
@@ -624,29 +653,52 @@ impl Studio {
 
     /// What is to be filled next, if something is.
     pub fn next_fill(&mut self) -> Option<Fill> {
-        while self.fill.is_none() && self.filling.is_none() && !self.waiting.is_empty() {
+        while self.fill.is_none() && self.filling.is_none() && self.dressing.is_none() && !self.waiting.is_empty() {
             let id = self.waiting.remove(0);
-            let Some(l) = self.scene.layer(id) else { continue };
-            if let Some(metres) = l.plane().filter(|_| !l.who.trim().is_empty()) {
-                self.fill = Some(Fill { words: flat_of(l, metres), from: None, size: Some(size_of(metres)) });
+            let Some(l) = self.scene.layer(id).filter(|l| !l.who.trim().is_empty()) else { continue };
+            if let Some(metres) = l.plane() {
+                self.fill = Some(Fill { words: flat_of(l, metres), picture: None, painted: None, size: Some(size_of(metres)) });
                 self.filling = Some(id);
+            } else if let Some(solid) = l.solid {
+                match self.alone(id) {
+                    Ok((picture, side, size)) => {
+                        self.fill = Some(Fill { words: object_of(&l.who, solid.form), picture: Some(picture), painted: None, size: Some(size) });
+                        (self.filling, self.side) = (Some(id), Some(side));
+                    }
+                    Err(e) => self.problem = Some(e),
+                }
             }
         }
         self.fill.take()
     }
 
-    /// The walls and the ground that are described and still grey.
+    /// A grey object on its own, as the camera of the image sees it.
+    fn alone(&self, id: u64) -> Result<(PathBuf, Side, Size), String> {
+        let scene = self.scene.as_shot();
+        let block = scene.block(id).ok_or("It is hidden.")?;
+        let near = "The camera is too close to it, or inside of it.";
+        let [l, t, r, b] = block.room(&scene.eye).ok_or(near)?;
+        let size = size_of([r - l, b - t]);
+        let (img, side) = block.alone(&scene.eye, [size.w, size.h]).ok_or(near)?;
+        let file = store::home().join("user/scene-object.png");
+        std::fs::create_dir_all(store::home().join("user")).map_err(|e| e.to_string())?;
+        store::write_png(&file, &img, size.w, size.h, "", "", "").map_err(|e| format!("The image could not be written: {e}"))?;
+        Ok((file, side, size))
+    }
+
+    /// The walls, the ground and the objects that are described and still grey.
     fn grey(&self) -> Vec<u64> {
-        self.scene.layers.iter().filter(|l| l.shown && l.plane().is_some() && !l.is_painted() && !l.who.trim().is_empty() && !matches!(l.ground, Some(Ground::Lines | Ground::Shadows))).map(|l| l.id).collect()
+        let scene = self.scene.as_shot();
+        scene.layers.iter().filter(|l| l.shown && (l.plane().is_some() || l.solid.is_some()) && !scene.is_finished(l) && !l.who.trim().is_empty() && !matches!(l.ground, Some(Ground::Lines | Ground::Shadows))).map(|l| l.id).collect()
     }
 
     fn is_waiting(&self, id: u64) -> bool {
-        self.filling == Some(id) || self.waiting.contains(&id)
+        self.filling == Some(id) || self.dressing.as_ref().is_some_and(|d| d.0 == id) || self.waiting.contains(&id)
     }
 
     /// The last image did not come.
     pub fn failed(&mut self) {
-        (self.filling, self.fill) = (None, None);
+        (self.filling, self.fill, self.side) = (None, None, None);
         self.waiting.clear();
     }
 
@@ -672,7 +724,7 @@ impl Studio {
             let whole = if mask.dimensions() == (w, h) { mask } else { image::imageops::resize(&mask, w, h, image::imageops::FilterType::Triangle) };
             self.picked = self.scene.lift(id, &whole).or(self.picked);
         }
-        self.fill = Some(Fill { words: FILL.into(), from: Some((file, Painted { mask: Mask(hole), soft: 5.0, close: true, alone: false })), size: None });
+        self.fill = Some(Fill { words: FILL.into(), picture: Some(file), painted: Some(Painted { mask: Mask(hole), soft: 5.0, close: true, alone: false }), size: None });
         self.filling = Some(id);
     }
 
@@ -685,9 +737,15 @@ impl Studio {
         Ok(file)
     }
 
-    pub fn made(&mut self, texture: TextureHandle, file: Option<PathBuf>) {
+    pub fn made(&mut self, ctx: &Context, texture: TextureHandle, file: Option<PathBuf>) {
         if let Some(id) = self.filling.take() {
-            match (file.ok_or("it was not saved".to_string()).and_then(|f| gallery::open(&f).map_err(|e| e.to_string())), self.scene.layer_mut(id)) {
+            let side = self.side.take();
+            let img = file.ok_or("it was not saved".to_string()).and_then(|f| gallery::open(&f).map_err(|e| e.to_string()));
+            if let (Some(side), Ok(img)) = (side, &img) {
+                self.dressing = Some((id, side, Masks::things(ctx, img.to_rgb8())));
+                return;
+            }
+            match (img, self.scene.layer_mut(id)) {
                 (Ok(img), Some(l)) => match l.plane() {
                     Some(metres) => l.cover(Some(img.into_rgb8()), metres),
                     None => l.repaint(&img.into_rgb8()),
@@ -784,6 +842,7 @@ impl Studio {
             }
         }
         self.tend_finder(ctx);
+        self.tend_dressing(ctx);
         self.tend_poses(ctx);
         if let Some((id, mut painter, why)) = self.painter.take() {
             if painter.show(ctx) {
@@ -811,6 +870,30 @@ impl Studio {
             }
         }
         self.settle(ctx);
+    }
+
+    /// A finished object loses its plain background and goes where its grey shape is.
+    fn tend_dressing(&mut self, ctx: &Context) {
+        let Some((id, side, finder)) = &mut self.dressing else { return };
+        let (id, side) = (*id, *side);
+        let (found, done) = finder.tend(ctx).unwrap_or_else(|e| {
+            self.problem = Some(e);
+            (Vec::new(), true)
+        });
+        if done {
+            self.dressing = None;
+        }
+        for (img, mask) in found {
+            match mask {
+                Ok(Some(mask)) => {
+                    if let Some(l) = self.scene.layer_mut(id) {
+                        l.dress(Some(Skin::new(without_back(&img, &mask), side)));
+                    }
+                }
+                Ok(None) => self.problem = Some("There was nothing in the new image. Render it again, or say it in other words.".into()),
+                Err(e) => self.problem = Some(e),
+            }
+        }
     }
 
     fn tend_finder(&mut self, ctx: &Context) {
@@ -1397,7 +1480,7 @@ impl Studio {
         let below = match self.picked.and_then(|id| self.scene.layer(id)) {
             Some(l) if l.figure.is_some() => 540.0,
             Some(l) if l.ground.is_some() => 290.0,
-            Some(l) if l.solid.is_some() => 370.0,
+            Some(l) if l.solid.is_some() => 390.0,
             Some(_) => 284.0,
             None => 0.0,
         };
@@ -1414,6 +1497,8 @@ impl Studio {
         let (mut rough, mut photo, mut people, mut stand) = (false, false, false, false);
         let free = self.poses.is_none();
         let waits = self.is_waiting(l_id);
+        let aside = self.scene.shot.is_some();
+        let fits = self.scene.layer(l_id).is_some_and(|l| self.scene.is_finished(l));
         let grey = self.grey();
         let Some(l) = self.scene.layer_mut(l_id) else { return };
         let mut render = None;
@@ -1422,8 +1507,8 @@ impl Studio {
             if l.figure.is_none() {
                 description(ui, l);
             }
-            if l.plane().is_some() {
-                render = surface(ui, l, waits, grey.iter().filter(|g| **g != l.id).count());
+            if l.plane().is_some() || l.solid.is_some() {
+                render = surface(ui, l, waits, fits, aside, grey.iter().filter(|g| **g != l.id).count());
             }
             if l.ground.is_some() {
                 return ground_choices(ui, l, &mut eye, size);
@@ -2237,7 +2322,11 @@ impl Studio {
                             l.cover(Some(img.into_rgb8()), metres);
                         }
                     }
-                    self.picked = Some(wall);
+                    let done = self.alone(seat);
+                    if let (Ok((_, side, _)), Some(img)) = (done, std::env::var("APP_DEMO_OBJECT").ok().and_then(|f| gallery::open(Path::new(&f)).ok())) {
+                        self.scene.layer_mut(seat).expect("just added").dress(Some(Skin::new(img.into_rgba8(), side)));
+                    }
+                    self.picked = Some(seat);
                 }
                 "studio-ground" => self.picked = Some(ground),
                 "studio-pen" => self.pen = Some((Form::Panel, vec![[200.0, 420.0], [620.0, 560.0], [620.0, 860.0]])),
@@ -2281,7 +2370,9 @@ fn choice(ui: &mut egui::Ui, name: &str, inside: impl FnOnce(&mut egui::Ui)) {
 
 fn slide(ui: &mut egui::Ui, name: &str, slider: egui::Slider, hint: &str) {
     choice(ui, name, |ui| {
-        ui.spacing_mut().slider_width = ui.available_width() - 66.0;
+        // All numbers in boxes of the same width, or each row would push the next one out.
+        ui.spacing_mut().interact_size.x = 72.0;
+        ui.spacing_mut().slider_width = ui.available_width() - 72.0 - ui.spacing().item_spacing.x;
         rail(ui, slider).on_hover_text(hint);
     });
 }
@@ -2309,7 +2400,7 @@ enum Surface {
 }
 
 /// An image for a wall or the ground, made on its own. It stays the same from every side.
-fn surface(ui: &mut egui::Ui, l: &mut Layer, waits: bool, others: usize) -> Option<Surface> {
+fn surface(ui: &mut egui::Ui, l: &mut Layer, waits: bool, fits: bool, aside: bool, others: usize) -> Option<Surface> {
     let mut asked = None;
     ui.add_space(4.0);
     ui.horizontal(|ui| {
@@ -2318,16 +2409,17 @@ fn surface(ui: &mut egui::Ui, l: &mut Layer, waits: bool, others: usize) -> Opti
             ui.label(theme::muted("Its image is being made"));
             return;
         }
-        let painted = l.is_painted();
+        let painted = l.is_painted() || l.skin.is_some();
+        let object = l.is_object();
         let said = !l.who.trim().is_empty();
-        let hint = "Makes an image of only this surface and lays it on in 3D. It stays the same from every angle, and the last image only has to light it.";
+        let hint = if object { "Makes only this object, from where the camera of your image stands, and puts it in its place. Try again until you like it. If you turn it or go around it, it is grey until you render it for the new side." } else { "Makes an image of only this surface and lays it on in 3D. It stays the same from every angle, and the last image only has to light it." };
         if ui.add_enabled(said, egui::Button::new(if painted { "Render again" } else { "Render" })).on_hover_text(hint).on_disabled_hover_text("Say what it is first").clicked() {
             asked = Some(Surface::This);
         }
-        if others > 0 && ui.add_enabled(said, egui::Button::new(format!("And {others} more"))).on_hover_text("Also the other walls and the ground, if you said what they are and they are still grey").clicked() {
+        if others > 0 && ui.add_enabled(said, egui::Button::new(format!("And {others} more"))).on_hover_text("Also everything else that you described and that is still grey: walls, the ground and objects").clicked() {
             asked = Some(Surface::All);
         }
-        if ui.button("Image…").on_hover_text("Your own picture of a surface, like a photo of a wall or a floor, taken straight on").clicked() {
+        if !object && ui.button("Image…").on_hover_text("Your own picture of a surface, like a photo of a wall or a floor, taken straight on").clicked() {
             let file = rfd::FileDialog::new().set_title("A picture of a surface").add_filter("Image", &["png", "jpg", "jpeg", "webp"]).pick_file();
             if let (Some(img), Some([w, h])) = (file.and_then(|f| gallery::open(&f).ok()), l.plane()) {
                 let img = image::DynamicImage::ImageRgba8(scene::at_most(img.into_rgba8(), 2048)).into_rgb8();
@@ -2338,8 +2430,13 @@ fn surface(ui: &mut egui::Ui, l: &mut Layer, waits: bool, others: usize) -> Opti
         }
         if painted && ui.button("Grey").on_hover_text("Takes its image off").clicked() {
             l.cover(None, [1.0; 2]);
+            l.dress(None);
         }
     });
+    if l.skin.is_some() && !fits && !waits {
+        let words = if aside { "Its image only fits the side that your shot sees. It is still there." } else { "Its image was made for another side. Turn it back, or render it again." };
+        ui.label(theme::muted(words));
+    }
     asked
 }
 
@@ -2743,7 +2840,7 @@ mod tests {
         let id = s.scene.add("P".into(), picture);
         s.take_out(id, mask, true);
         let fill = s.next_fill().expect("a hole");
-        let (from, painted) = fill.from.expect("a picture with a hole");
+        let (from, painted) = (fill.picture.expect("a picture with a hole"), fill.painted.expect("the hole"));
         std::fs::copy(&from, format!("{file}.hole.png")).unwrap();
         painted.mask.0.save(format!("{file}.mask.png")).unwrap();
         println!("{}\nsoft {}, close {}, alone {}", fill.words, painted.soft, painted.close, painted.alone);
@@ -2846,12 +2943,12 @@ mod tests {
         let texture = || ctx.load_texture("t", egui::ColorImage::example(), egui::TextureOptions::LINEAR);
         for id in &ids[..2] {
             let fill = s.next_fill().expect("a wall");
-            assert!(fill.from.is_none() && fill.words.starts_with("An old brick wall, seen flat and straight from the front.") && fill.words.contains("4 by 2 metres"), "{}", fill.words);
+            assert!(fill.picture.is_none() && fill.words.starts_with("An old brick wall, seen flat and straight from the front.") && fill.words.contains("4 by 2 metres"), "{}", fill.words);
             let size = fill.size.unwrap();
             assert!((size.w as f32 / size.h as f32 - 2.0).abs() < 0.1);
             // Only one at a time.
             assert!(s.next_fill().is_none() && s.is_waiting(*id));
-            s.made(texture(), Some(file.clone()));
+            s.made(&ctx, texture(), Some(file.clone()));
         }
         // Nobody said what the third one is.
         assert!(s.next_fill().is_none() && s.grey().is_empty());
@@ -2875,6 +2972,44 @@ mod tests {
         assert!(s.next_fill().is_some());
         s.failed();
         assert!(s.next_fill().is_none());
+    }
+
+    #[test]
+    fn an_object_is_finished_for_one_side() {
+        let mut s = Studio::default();
+        let id = s.scene.add_solid(Solid { size: [1.5, 0.45, 0.5], ..Solid::new(Form::Box) }, Some([0.0, 5.0]));
+        s.scene.layer_mut(id).unwrap().who = "an old park bench.".into();
+        assert_eq!(s.grey(), [id]);
+        let scene = s.scene.as_shot();
+        let block = scene.block(id).unwrap();
+        let [l, t, r, b] = block.room(&scene.eye).unwrap();
+        let size = size_of([r - l, b - t]);
+        let (img, side) = block.alone(&scene.eye, [size.w, size.h]).unwrap();
+        let mask = GrayImage::from_fn(img.width(), img.height(), |x, y| image::Luma([if img.get_pixel(x, y).0[0] < 220 { 255 } else { 0 }]));
+        let red = image::RgbImage::from_pixel(img.width(), img.height(), image::Rgb([200, 30, 30]));
+        s.scene.layer_mut(id).unwrap().dress(Some(Skin::new(without_back(&red, &mask), side)));
+        s.scene.arrange(true);
+        let is_red = |s: &Scene| s.layer(id).unwrap().picture.pixels().any(|p| p.0[3] > 200 && p.0[0] > 100 && p.0[1] < 60);
+        assert!(is_red(&s.scene) && s.grey().is_empty());
+        let words = things(&s.scene);
+        assert!(words.contains("the object in the middle, which is an old park bench") && !words.contains("grey"), "{words}");
+        assert!(object_of("an old park bench.", Form::Box).starts_with("Turn the grey box into an old park bench with its real"));
+        for ending in ["scene", "json"] {
+            let file = std::env::temp_dir().join(format!("artmancer-bench-{}.{ending}", std::process::id()));
+            if ending == "json" { s.scene.save_json(&file) } else { s.scene.save(&file) }.unwrap();
+            let new = Scene::open(&file).unwrap();
+            assert!(new.layers.iter().any(|l| l.skin.is_some() && new.is_finished(l)));
+            let _ = (std::fs::remove_file(&file), std::fs::remove_dir_all(file.with_file_name(format!("{} images", file.file_stem().unwrap().to_string_lossy()))));
+        }
+        // From another side it is grey, and back again it is there.
+        let (middle, _) = s.scene.center();
+        s.scene.look(s.scene.eye.orbit(middle, 40.0, 10.0));
+        s.scene.arrange(true);
+        assert!(!is_red(&s.scene) && s.grey().is_empty());
+        s.shot();
+        assert!(is_red(&s.scene));
+        s.scene.layer_mut(id).unwrap().solid.as_mut().unwrap().turn += 30.0;
+        assert_eq!(s.grey(), [id]);
     }
 
     #[test]
