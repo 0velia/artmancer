@@ -678,9 +678,13 @@ fn stand_in(picture: &RgbImage, bare: &GrayImage, head: Option<&GrayImage>, peop
     let rows: Vec<u32> = head.enumerate_pixels().filter(|p| p.2.0[0] > 100).map(|p| p.1).collect();
     let high = rows.iter().max().zip(rows.iter().min()).map_or(0, |(b, t)| b - t);
     // Loose hair and soft edges, too.
-    let sharp = |m: &GrayImage| GrayImage::from_fn(w, h, |x, y| image::Luma([if m.get_pixel(x, y).0[0] > 60 { 255 } else { 0 }]));
-    let head = scene::grown(&sharp(head), (high as f32 * 0.05).round() as i64);
-    let bare = scene::grown(&sharp(bare), (h as f32 * 0.004).round() as i64);
+    let sharp = |m: &GrayImage, least: u8| GrayImage::from_fn(w, h, |x, y| image::Luma([if m.get_pixel(x, y).0[0] > least { 255 } else { 0 }]));
+    let head = scene::grown(&sharp(head, 60), (high as f32 * 0.05).round() as i64);
+    // Never on the clothes: a grey edge there became a grey hem in the new image.
+    let mut dressed = sharp(bare, 150);
+    image::imageops::invert(&mut dressed);
+    let mut bare = scene::grown(&dressed, (h as f32 * 0.003).round() as i64);
+    image::imageops::invert(&mut bare);
     let mut out = RgbaImage::from_fn(w, h, |x, y| image::Rgba([head.get_pixel(x, y).0[0], bare.get_pixel(x, y).0[0], 0, 0]));
     let mut scene = Scene::default();
     scene.size = Size { w, h };
