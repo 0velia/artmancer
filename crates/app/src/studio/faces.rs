@@ -24,6 +24,8 @@ use crate::{gallery, icons, store, theme};
 
 /// As many faces as fit beside each other, and as anybody can still tell apart.
 const MOST: usize = 4;
+/// Without it, Qwen Image makes faces that look airbrushed.
+const SKIN: &str = "A sharp, unretouched photo with real skin: visible pores, fine lines, tiny hairs, small spots and uneven colour, no smoothing and no blur.";
 const SIZE: Size = Size { w: 832, h: 1216 };
 /// Of a face that is made again from the front.
 const HEADSHOT: Size = Size { w: 1024, h: 1280 };
@@ -81,13 +83,13 @@ impl Dish {
             None => ("person", "their"),
         };
         let how = match self {
-            Dish::Portrait => return format!("A photo portrait of the {who} in <image_1>, frontal close-up, natural skin, soft daylight"),
+            Dish::Portrait => return format!("A photo portrait of the {who} in <image_1>, frontal close-up, soft daylight. The face may be put together from parts: make one real face of it, with a natural hairline and eyebrows that grow out of the skin. {SKIN}"),
             Dish::Front => "head and shoulders, seen exactly from the front, looking into the camera".to_string(),
             Dish::Turned => format!("head and shoulders, {their} head turned to a three-quarter view toward the left side of the picture"),
-            Dish::Profile => format!("head and shoulders, a full side profile, {their} nose pointing to the right side of the picture, only one eye visible"),
+            Dish::Profile => format!("head and shoulders, a strict side profile: the camera stands exactly beside {their} shoulder and sees one half of the face, one eye, one eyebrow and one ear, the forehead, the nose, the lips and the chin as one outline against the background, {their} nose pointing to the right side of the picture"),
             Dish::Half => format!("half-body from the hips up, standing with {their} arms at the sides, facing the camera"),
         };
-        format!("A photo of the {who} in <image_1>, {how}, wearing a plain grey t-shirt, the same hair, neutral expression, natural skin, soft light, plain light grey background")
+        format!("A photo of the {who} in <image_1>, {how}, wearing a plain grey t-shirt, the same hair, neutral expression, soft light, an empty light grey background without letters or objects. {SKIN}")
     }
 }
 
@@ -1101,5 +1103,6 @@ mod tests {
         let words = Dish::Turned.words(Some(Whom::Man));
         assert!(words.starts_with("A photo of the man in <image_1>, head and shoulders, his head turned"), "{words}");
         assert!(Dish::Portrait.words(None).contains("the person in <image_1>"));
+        assert!([Dish::Portrait, Dish::Front, Dish::Turned, Dish::Profile, Dish::Half].iter().all(|d| d.words(None).ends_with(SKIN)));
     }
 }
