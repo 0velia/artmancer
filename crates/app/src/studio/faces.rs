@@ -85,11 +85,11 @@ impl Dish {
         let how = match self {
             Dish::Portrait => return format!("A photo portrait of the {who} in <image_1>, frontal close-up, soft daylight. The face may be put together from parts: make one real face of it, with a natural hairline and eyebrows that grow out of the skin. {SKIN}"),
             Dish::Front => "head and shoulders, seen exactly from the front, looking into the camera".to_string(),
-            Dish::Turned => format!("head and shoulders, {their} head turned to a three-quarter view toward the left side of the picture"),
+            Dish::Turned => format!("head and shoulders, {their} head turned to a three-quarter view toward the left side of the picture, clearly turned away from the camera by 45 degrees, so that the far ear is hidden and the far cheek is narrow"),
             Dish::Profile => format!("head and shoulders, a strict side profile: the camera stands exactly beside {their} shoulder and sees one half of the face, one eye, one eyebrow and one ear, the forehead, the nose, the lips and the chin as one outline against the background, {their} nose pointing to the right side of the picture"),
             Dish::Half => format!("half-body from the hips up, standing with {their} arms at the sides, facing the camera"),
         };
-        format!("A photo of the {who} in <image_1>, {how}, wearing a plain grey t-shirt, the same hair, neutral expression, soft light, an empty light grey background without letters or objects. {SKIN}")
+        format!("A photo of the {who} in <image_1>, {how}, wearing a plain grey t-shirt, the same hair, no jewellery that isn't in <image_1>, neutral expression, soft light, an empty light grey background without letters or objects. {SKIN}")
     }
 }
 
@@ -143,6 +143,10 @@ pub struct Table {
     /// Which one is shown large. `None` is the face as it was put together.
     big: Option<Dish>,
     family: Option<Family>,
+    /// The portrait on plain grey, for the other angles, and the search for whoever is in it. Its
+    /// key is the portrait. Whatever was behind them came along into every angle.
+    plain: Option<(Arc<RgbImage>, RgbImage)>,
+    clearing: Option<(Arc<RgbImage>, Masks)>,
     /// Finds the face and hair in the first picture, before the RefMod is saved.
     mask: Option<Masks>,
     /// Ready for the shelf.
@@ -308,6 +312,7 @@ impl Table {
         self.tend_faced(ctx);
         self.tend_mix(ctx);
         self.tend_mask(ctx);
+        self.tend_plain(ctx);
         if let Some(done) = self.saving.as_ref().and_then(|s| s.try_recv().ok()) {
             self.saving = None;
             match done {
@@ -446,6 +451,28 @@ impl Table {
         self.mixed.as_ref().is_some_and(|m| m.0 == self.change)
     }
 
+    fn tend_plain(&mut self, ctx: &Context) {
+        if self.clearing.is_none() && self.queue.first().is_some_and(|d| *d != Dish::Portrait) {
+            let portrait = self.dishes.get(&Dish::Portrait).map(|c| c.picture.clone());
+            if let Some(p) = portrait.filter(|p| self.plain.as_ref().is_none_or(|(of, _)| !Arc::ptr_eq(of, p))) {
+                self.clearing = Some((p.clone(), Masks::start(ctx, vec![(*p).clone()], Wanted::People, true)));
+            }
+        }
+        let Some((of, finder)) = &mut self.clearing else { return };
+        let mask = match finder.tend(ctx) {
+            Ok((found, false)) if found.is_empty() => return,
+            Ok((found, _)) => found.into_iter().next().and_then(|f| f.1.ok()).flatten(),
+            Err(e) => {
+                store::log(&format!("the new face keeps its background: {e}"));
+                None
+            }
+        };
+        // Better with the old background than not at all.
+        let new = mask.map_or_else(|| (**of).clone(), |m| on_plain(of, &m));
+        self.plain = Some((of.clone(), new));
+        self.clearing = None;
+    }
+
     /// The first picture shows who it is. Its clothes and background shall not.
     fn tend_mask(&mut self, ctx: &Context) {
         let Some(finder) = &mut self.mask else { return };
@@ -506,7 +533,11 @@ impl Table {
             self.portrait_of = self.change;
             self.mixed.as_ref().map(|m| m.1.picture.clone())
         } else {
-            self.dishes.get(&Dish::Portrait).map(|d| d.picture.clone())
+            match (self.dishes.get(&Dish::Portrait), &self.plain) {
+                (Some(d), Some((of, plain))) if Arc::ptr_eq(of, &d.picture) => Some(Arc::new(plain.clone())),
+                (Some(_), _) => return None,
+                (None, _) => None,
+            }
         };
         self.queue.remove(0);
         let file = match picture.ok_or("There is no face yet.".to_string()).and_then(|p| hand_over(&p)) {
@@ -980,6 +1011,15 @@ fn read(from: impl Read + Seek, file: PathBuf) -> Result<Opened, String> {
 }
 
 /// Writes a picture where the model finds it.
+/// Somebody without what is behind them.
+fn on_plain(picture: &RgbImage, mask: &image::GrayImage) -> RgbImage {
+    const GREY: f32 = 205.0;
+    RgbImage::from_fn(picture.width(), picture.height(), |x, y| {
+        let much = mask.get_pixel(x, y).0[0] as f32 / 255.0;
+        image::Rgb(picture.get_pixel(x, y).0.map(|v| (GREY + (v as f32 - GREY) * much).round() as u8))
+    })
+}
+
 fn hand_over(p: &RgbImage) -> Result<PathBuf, String> {
     let file = store::home().join("user/new-face.png");
     let done = std::fs::create_dir_all(store::home().join("user")).map_err(|e| e.to_string()).and_then(|()| store::write_png(&file, p, p.width(), p.height(), "", "", "").map_err(|e| e.to_string()));
@@ -1096,6 +1136,21 @@ mod tests {
         t.failed();
         assert!(t.next().is_none() && t.big.is_none() && t.dishes.len() == 1);
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn nothing_from_behind_comes_along() {
+        let picture = RgbImage::from_pixel(4, 2, image::Rgb([10, 20, 30]));
+        let mask = image::GrayImage::from_fn(4, 2, |x, _| image::Luma([if x < 2 { 255 } else { 0 }]));
+        let new = on_plain(&picture, &mask);
+        assert_eq!((new.get_pixel(0, 0).0, new.get_pixel(3, 1).0), ([10, 20, 30], [205; 3]));
+        // The other angles wait until that is done.
+        let ctx = Context::default();
+        let mut t = Table { queue: vec![Dish::Front], ..Table::default() };
+        t.dishes.insert(Dish::Portrait, Cooked::new(&ctx, picture.clone()));
+        assert!(t.next().is_none() && t.queue.len() == 1);
+        t.plain = Some((t.dishes[&Dish::Portrait].picture.clone(), new));
+        assert!(t.next().is_some_and(|f| f.words.contains("exactly from the front")) && t.queue.is_empty());
     }
 
     #[test]
