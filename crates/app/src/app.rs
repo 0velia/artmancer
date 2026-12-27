@@ -193,7 +193,13 @@ pub struct App {
     /// The image that is being made comes from Studio.
     blending: bool,
     /// What follows on the image of the scene.
-    casting: VecDeque<(bool, Order)>,
+    casting: VecDeque<(Step, Order)>,
+    /// The trigger words in the files of LoRAs, each read once.
+    own_triggers: std::cell::RefCell<BTreeMap<PathBuf, Option<String>>>,
+    /// The last scene of Studio with all of its people, before any style.
+    composed: Option<PathBuf>,
+    /// What is made there now is a finished image, and not a step on the way.
+    studio_last: bool,
     info: Option<Info>,
     /// The texts for whoever writes the prompts.
     tasks: Tasks,
@@ -315,6 +321,9 @@ impl App {
             studio: Studio::default(),
             blending: false,
             casting: VecDeque::new(),
+            own_triggers: Default::default(),
+            composed: None,
+            studio_last: true,
             info: None,
             tasks,
             naming: None,
@@ -1183,6 +1192,11 @@ impl App {
         self.worker.start_job(Job::Picture(order));
     }
 
+    /// The user's own words for a LoRA, or those that its file brings.
+    fn trigger_of(&self, lora: &PathBuf) -> Option<String> {
+        self.settings.lora_triggers.get(lora).cloned().or_else(|| self.own_triggers.borrow_mut().entry(lora.clone()).or_insert_with(|| refmods::trigger_in(lora)).clone())
+    }
+
     /// The models for Studio that are ready. Klein is the best at giving people the light of
     /// their new place.
     fn blend_with(&self) -> studio::Blend {
@@ -1200,6 +1214,7 @@ impl App {
             light: self.settings.studio_light,
             styles: self.settings.studio_styles.iter().filter_map(|(id, strength)| self.library.called(id).map(|s| studio::Styled { name: &s.name, words: s.look().trim_end_matches(['.', ',', ' ']).into(), strength: *strength })).collect(),
             mix: self.settings.studio_mix,
+            larger: self.capabilities().upscale.then(|| (self.settings.studio_upscale, self.upscale_by(self.times()).map(|u| u.times))),
             styling: self.studio_drawer == Some(Drawer::Styles),
             refmods: self.refmods.shelf.all.clone(),
             loras: Vec::new(),
@@ -1214,7 +1229,7 @@ impl App {
             ready,
         };
         if let Some(family) = with.family.filter(|f| family_supports_lora(self.active_backend_kind(), *f)) {
-            with.loras = self.found.all(family.lora()).iter().map(|p| studio::Lora { path: p.clone(), name: models::name(p), triggers: self.settings.lora_triggers.get(p).map(|t| each_trigger(t)).unwrap_or_default() }).collect();
+            with.loras = self.found.all(family.lora()).iter().map(|p| studio::Lora { path: p.clone(), name: models::name(p), triggers: self.trigger_of(p).map(|t| each_trigger(&t)).unwrap_or_default() }).collect();
         }
         with
     }
@@ -1233,6 +1248,14 @@ impl App {
             })
         } else {
             order.prompt = self.studio.wish(order.family, with.light, &with.refmods);
+            // Alone in the scene, nobody else can turn into them.
+            if let Some((lora, triggers)) = self.studio.only_lora(&with.loras) {
+                if !triggers.is_empty() {
+                    order.prompt += &format!(" The person is {triggers}.");
+                }
+                order.loras.retain(|l| l.0 != lora.0);
+                order.loras.push(lora);
+            }
             // Changing a part of an image needs our own engine.
             let roles = if self.has_own_engine() { self.studio.roles(&with.refmods, &with.loras) } else { Ok(Vec::new()) };
             self.studio.flat(with.light).and_then(|f| {
@@ -1247,18 +1270,47 @@ impl App {
                 return;
             }
         };
-        // Each style with the same seed, so that nothing but the style differs.
+        // Everything is put together first, and then everybody becomes who they are. A style on the
+        // way made RefMods and LoRAs weak.
         self.casting.clear();
-        for looks in with.takes() {
-            let styled = |order: Order| Order { prompt: studio::in_style(&order.prompt, looks), style: looks.first().map(|l| l.name), look: looks.iter().map(|l| (l.words.clone(), l.strength)).collect(), ..order };
-            self.casting.push_back((true, styled(order.clone())));
-            // The image to change is there once the one before is done.
-            for r in &roles {
-                let loras = order.loras.iter().filter(|l| r.lora.as_ref().is_none_or(|own| own.0 != l.0)).cloned().chain(r.lora.clone()).collect();
-                self.casting.push_back((false, Order { prompt: studio::in_same_style(&r.words, looks), style: looks.first().map(|l| l.name), edit: r.pictures.clone(), painted: Some(r.painted.clone()), loras, ..order.clone() }));
+        self.composed = None;
+        self.casting.push_back((Step::Scene, order.clone()));
+        // The image to change is there once the one before is done.
+        for r in roles {
+            let loras = order.loras.iter().filter(|l| r.lora.as_ref().is_none_or(|own| own.0 != l.0)).cloned().chain(r.lora.clone()).collect();
+            self.casting.push_back((Step::Person, Order { prompt: r.words, edit: r.pictures, painted: Some(r.painted), loras, ..order.clone() }));
+        }
+        self.add_styles(&order, &with);
+        let Some((_, first)) = self.casting.pop_front() else { return };
+        self.start_studio(first);
+    }
+
+    /// One more step for each style, on the same finished scene and with the same seed, so that
+    /// nothing but the style differs. The upscaler comes at the very end.
+    fn add_styles(&mut self, order: &Order, with: &studio::Blend) {
+        for looks in with.takes().into_iter().filter(|l| !l.is_empty()) {
+            let look = looks.iter().map(|l| (l.words.clone(), l.strength)).collect();
+            // With the noise of the scene, parts of it would stay as they were.
+            let seed = (order.seed as u32).wrapping_add(1).into();
+            self.casting.push_back((Step::Style, Order { prompt: studio::restyled(looks), style: looks.first().map(|l| l.name), look, seed, edit: Vec::new(), painted: None, ..order.clone() }));
+        }
+        if self.settings.studio_upscale {
+            match self.upscale_by(self.times()).filter(|_| self.capabilities().upscale) {
+                Some(how) => finished_ones(&mut self.casting, |order| order.upscale = Some(how.clone())),
+                None => self.notice = Some("Not upscaled, because the upscaler was not found. Settings can download it.".into()),
             }
         }
-        let Some((_, first)) = self.casting.pop_front() else { return };
+    }
+
+    /// The styles for a scene that is finished already.
+    fn style_made(&mut self, made: PathBuf) {
+        let with = self.blend_with();
+        let Some(order) = self.studio_order(&with) else { return };
+        self.casting.clear();
+        self.add_styles(&order, &with);
+        let Some((_, mut first)) = self.casting.pop_front() else { return };
+        // Not on top of the last style.
+        first.edit = vec![self.composed.get_or_insert(made).clone()];
         self.start_studio(first);
     }
 
@@ -1285,7 +1337,9 @@ impl App {
     fn start_studio(&mut self, order: Order) {
         (self.order, self.turn) = (None, (1, 1 + self.casting.len() as u32));
         // Only the last image of each style goes into the strip.
-        self.batch.begin(1 + self.casting.iter().filter(|c| c.0).count() as u32);
+        let styles = self.casting.iter().filter(|c| c.0 == Step::Style).count() as u32 + u32::from(order.style.is_some());
+        self.studio_last = order.style.is_some() || self.casting.is_empty();
+        self.batch.begin(styles.max(1));
         self.studio_look = order.style;
         self.studio.begin();
         self.blending = true;
@@ -1347,10 +1401,13 @@ impl App {
     /// The next mannequin of the scene becomes the character of its RefMod, in this image, or
     /// the scene is made again in the next style.
     fn cast_next(&mut self, image: PathBuf) -> bool {
-        let Some((anew, mut order)) = self.casting.pop_front() else { return false };
-        if !anew {
-            order.edit.insert(0, image);
+        let Some((step, mut order)) = self.casting.pop_front() else { return false };
+        match step {
+            Step::Scene => {}
+            Step::Person => order.edit.insert(0, image),
+            Step::Style => order.edit = vec![self.composed.get_or_insert(image).clone()],
         }
+        self.studio_last = step == Step::Style || self.casting.is_empty();
         self.studio_look = order.style;
         self.turn.0 += 1;
         self.blending = true;
@@ -2034,7 +2091,7 @@ impl App {
                     let held = self.batch.held(&self.gallery).and_then(|i| self.gallery.pictures[i].file.clone());
                     if scene.is_none() {
                         self.batch.add(file.clone(), self.last_seed, self.style().map(|s| s.name.as_str()), self.picked_words());
-                    } else if self.casting.front().is_none_or(|next| next.0) {
+                    } else if self.studio_last {
                         self.batch.add(file.clone(), self.last_seed, self.studio_look, String::new());
                     }
                     self.gallery.add(file, prompt, size, self.last_seed.map(u64::from), texture, before);
@@ -3137,7 +3194,23 @@ impl App {
         if !row.inner {
             return;
         }
+        self.upscaler_choices(ui);
+        if self.painting().is_some() {
+            ui.label(theme::muted("Switch it off to keep the size of your image"));
+        }
+        self.warn_of_size(ui, self.result_size());
+    }
+
+    fn warn_of_size(&self, ui: &mut egui::Ui, size: Size) {
         let times = self.times();
+        if times > LARGE_TIMES || size.times(times).megapixels() > LARGE_PICTURE {
+            let warning = "This is very large. It takes long, and may be too much for your graphics card. If it fails, you keep the normal image.";
+            ui.label(RichText::new(warning).size(13.5).color(theme::WARN));
+        }
+    }
+
+    /// Which one, and how strong.
+    fn upscaler_choices(&mut self, ui: &mut egui::Ui) {
         // The kinds, when there are files for both.
         let all = self.found.all(Part::Upscaler).to_vec();
         let sharp = self.chosen(Part::Upscaler).is_some_and(|f| models::is_sharp(f));
@@ -3205,13 +3278,55 @@ impl App {
                 }
             });
         }
-        if self.painting().is_some() {
-            ui.label(theme::muted("Switch it off to keep the size of your image"));
+    }
+
+    /// The same for the images of Studio, over their button.
+    fn studio_upscale(&mut self, ui: &mut egui::Ui) {
+        let caps = self.capabilities();
+        if !caps.upscale {
+            ui.label(theme::muted(format!("Not supported on {}", caps.name)));
+            return;
         }
-        if times > LARGE_TIMES || self.result_size().times(times).megapixels() > LARGE_PICTURE {
-            let warning = "This is very large. It takes long, and may be too much for your graphics card. If it fails, you keep the normal image.";
-            ui.label(RichText::new(warning).size(13.5).color(theme::WARN));
+        if self.upscale_by(self.times()).is_none() {
+            ui.label("This needs an upscaler: SeedVR2 or Kandinsky.");
+            if ui.button("Download one…").clicked() {
+                self.open_downloads();
+                ui.close();
+            }
+            return;
         }
+        let mut on = self.settings.studio_upscale;
+        let name = if on { "Every image" } else { "Off" };
+        if switch(ui, &mut on, true, "Upscale", name).on_hover_text("Makes every new image of the scene larger and sharper, once it is finished with all of its people.").changed() {
+            self.settings.studio_upscale = on;
+            self.save_settings();
+        }
+        let (now, size) = (self.times(), self.studio.size());
+        let steps: &[(u32, &str, &str)] = &[(2, "2×", ""), (3, "3×", ""), (4, "4×", ""), (6, "6×", ""), (8, "8×", "")];
+        let fits = |n: u32| !self.with_kandinsky() || [2, 4].contains(&n);
+        let hints: Vec<String> = steps.iter().map(|s| size.times(s.0)).map(|s| format!("{} × {}", s.w, s.h)).collect();
+        let all: Vec<_> = steps.iter().zip(&hints).filter(|(s, _)| fits(s.0)).map(|(s, hint)| (s.0, s.1, hint.as_str())).collect();
+        if let Some(n) = choices(ui, now, &all) {
+            self.settings.times = n;
+            self.save_settings();
+        }
+        let s = size.times(self.times());
+        ui.label(theme::muted(format!("{} × {}", s.w, s.h)));
+        self.upscaler_choices(ui);
+        self.warn_of_size(ui, size);
+    }
+
+    /// Makes the finished image of Studio larger, as a new one.
+    fn enlarge_made(&mut self, picture: PathBuf) {
+        let Some(how) = self.upscale_by(self.times()) else { return self.open_downloads() };
+        (self.notice, self.order, self.turn) = (None, None, (1, 1));
+        self.casting.clear();
+        self.batch.begin(1);
+        // It can be looked at in the meantime.
+        self.preview = self.studio.finished();
+        self.blending = true;
+        self.stage = Stage::Upscaling(0.0);
+        self.worker.start_job(Job::Upscale { picture, how, backend: self.settings.backend, attention_mode: self.settings.attention_mode });
     }
 
     /// Beside the switch for enhancing.
@@ -4042,23 +4157,7 @@ impl App {
     fn words_for(&self, target: Option<&studio::Target>) -> String {
         let shape = target.map_or("a person", |t| t.shape);
         let known = target.is_some_and(|t| t.cast.is_some());
-        // The lists only know adults.
-        let child = shape == "a child";
-        let who = self.settings.character.person_only();
-        let who = Character { on: !known && !child && (who.on || who.outfit.is_none()), ..who };
-        if (known || child) && who.outfit.is_none() {
-            return String::new();
-        }
-        // A child stays one, whatever it wears.
-        let base = match shape {
-            _ if child => shape,
-            _ if known => "someone",
-            _ if who.on => "",
-            _ => shape,
-        };
-        let words = who.words(base, true, who.outfit.as_ref(), false);
-        let words = words.trim_start_matches("someone").trim_start_matches([',', ' ']);
-        words.strip_prefix("portrait of ").unwrap_or(words).to_string()
+        mannequin_words(&self.settings.character, shape, known)
     }
 
     /// The drawers of Studio, which slide up from the lower edge of the stage.
@@ -4131,9 +4230,10 @@ impl App {
             return;
         };
         let words = self.words_for(Some(&target));
-        let clicked = action(ui, &icons::CHECK, &format!("Give to {}", target.name), !words.is_empty()).on_hover_text("These words take the place of what is under Who. Ctrl+Z brings the old ones back.").clicked();
+        let clicked = action(ui, &icons::CHECK, &format!("Give to {}", target.name), !words.is_empty()).on_hover_text("These words take the place of what is under Who. Ctrl+Z brings the old ones back.");
         ui.add_space(6.0);
-        let empty = if target.cast.is_some() { "The RefMod brings the person. Choose an outfit for them." } else { "Choose an outfit." };
+        let empty = if target.cast.is_some() { "The RefMod brings the face. Choose clothes, hair or an outfit for them." } else { "Choose an outfit." };
+        let clicked = clicked.on_disabled_hover_text(empty).clicked();
         let text = if words.is_empty() { empty } else { words.as_str() };
         egui::ScrollArea::vertical().id_salt("words for a mannequin").show(ui, |ui| ui.label(theme::muted(text)));
         if clicked {
@@ -5313,6 +5413,52 @@ fn star(ui: &mut egui::Ui, on: bool) -> egui::Response {
 }
 
 /// 32 bits are plenty, and ComfyUI's seed box takes them too.
+/// `known`: a RefMod brings the person, so there are only words for the hair, the clothes and the
+/// rest that is not their face.
+fn mannequin_words(who: &Character, shape: &str, known: bool) -> String {
+    // The lists only know adults.
+    let child = shape == "a child";
+    let mut who = who.person_only();
+    if known {
+        who = who.without_face();
+        who.order.picks.remove("gender");
+    }
+    who.on = !child && (who.on || who.outfit.is_none()) && !(known && who.order.picks.is_empty());
+    if (known || child) && !who.on && who.outfit.is_none() {
+        return String::new();
+    }
+    // A child stays one, whatever it wears.
+    let base = match shape {
+        _ if child => shape,
+        _ if known => "someone",
+        _ if who.on => "",
+        _ => shape,
+    };
+    let words = who.words(base, true, who.outfit.as_ref(), false);
+    let words = words.strip_prefix("portrait of ").unwrap_or(&words);
+    words.trim_start_matches("someone").trim_start_matches([',', ' ']).to_string()
+}
+
+/// What an order for Studio does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Step {
+    /// Puts the scene together.
+    Scene,
+    /// Somebody in it becomes who they are.
+    Person,
+    /// The finished scene gets a style.
+    Style,
+}
+
+/// Of the orders for Studio, those that give a finished image: each style, or else the last one.
+fn finished_ones<T>(all: &mut VecDeque<(Step, T)>, change: impl Fn(&mut T)) {
+    if all.iter().any(|(step, _)| *step == Step::Style) {
+        all.iter_mut().filter(|(step, _)| *step == Step::Style).for_each(|(_, one)| change(one));
+    } else if let Some((_, last)) = all.back_mut() {
+        change(last);
+    }
+}
+
 pub fn new_seed() -> u32 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(1, |d| (d.as_nanos() / 100) as u32)
 }
@@ -5665,6 +5811,22 @@ impl App {
             self.save_settings();
         }
         self.go_button(ui, go);
+        if let Some(button) = self.studio.upscaler.take() {
+            #[cfg(debug_assertions)]
+            if std::env::var_os("APP_DEMO_UPSCALE").is_some() {
+                egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&button));
+            }
+            egui::Popup::menu(&button).align(egui::RectAlign::TOP_START).gap(6.0).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                ui.set_width(300.0);
+                self.studio_upscale(ui);
+            });
+        }
+        if let Some(file) = self.studio.restyle.take().filter(|_| matches!(self.stage, Stage::Idle)) {
+            self.style_made(file);
+        }
+        if let Some(file) = self.studio.enlarge.take().filter(|_| matches!(self.stage, Stage::Idle)) {
+            self.enlarge_made(file);
+        }
         if by.styling != (self.studio_drawer == Some(Drawer::Styles)) {
             self.studio_drawer = by.styling.then_some(Drawer::Styles);
         }
@@ -5832,6 +5994,32 @@ mod tests {
         let undo = egui::Event::Key { key: egui::Key::Z, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND };
         show(&mut prompt, vec![undo]);
         assert_eq!(prompt, "Ein Käfer\non a leaf");
+    }
+
+    #[test]
+    fn only_finished_images_are_upscaled() {
+        let mut all: VecDeque<_> = [(Step::Scene, 0), (Step::Person, 0), (Step::Style, 0), (Step::Style, 0)].into();
+        finished_ones(&mut all, |n| *n = 1);
+        assert_eq!(all, [(Step::Scene, 0), (Step::Person, 0), (Step::Style, 1), (Step::Style, 1)]);
+        all.truncate(2);
+        finished_ones(&mut all, |n| *n = 1);
+        assert_eq!(all, [(Step::Scene, 0), (Step::Person, 1)]);
+    }
+
+    #[test]
+    fn a_refmod_can_wear_what_is_picked_in_the_lists() {
+        let mut who = Character { on: true, ..Character::default() };
+        who.order.picks = [("gender", "woman"), ("origin_age", "early sixties"), ("top_type", "polo shirt"), ("hair_color", "copper")].map(|(k, v)| (k.to_string(), character::Pick::Fixed(v.into()))).into();
+        let known = mannequin_words(&who, "a woman", true);
+        assert!(known.contains("polo shirt") && known.contains("copper") && !known.contains("sixties") && !known.starts_with("someone"), "{known}");
+        assert!(mannequin_words(&who, "a woman", false).contains("sixties"));
+        assert_eq!(mannequin_words(&who, "a child", true), "");
+        // It is given with a button, so the switch for Canvas doesn't matter.
+        who.on = false;
+        assert_eq!(mannequin_words(&who, "a woman", true), known);
+        // Only a face, which the RefMod has.
+        who.order.picks.retain(|k, _| k.as_str() == "origin_age");
+        assert_eq!(mannequin_words(&who, "a woman", true), "");
     }
 
     #[test]

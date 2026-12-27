@@ -380,6 +380,10 @@ The second step can't spoil the first one, and you can add as many steps as you 
 
 Everything keeps its place, its size and its pose. **New scene**, beside Blend, does the opposite: your layers only show who and what is in it, and your words say what happens.
 
+A **style** comes last: the scene is put together first, everybody becomes who they are, and then the finished image gets its style. With several styles, only that last step is made for each. **Add the style**, on a finished image, does only that step.
+
+**Upscale**, beside the style, makes each finished image larger and sharper, once everybody in it is done. A finished image has its own **Upscale** button, too, so you can look at it first.
+
 ### Pictures
 
 - **Cut out** keeps a part of a picture: a person, the face and hair, whatever stands out, what you click on, or what you paint.
@@ -403,7 +407,11 @@ Everything keeps its place, its size and its pose. **New scene**, beside Blend, 
 
 **Image…** lays your own picture on a wall or the ground, such as a ready-made texture. **Tile** sets how wide one copy of it is, so stones and bricks get their real size. **Repeat** is for seamless textures, and **Mirror** hides the edges of a photo.
 
-**Look around** by dragging the ground, the background or an empty place, or with the right mouse button anywhere. The middle button goes aside, and the wheel goes nearer once you are away from the shot. To move the background picture itself, hold **Ctrl** and drag it. With **Camera** on, every drag moves only the camera. Your image keeps its own camera until you choose **Use this view**.
+**Look around** by dragging the ground, the background or an empty place, or with the right mouse button anywhere. The middle button goes aside, and the wheel goes nearer once you are away from the shot. To move the background picture itself, pick it in the list and drag it, also over somebody who stands in front of it. A click without a drag picks what is under the pointer again.
+
+The **lock** beside the eye keeps a layer as it is: on the canvas it can't be moved, turned, posed or deleted, and clicks go through it to what is behind. You can still pick it in the list, describe it and render it.
+
+With **Camera** on, every drag moves only the camera. Your image keeps its own camera until you choose **Use this view**.
 
 ### Style and light
 

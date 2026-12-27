@@ -234,6 +234,8 @@ pub struct Settings {
     /// one image instead of one each.
     pub studio_styles: Vec<(String, f64)>,
     pub studio_mix: bool,
+    /// The images made there become larger and sharper at the end.
+    pub studio_upscale: bool,
     #[serde(skip)]
     pub hide_prompt: bool,
     /// A text model writes a full prompt first.

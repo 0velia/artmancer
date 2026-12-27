@@ -54,6 +54,8 @@ pub struct Layer {
     /// The file of a LoRA that knows this character, and how strong it is.
     pub lora: Option<(String, f32)>,
     pub shown: bool,
+    /// Nothing on the canvas moves, turns, poses or deletes it, and clicks go through it.
+    pub locked: bool,
     pub opacity: f32,
     /// How far its edge fades, in hundredths of the shorter side.
     pub soft: f32,
@@ -278,7 +280,7 @@ impl Layer {
         let around = |l: &Self| l.figure.map_or(0.0, |f| f.around);
         let turned = (around(self) - around(other) + 540.0).rem_euclid(360.0) - 180.0;
         let place = |l: &Self| if set(l) { (None, l.place.flip) } else { (Some((l.frame, l.place)), l.place.flip) };
-        let rest = |l: &Self| (l.id, place(l), figure(l), l.shown, l.opacity, l.soft);
+        let rest = |l: &Self| (l.id, place(l), figure(l), l.shown, l.locked, l.opacity, l.soft);
         let paint = match (&self.paint, &other.paint) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
             (a, b) => a.is_none() && b.is_none(),
@@ -424,6 +426,7 @@ impl Scene {
             wears: None,
             lora: None,
             shown: true,
+            locked: false,
             opacity: 1.0,
             soft: 0.0,
         };
@@ -723,6 +726,7 @@ impl Scene {
         let i = self.layers.iter().position(|l| l.id == id)?;
         let mut copy = self.layers[i].clone();
         copy.id = self.new_id();
+        copy.locked = false;
         let aside = self.size.w as f32 / 40.0;
         copy.place.at = copy.place.at.map(|v| v + aside);
         let id = copy.id;
@@ -794,7 +798,7 @@ impl Scene {
 
     /// The uppermost layer that can be seen here.
     pub fn at(&self, point: [f32; 2]) -> Option<u64> {
-        self.layers.iter().rev().find(|l| l.shown && l.opacity > 0.0 && l.is_at(point)).map(|l| l.id)
+        self.layers.iter().rev().find(|l| l.shown && !l.locked && l.opacity > 0.0 && l.is_at(point)).map(|l| l.id)
     }
 
     /// Everything keeps its place, as seen from the middle, and grows with the scene.
@@ -866,6 +870,7 @@ impl Scene {
         }
         new.id = self.new_id();
         new.name = format!("Out of {}", new.name);
+        new.locked = false;
         new.set_cut(Some(cut));
         let id = new.id;
         self.layers.insert(i + 1, new);
@@ -934,7 +939,7 @@ impl Scene {
             size: [self.size.w, self.size.h],
             eye: Some(self.eye),
             recipe: self.flavour.clone(),
-            layers: self.layers.iter().map(|l| LayerNote { name: l.name.clone(), frame: l.frame, place: l.place, figure: l.figure, stand: l.stand, solid: l.solid, ground: l.ground, painted: l.paint.as_ref().map(|p| p.metres), tiled: l.paint.as_ref().is_some_and(|p| p.tiled), finished: l.skin.as_ref().map(|s| s.side), leans: l.leans, who: l.who.clone(), cast: l.cast.clone(), wears: l.wears.clone(), lora: l.lora.clone(), shown: l.shown, opacity: l.opacity, soft: l.soft, cut: l.cut.is_some() }).collect(),
+            layers: self.layers.iter().map(|l| LayerNote { name: l.name.clone(), frame: l.frame, place: l.place, figure: l.figure, stand: l.stand, solid: l.solid, ground: l.ground, painted: l.paint.as_ref().map(|p| p.metres), tiled: l.paint.as_ref().is_some_and(|p| p.tiled), finished: l.skin.as_ref().map(|s| s.side), leans: l.leans, who: l.who.clone(), cast: l.cast.clone(), wears: l.wears.clone(), lora: l.lora.clone(), shown: l.shown, locked: l.locked, opacity: l.opacity, soft: l.soft, cut: l.cut.is_some() }).collect(),
         }
     }
 
@@ -1057,7 +1062,7 @@ impl Scene {
             }
             let id = scene.new_id();
             let (opacity, soft) = (l.opacity.clamp(0.0, 1.0), l.soft.clamp(0.0, 100.0));
-            scene.layers.push(Layer { id, name: l.name, picture: Arc::new(picture), cut: cut.map(Arc::new), frame, place: l.place, figure: l.figure, stand: l.stand, solid: l.solid, ground: l.ground, paint, skin, made: None, leans: l.leans, who: l.who, cast: l.cast, wears: l.wears, lora: l.lora.filter(|l| l.1.is_finite()), shown: l.shown, opacity, soft });
+            scene.layers.push(Layer { id, name: l.name, picture: Arc::new(picture), cut: cut.map(Arc::new), frame, place: l.place, figure: l.figure, stand: l.stand, solid: l.solid, ground: l.ground, paint, skin, made: None, leans: l.leans, who: l.who, cast: l.cast, wears: l.wears, lora: l.lora.filter(|l| l.1.is_finite()), shown: l.shown, locked: l.locked, opacity, soft });
         }
         scene.arrange(true);
         Ok(scene)
@@ -1158,6 +1163,8 @@ struct LayerNote {
     #[serde(default)]
     lora: Option<(String, f32)>,
     shown: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    locked: bool,
     opacity: f32,
     soft: f32,
     cut: bool,

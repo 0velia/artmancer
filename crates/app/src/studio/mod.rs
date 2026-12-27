@@ -102,6 +102,9 @@ pub struct Blend {
     pub styles: Vec<Styled>,
     /// All of them go into one image, instead of one image for each.
     pub mix: bool,
+    /// Whether each image becomes larger, and how many times. `None` if there is no upscaler, or
+    /// if it can't be done here at all.
+    pub larger: Option<(bool, Option<u32>)>,
     /// Whether the styles are shown.
     pub styling: bool,
     /// All that can be given to a mannequin.
@@ -245,25 +248,12 @@ fn wish(words: &str, people: &str, family: Family, light: Light) -> String {
     [BLEND, KEEP, people, light, &words].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
-/// A style is for all of the image, or people would stay photographs in a painting.
-pub fn in_style(words: &str, looks: &[Styled]) -> String {
+/// The last step: a finished scene in another style. It is for all of the image, or people would
+/// stay photographs in a painting.
+pub fn restyled(looks: &[Styled]) -> String {
     let each: Vec<&str> = looks.iter().map(|l| l.words.as_str()).collect();
-    let how = match each.len() {
-        0 => return words.into(),
-        1 => "is made in one style",
-        _ => "is made in one style that mixes these",
-    };
-    format!("{} The whole image, with its people, its objects and its background, {how}: {}.", words.trim_end(), each.join("; "))
-}
-
-/// The same for changing one person in an image that has the style already. All of its words once
-/// more would make that part darker or stronger than the rest.
-pub fn in_same_style(words: &str, looks: &[Styled]) -> String {
-    if looks.is_empty() {
-        return words.into();
-    }
-    let names: Vec<&str> = looks.iter().map(|l| l.name).collect();
-    format!("{} The new person is made in exactly the same style as the rest of <image_1> ({}), with the same colours, brightness, contrast and grain. Nothing gets darker or brighter.", words.trim_end(), names.join(", "))
+    let how = if each.len() > 1 { "in one style that mixes these" } else { "in one style" };
+    format!("Make <image_1> again in another style. Everything in it stays where it is and as large: the same people with the same faces, hair, clothes and poses, the same objects, the same place and the same view. Only the style changes. The whole new image, with its people, its objects and its background, is made {how}: {}.", each.join("; "))
 }
 
 /// The mannequins that can be seen, from left to right.
@@ -466,7 +456,9 @@ fn role(words: &str, whom: Option<Whom>, faces: usize, whole: bool, clothes: usi
         let same = if faces > 1 { " These are pictures of one and the same person." } else { "" };
         format!("Replace the person in the middle of <image_1> with the {who} shown in {all}.{same} {KEPT} The new person must be recognised at once: the same face, the same sex and age, the same hair in colour, length and curls, the same skin{} as in {all}.", if whole { ", body and clothes" } else { " and body" })
     } else if clothes == 0 {
-        format!("Replace the person in the middle of <image_1> with somebody else. {KEPT}")
+        // Only a LoRA: its words are all that says who it is.
+        let new = if words.is_empty() { "somebody else" } else { words };
+        return format!("Replace the person in the middle of <image_1> with {new}. {KEPT} The new person must be recognised at once: the face, the hair, the skin and the body are those of {new}, and nothing of the old face is left.");
     } else {
         format!("Change only the clothes of the person in the middle of <image_1>. {KEPT} The person stays the same.")
     };
@@ -476,8 +468,17 @@ fn role(words: &str, whom: Option<Whom>, faces: usize, whole: bool, clothes: usi
     }
     if !words.is_empty() {
         text += &format!(" In the new image this is {words}.");
+        if faces > 0 && clothes == 0 && names_clothes(words) {
+            text += &format!(" So the clothes are the ones that the person in <image_1> wears already, and not those in {}. Only take the person from there.", list(2, faces));
+        }
     }
     text
+}
+
+/// Whether the words say what somebody wears.
+fn names_clothes(words: &str) -> bool {
+    let words = format!(" {} ", words.to_lowercase());
+    ["wear", "dress", "clothe", "outfit", "costume", "uniform", "suit", "shirt", "jacket", "coat", "skirt", "trousers", "jeans", "sweater", "hoodie", "shorts", " in a ", " in an "].iter().any(|w| words.contains(w))
 }
 
 /// The first pictures of a RefMod as files, for the model. Only the part that counts, if there is
@@ -594,6 +595,8 @@ pub struct Studio {
     way: Way,
     /// The drag began where nothing can be moved, so it goes around the scene.
     roaming: bool,
+    /// What a click picks, while a drag moves the picture behind it.
+    tap: Option<u64>,
     /// The joint under the pointer.
     over: Option<Joint>,
     /// This mannequin was only drawn quickly while it moved.
@@ -634,6 +637,14 @@ pub struct Studio {
     /// The layers only show who and what is in a new scene.
     pub fresh: bool,
     made: Option<Made>,
+    /// The button for its choices, which the app shows.
+    pub upscaler: Option<egui::Response>,
+    /// The name of a finished image that becomes a layer, which covers all of the scene.
+    joins: Option<String>,
+    /// The finished image that somebody wants in the chosen styles.
+    pub restyle: Option<PathBuf>,
+    /// The finished image that somebody wants larger.
+    pub enlarge: Option<PathBuf>,
     /// The file of the last image of this scene, for the card of its recipe.
     last_made: Option<PathBuf>,
     /// The last scene was asked for.
@@ -739,6 +750,14 @@ impl Studio {
             all.push(Role { words, pictures, lora: lora.map(|(l, strength)| (l.path.clone(), strength)), painted: Painted { mask: Mask(self.scene.around(l)), soft: 6.0, close: true, alone: true } });
         }
         Ok(all)
+    }
+
+    /// The LoRA of the mannequin, if there is only one of them, and its trigger words.
+    pub fn only_lora(&self, loras: &[Lora]) -> Option<((PathBuf, f64), String)> {
+        let [(l, _)] = mannequins(&self.scene)[..] else { return None };
+        let (file, strength) = l.lora.as_ref()?;
+        let lora = loras.iter().find(|o| o.file() == *file)?;
+        Some(((lora.path.clone(), *strength as f64), lora.triggers.join(", ")))
     }
 
     /// For a new scene: what to ask, the pictures it is about, and the LoRAs of its mannequins.
@@ -981,6 +1000,11 @@ impl Studio {
         self.made = Some(Made { texture, file });
     }
 
+    /// The finished image, if it is shown.
+    pub fn finished(&self) -> Option<TextureHandle> {
+        self.made.as_ref().map(|m| m.texture.clone())
+    }
+
     /// Something new is being made.
     pub fn begin(&mut self) {
         (self.made, self.problem) = (None, None);
@@ -1083,8 +1107,13 @@ impl Studio {
         for r in read {
             match r {
                 Ok((name, picture)) => {
-                    self.picked = Some(self.scene.add(name, picture));
-                    self.made = None;
+                    let covers = self.joins.take_if(|j| *j == name).is_some();
+                    let id = self.scene.add(name, picture);
+                    let size = self.scene.size;
+                    if let Some(l) = self.scene.layer_mut(id).filter(|_| covers) {
+                        l.place.scale = (size.w as f32 / l.sides()[0]).max(size.h as f32 / l.sides()[1]);
+                    }
+                    (self.picked, self.made) = (Some(id), None);
                 }
                 Err(e) => self.problem = Some(e),
             }
@@ -1366,8 +1395,14 @@ impl Studio {
         }
     }
 
+    /// The picked layer, unless it is locked.
+    fn free(&self) -> Option<&Layer> {
+        self.scene.layer(self.picked?).filter(|l| !l.locked)
+    }
+
     fn remove(&mut self) {
-        if let Some(id) = self.picked.take() {
+        if let Some(id) = self.free().map(|l| l.id) {
+            self.picked = None;
             self.scene.layers.retain(|l| l.id != id);
         }
     }
@@ -1524,7 +1559,7 @@ impl Studio {
             }
         }
         self.table.show(ui.ctx(), &by.ready, by.missing, making);
-        self.stage(ui, stage, making);
+        self.stage(ui, stage, making, by);
         let words = Rect::from_min_max(Pos2::new(stage.left(), area.bottom() - WORDS), Pos2::new(go.left() - 24.0, area.bottom()));
         ui.scope_builder(part("studio words", words), |ui| {
             ui.horizontal(|ui| {
@@ -1568,6 +1603,12 @@ impl Studio {
                 });
                 if button.inner.clicked() {
                     by.styling = !by.styling;
+                }
+                if let Some((on, times)) = by.larger {
+                    ui.add_space(12.0);
+                    ui.label(theme::muted("Upscale").size(14.5));
+                    let name = times.filter(|_| on).map_or("Off".into(), |n| format!("{n}×"));
+                    self.upscaler = Some(dropdown(ui, &name, theme::TEXT).on_hover_text("Makes the finished image larger and sharper"));
                 }
                 if now.is_klein() && !self.fresh {
                     ui.add_space(12.0);
@@ -1708,7 +1749,7 @@ impl Studio {
         for (key, x, y) in [(Key::ArrowLeft, -1.0, 0.0), (Key::ArrowRight, 1.0, 0.0), (Key::ArrowUp, 0.0, -1.0), (Key::ArrowDown, 0.0, 1.0)] {
             for (keys, far) in [(Modifiers::SHIFT, 20.0), (Modifiers::NONE, 2.0)] {
                 let times = ctx.input_mut(|i| i.count_and_consume_key(keys, key)) as f32;
-                if let Some(l) = self.scene.layer(id).filter(|_| times > 0.0).cloned() {
+                if let Some(l) = self.scene.layer(id).filter(|l| times > 0.0 && !l.locked).cloned() {
                     self.scene.move_by(&l, [x * far * times, y * far * times]);
                 }
             }
@@ -1790,6 +1831,7 @@ impl Studio {
             ui.painter().rect_filled(Rect::from_min_size(camera.rect.min, Vec2::new(4.0, camera.rect.height())), 0.0, theme::YELLOW);
         }
         let ready = self.picked.is_some() && self.made.is_none();
+        let free = ready && self.free().is_some();
         let picture = self.picked.and_then(|id| self.scene.layer(id)).is_some_and(Layer::is_picture);
         let set = self.picked.and_then(|id| self.scene.layer(id)).is_some_and(|l| l.solid.is_some() || l.ground.is_some());
         let cut = tool(ui, &icons::SCISSORS, "Cut out", "Keeps a part of the layer and hides the rest", ready && picture && self.finder.is_none());
@@ -1856,7 +1898,7 @@ impl Studio {
                 self.sharpen();
             }
         }
-        if tool(ui, &icons::FLIP, "Flip", "Left becomes right", ready && !set).clicked() {
+        if tool(ui, &icons::FLIP, "Flip", "Left becomes right", free && !set).clicked() {
             if let Some(l) = self.picked.and_then(|id| self.scene.layer_mut(id)) {
                 l.place.flip = !l.place.flip;
             }
@@ -1864,7 +1906,7 @@ impl Studio {
         if tool(ui, &icons::COPY, "Copy", "The same layer once more (Ctrl+D)", ready).clicked() {
             self.picked = self.picked.and_then(|id| self.scene.copy(id));
         }
-        if tool(ui, &icons::TRASH, "Delete", "Takes the layer away (Delete)", ready).clicked() {
+        if tool(ui, &icons::TRASH, "Delete", if ready && !free { "It is locked. Its lock is in the list of layers." } else { "Takes the layer away (Delete)" }, free).clicked() {
             self.remove();
         }
     }
@@ -2038,7 +2080,8 @@ impl Studio {
             let (rect, r) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW), Sense::hover());
             let on = self.picked == Some(id);
             let eye = Rect::from_center_size(Pos2::new(rect.left() + 18.0, rect.center().y), Vec2::splat(30.0));
-            let rest = rect.with_min_x(eye.right());
+            let lock = eye.translate(Vec2::new(28.0, 0.0));
+            let rest = rect.with_min_x(lock.right());
             let row = ui.interact(rest, egui::Id::unique(("layer", id)), Sense::click_and_drag());
             if on || row.hovered() {
                 ui.painter().rect_filled(rect, 0.0, if on { theme::RAISED } else { Color32::from_gray(0x1c) });
@@ -2053,6 +2096,13 @@ impl Studio {
             theme::icon(ui.painter(), if l.shown { &icons::EYE } else { &icons::EYE_OFF }, eye.center(), theme::ICON, ink);
             if see.on_hover_text(if l.shown { "Hide it" } else { "Show it" }).clicked() {
                 l.shown = !l.shown;
+            }
+            let hold = ui.interact(lock, egui::Id::unique(("layer locked", id)), Sense::click());
+            hold.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, l.locked, "Locked"));
+            let ink = if hold.hovered() { theme::TEXT } else if l.locked { theme::YELLOW } else { Color32::from_gray(0x58) };
+            theme::icon(ui.painter(), if l.locked { &icons::LOCK } else { &icons::UNLOCK }, lock.center(), theme::ICON, ink);
+            if hold.on_hover_text(if l.locked { "Unlock it" } else { "Lock it: it can't be moved, posed or deleted by accident, and clicks on the canvas go to what is behind it" }).clicked() {
+                l.locked = !l.locked;
             }
             let place = Rect::from_min_size(Pos2::new(rest.left() + 4.0, rect.top() + 6.0), Vec2::splat(ROW - 12.0));
             ui.painter().rect_filled(place, 0.0, Color32::from_gray(0x50));
@@ -2082,7 +2132,8 @@ impl Studio {
             if row.clicked() || row.drag_started() {
                 self.picked = Some(id);
             }
-            if let (true, Some(at)) = (row.dragged(), row.interact_pointer_pos()) {
+            let fixed = self.scene.layers[n].locked;
+            if let (true, Some(at)) = (row.dragged() && !fixed, row.interact_pointer_pos()) {
                 ui.set_cursor_icon(CursorIcon::Grabbing);
                 let from_top = ((at.y - top) / ROW).floor().clamp(0.0, (count - 1) as f32) as usize;
                 put = Some((id, count - 1 - from_top));
@@ -2117,7 +2168,7 @@ impl Studio {
     /// What the camera goes around. Without a ground there is nothing to go around yet.
     fn start_camera(&mut self) -> [f32; 3] {
         if !self.scene.has_set() {
-            let floating: Vec<u64> = self.scene.layers.iter().filter(|l| l.figure.is_some()).map(|l| l.id).collect();
+            let floating: Vec<u64> = self.scene.layers.iter().filter(|l| l.figure.is_some() && !l.locked).map(|l| l.id).collect();
             self.scene.add_ground();
             for id in floating {
                 self.scene.put_on_ground(id);
@@ -2349,7 +2400,7 @@ impl Studio {
         self.camera = None;
     }
 
-    fn stage(&mut self, ui: &mut egui::Ui, area: Rect, making: Making) {
+    fn stage(&mut self, ui: &mut egui::Ui, area: Rect, making: Making, by: &Blend) {
         self.follow_looks(&ui.ctx().clone());
         ui.painter().rect_filled(area, 0.0, Color32::from_black_alpha(150));
         let size = Vec2::new(self.scene.size.w as f32, self.scene.size.h as f32);
@@ -2404,7 +2455,7 @@ impl Studio {
         let inside = p.with_clip_rect(canvas.intersect(p.clip_rect()));
 
         if self.made.is_some() && making.is_none() {
-            return self.show_made(ui, area, canvas);
+            return self.show_made(ui, area, canvas, by);
         }
         if self.scene.layers.is_empty() && making.is_none() {
             return self.invite(ui, canvas, &r);
@@ -2471,7 +2522,7 @@ impl Studio {
             return self.draw_with_pen(ui, &p, &r, to_screen, to_scene);
         }
         self.hold(ui, &r, to_scene, zoom);
-        if self.picked.and_then(|id| self.scene.layer(id)).is_some_and(|l| l.ground.is_some()) {
+        if self.free().is_some_and(|l| l.ground.is_some()) {
             // Its horizon can be dragged.
             let y = to_screen([0.0, self.scene.eye.skyline()]).y;
             p.line_segment([Pos2::new(canvas.left(), y), Pos2::new(canvas.right(), y)], Stroke::new(1.5, theme::YELLOW));
@@ -2484,6 +2535,13 @@ impl Studio {
             let corners = l.corners().map(to_screen);
             let handle = turn_handle(&corners, l.place.flip);
             let line = Stroke::new(1.5, theme::YELLOW);
+            if l.locked {
+                // Nothing to take hold of.
+                if l.ground.is_none() {
+                    p.add(egui::Shape::closed_line(corners.to_vec(), Stroke::new(1.5, theme::MUTED)));
+                }
+                return;
+            }
             p.add(egui::Shape::closed_line(corners.to_vec(), line));
             p.line_segment([(corners[0] + corners[1].to_vec2()) / 2.0, handle], line);
             // Those of a mannequin, the first ones on top.
@@ -2562,6 +2620,9 @@ impl Studio {
         if self.roaming && r.clicked() {
             self.picked = self.scene.at(point);
         }
+        if let Some(id) = self.tap.take_if(|_| !down).filter(|_| r.clicked()) {
+            self.picked = Some(id);
+        }
         if !down {
             (self.grab, self.over, self.roaming) = (None, None, false);
         }
@@ -2575,7 +2636,7 @@ impl Studio {
         if r.contains_pointer() && !down || pressed && r.is_pointer_button_down_on() {
             let near = |c: [f32; 2]| (c[0] - point[0]).hypot(c[1] - point[1]) * zoom < NEAR;
             let picked = self.picked.and_then(|id| self.scene.layer(id));
-            let part = picked.and_then(|l| {
+            let part = picked.filter(|l| !l.locked).and_then(|l| {
                 let corners = l.corners();
                 let handle = turn_handle(&corners.map(|c| Pos2::new(c[0], c[1]) * zoom), l.place.flip) / zoom;
                 let gap = |j: &Joint| {
@@ -2597,8 +2658,11 @@ impl Studio {
                 }
             });
             let under = self.scene.at(point);
-            // With Ctrl even the background moves.
-            let open = part.is_none() && !command && self.is_3d() && self.is_open(under);
+            // A picture that is picked keeps the drag, or nobody could move the background behind
+            // a mannequin.
+            let held = part.is_none() && self.scene.shot.is_none() && picked.is_some_and(|l| !l.locked && l.is_picture() && l.stand.is_none() && l.shown && l.is_at(point) && (under == Some(l.id) || !under.and_then(|id| self.scene.layer(id)).is_some_and(Layer::is_picture)));
+            // With Ctrl even a background that isn't picked moves.
+            let open = part.is_none() && !held && !command && self.is_3d() && self.is_open(under);
             self.over = part.and_then(|p| if let Part::Joint(j) = p { Some(j) } else { None });
             ctx.set_cursor_icon(match (part, under) {
                 (Some(Part::Turn), _) => CursorIcon::Alias,
@@ -2615,7 +2679,9 @@ impl Studio {
                     self.roaming = true;
                     return;
                 }
-                if part.is_none() {
+                if held {
+                    self.tap = under;
+                } else if part.is_none() {
                     self.picked = under;
                 }
                 let layer = self.picked.and_then(|id| self.scene.layer(id)).cloned();
@@ -2728,7 +2794,7 @@ impl Studio {
     }
 
     /// The new image, in the place of the scene.
-    fn show_made(&mut self, ui: &mut egui::Ui, area: Rect, canvas: Rect) {
+    fn show_made(&mut self, ui: &mut egui::Ui, area: Rect, canvas: Rect, by: &Blend) {
         let Some(made) = &self.made else { return };
         let p = ui.painter().with_clip_rect(area.with_max_y(area.bottom() - STRIP - self.drawn).intersect(ui.clip_rect()));
         let place = fit(made.texture.resolution_vec2(), canvas);
@@ -2743,10 +2809,21 @@ impl Studio {
                         join = Some(f.clone());
                     }
                 }
+                if let Some(f) = made.file.as_ref().filter(|_| !by.styles.is_empty() && by.family.is_some()) {
+                    if action(ui, &icons::BRUSH, if by.styles.len() > 1 && !by.mix { "Add the styles" } else { "Add the style" }, true).on_hover_text("Only the style is made, in one step. The scene stays as it is, without the style it had before.").clicked() {
+                        self.restyle = Some(f.clone());
+                    }
+                }
+                if let (Some(f), Some(n)) = (&made.file, by.larger.and_then(|l| l.1)) {
+                    if action(ui, &icons::FULL, &format!("Upscale {n}×"), true).on_hover_text("Larger and sharper, as a new image. The choices are under Upscale below.").clicked() {
+                        self.enlarge = Some(f.clone());
+                    }
+                }
                 ui.label(theme::muted("It is in your gallery, too."));
             });
         });
         if let Some(f) = join {
+            self.joins = Some(name_for(&f));
             self.add_files(&ui.ctx().clone(), vec![f]);
         }
         if back {
@@ -2864,6 +2941,9 @@ impl Studio {
                 "studio-ground" => self.picked = Some(ground),
                 "studio-pen" => self.pen = Some((Form::Panel, vec![[200.0, 420.0], [620.0, 560.0], [620.0, 860.0]])),
                 _ => {}
+            }
+            if std::env::var_os("APP_DEMO_LOCK").is_some() {
+                self.scene.layers.iter_mut().for_each(|l| l.locked = true);
             }
             let (middle, wide) = self.scene.center();
             match mode {
@@ -3466,7 +3546,7 @@ mod tests {
                 l.set_cut(mask);
             }
         }
-        let by = Blend { flavour: Flavour::default(), styles: vec![], mix: false, styling: false, ready: vec![], files: vec![], file: None, painters: vec![], missing: "", writes: None, family: None, light: Light::Own, refmods: vec![], loras: vec![], person: String::new() };
+        let by = Blend { larger: None, flavour: Flavour::default(), styles: vec![], mix: false, styling: false, ready: vec![], files: vec![], file: None, painters: vec![], missing: "", writes: None, family: None, light: Light::Own, refmods: vec![], loras: vec![], person: String::new() };
         let (words, pictures, _) = s.anew(&by, 4).unwrap();
         println!("{words}\n{pictures:?}");
     }
@@ -3481,7 +3561,7 @@ mod tests {
         let lora = Lora { path: "loras/Old Knight.safetensors".into(), name: "Old Knight".into(), triggers: vec!["0ldkn1ght".into(), "armour".into()] };
         let roles = s.roles(&[], &[lora]).unwrap();
         assert_eq!(roles.len(), 1);
-        assert!(roles[0].words.starts_with("Replace the person") && roles[0].words.contains("In the new image this is 0ldkn1ght, armour, smiling."), "{}", roles[0].words);
+        assert!(roles[0].words.starts_with("Replace the person in the middle of <image_1> with 0ldkn1ght, armour, smiling."), "{}", roles[0].words);
         assert!(roles[0].lora.as_ref().is_some_and(|l| l.0.ends_with("Old Knight.safetensors") && (l.1 - 0.8).abs() < 1e-6));
         // It is for another model.
         assert!(s.roles(&[], &[]).unwrap().is_empty());
@@ -3509,12 +3589,9 @@ mod tests {
         assert_eq!(facts(&s.scene, &[], false).lines().collect::<Vec<_>>(), ["- The ground is wet cobblestones.", "- The wall on the right is a mossy stone wall."]);
         assert!(facts(&s.scene, &[], true).contains("- The wall is a mossy stone wall."));
         let look = |words: &str| Styled { name: "", words: words.into(), strength: 1.0 };
-        assert_eq!(in_style("A duck.", &[]), "A duck.");
-        assert!(in_style(&text, &[look("a watercolour")]).ends_with("made in one style: a watercolour."));
-        let same = in_same_style("A duck.", &[Styled { name: "Analog", ..look("strong shadows") }]);
-        assert!(same.contains("same style as the rest of <image_1> (Analog)") && !same.contains("strong shadows") && in_same_style("A duck.", &[]) == "A duck.");
-        assert!(in_style(&text, &[look("a watercolour"), look("neon")]).ends_with("mixes these: a watercolour; neon."));
-        let mut by = Blend { flavour: Flavour::default(), styles: vec![look("a"), look("b")], mix: false, styling: false, ready: vec![], files: vec![], file: None, painters: vec![], missing: "", writes: None, family: None, light: Light::Own, refmods: vec![], loras: vec![], person: String::new() };
+        assert!(restyled(&[look("a watercolour")]).ends_with("is made in one style: a watercolour."));
+        assert!(restyled(&[look("a watercolour"), look("neon")]).ends_with("mixes these: a watercolour; neon."));
+        let mut by = Blend { larger: None, flavour: Flavour::default(), styles: vec![look("a"), look("b")], mix: false, styling: false, ready: vec![], files: vec![], file: None, painters: vec![], missing: "", writes: None, family: None, light: Light::Own, refmods: vec![], loras: vec![], person: String::new() };
         assert_eq!(by.takes().iter().map(|t| t.len()).collect::<Vec<_>>(), [1, 1]);
         by.mix = true;
         assert_eq!(by.takes()[0].len(), 2);
@@ -3551,7 +3628,7 @@ mod tests {
     fn a_new_scene_needs_words() {
         let mut s = Studio::default();
         let id = s.scene.add_figure("A".into(), Figure::new(figure::pose(0).0));
-        let by = Blend { flavour: Flavour::default(), styles: vec![], mix: false, styling: false, ready: vec![], files: vec![], file: None, painters: vec![], missing: "", writes: None, family: None, light: Light::Own, refmods: vec![], loras: vec![], person: String::new() };
+        let by = Blend { larger: None, flavour: Flavour::default(), styles: vec![], mix: false, styling: false, ready: vec![], files: vec![], file: None, painters: vec![], missing: "", writes: None, family: None, light: Light::Own, refmods: vec![], loras: vec![], person: String::new() };
         assert!(s.anew(&by, 3).is_err());
         s.words = "two friends  drink coffee".into();
         s.scene.layer_mut(id).unwrap().who = "a man in a red jacket.".into();
@@ -3671,6 +3748,20 @@ mod tests {
     }
 
     #[test]
+    fn each_mannequin_keeps_its_own_words() {
+        let mut s = Studio::default();
+        let ids = ["1", "2"].map(|n| s.scene.add_figure(n.into(), Figure::new(figure::pose(0).0)));
+        for (id, cast, words) in [(ids[0], None, "a man in a grey suit"), (ids[1], Some("ann.safetensors"), "wearing a polo shirt")] {
+            s.picked = Some(id);
+            s.scene.layer_mut(id).unwrap().cast = cast.map(str::to_string);
+            let target = s.target().unwrap();
+            assert_eq!((target.id, target.cast.as_deref()), (id, cast));
+            s.describe(&target, words.into());
+        }
+        assert_eq!(ids.map(|id| s.scene.layer(id).unwrap().who.as_str()), ["a man in a grey suit", "wearing a polo shirt"]);
+    }
+
+    #[test]
     fn undo_goes_back_and_forth() {
         let ctx = Context::default();
         let mut s = Studio { began: true, ..Default::default() };
@@ -3709,7 +3800,7 @@ mod tests {
             let input = egui::RawInput { screen_rect: Some(window), time: Some(time.get()), focused: true, events, ..Default::default() };
             let mut out = ctx.run_ui(input, |ui| {
                 let go = Rect::from_min_size(Pos2::new(1484.0, 740.0), Vec2::new(92.0, 236.0));
-                s.show(ui, window.shrink(24.0).with_min_y(76.0), go, &mut Blend { flavour: Flavour::default(), styles: vec![], mix: false, styling: false, ready: vec![], files: vec![], file: None, painters: vec![], missing: "", writes: None, family: None, refmods: vec![], loras: vec![], person: String::new(), light: Light::Natural }, &mut None, None);
+                s.show(ui, window.shrink(24.0).with_min_y(76.0), go, &mut Blend { larger: None, flavour: Flavour::default(), styles: vec![], mix: false, styling: false, ready: vec![], files: vec![], file: None, painters: vec![], missing: "", writes: None, family: None, refmods: vec![], loras: vec![], person: String::new(), light: Light::Natural }, &mut None, None);
                 s.settle(ui.ctx());
             });
             out.textures_delta.clear();
@@ -3772,6 +3863,33 @@ mod tests {
         assert_eq!(s.target().unwrap().cast.as_deref(), Some("ann.safetensors"));
         s.give(&t, "ann.safetensors", Kind::Character).unwrap();
         assert!(s.target().unwrap().cast.is_none() && s.give(&t, "sun.safetensors", Kind::Light).is_err());
+        // The background, picked in the list, moves even where the mannequin stands, and a click
+        // there picks the mannequin.
+        s.picked = Some(back);
+        let (from, to) = (place(&s, Joint::Hips), s.scene.layer(back).unwrap().place.at);
+        drag(&mut s, from, [from[0] + 90.0, from[1]]);
+        near(s.scene.layer(back).unwrap().place.at[0], to[0] + 90.0);
+        assert_eq!((s.picked, s.scene.shot, place(&s, Joint::Hips)), (Some(back), None, from));
+        drag(&mut s, from, from);
+        assert_eq!(s.picked, Some(who));
+        // Locked, it stays as it is, whatever is done to it, and a drag goes to what is behind.
+        s.scene.layer_mut(who).unwrap().locked = true;
+        let (hand, old) = (place(&s, Joint::Hand(0)), s.scene.layer(back).unwrap().place.at);
+        s.remove();
+        assert!(s.scene.layer(who).is_some() && s.scene.at(from) != Some(who));
+        s.scene.layer_mut(back).unwrap().locked = true;
+        for at in [hand, from] {
+            s.picked = Some(who);
+            let scene = s.scene.clone();
+            drag(&mut s, at, [at[0] + 90.0, at[1]]);
+            assert_eq!((s.scene.layer(back).unwrap().place.at, place(&s, Joint::Hand(0))), (old, hand));
+            s.scene = scene;
+        }
+        for id in [who, back] {
+            s.scene.layer_mut(id).unwrap().locked = false;
+        }
+        s.picked = Some(who);
+        frame(&mut s, vec![]);
         // The camera goes around it, which is no step to go back, and the shot stays.
         s.camera = Some(s.start_camera());
         frame(&mut s, vec![]);
