@@ -1,7 +1,9 @@
 //! The part of a picture that is made new: painting it, and putting the new part in.
 
+use std::sync::Arc;
+
 use eframe::egui::{Pos2, Rect};
-use image::{GrayImage, Luma, Rgb, RgbImage};
+use image::{GrayImage, Luma, Rgb, RgbImage, RgbaImage};
 
 use crate::sizes::{self, Size};
 
@@ -33,6 +35,85 @@ pub struct Painted {
     /// The model sees just this part, and makes all it sees new. The mask only says what is
     /// taken from that. For replacing somebody: what is kept around them holds on to them.
     pub alone: bool,
+    /// Who stands there instead while the model looks: it copies a face that it can see.
+    pub stand: Option<Arc<RgbaImage>>,
+}
+
+/// Takes the head and the skin of somebody out of a picture. `stand` is laid over all of it, and
+/// holds four things: where the head was, where other skin was, and how bright a grey head is
+/// that looks the same way, and where that is.
+fn anonymous(picture: &RgbImage, stand: &RgbaImage) -> RgbImage {
+    use image::imageops::{resize, FilterType::Triangle};
+    let (w, h) = picture.dimensions();
+    let stand = resize(stand, w, h, Triangle);
+    let bright = |p: &Rgb<u8>| 0.3 * p.0[0] as f32 + 0.59 * p.0[1] as f32 + 0.11 * p.0[2] as f32;
+    // As bright as whoever was there, or a night would have a lamp in it.
+    let (sum, count) = picture.pixels().zip(stand.pixels()).filter(|(_, s)| s.0[0].max(s.0[1]) > 200).fold((0.0, 0.0), |a, (p, _)| (a.0 + bright(p), a.1 + 1.0));
+    let tone: f32 = if count > 0.0 { (sum / count / 140.0f32).clamp(0.3, 1.15) } else { 1.0 };
+    let mut out = picture.clone();
+    // The skin first, or its colour would run on over the head.
+    for (p, s) in out.pixels_mut().zip(stand.pixels()) {
+        let own = bright(p);
+        p.0 = p.0.map(|v| (v as f32 + (own - v as f32) * s.0[1] as f32 / 255.0).round() as u8);
+    }
+    let behind = resize(&closed(&out, &stand), w, h, Triangle);
+    for ((p, s), b) in out.pixels_mut().zip(stand.pixels()).zip(behind.pixels()) {
+        let [head, _, grey, there] = s.0.map(|v| v as f32 / 255.0);
+        for (v, b) in p.0.iter_mut().zip(b.0) {
+            let new = *v as f32 + (b as f32 - *v as f32) * head;
+            *v = (new + (grey * 255.0 * tone - new) * there).round() as u8;
+        }
+    }
+    out
+}
+
+/// A small copy in which the colours around the head run on over it.
+fn closed(picture: &RgbImage, stand: &RgbaImage) -> RgbImage {
+    let k = (384.0 / picture.width().max(picture.height()) as f32).min(1.0);
+    let (w, h) = (((picture.width() as f32 * k) as u32).max(1), ((picture.height() as f32 * k) as u32).max(1));
+    let small = image::imageops::thumbnail(picture, w, h);
+    let hole = image::imageops::thumbnail(stand, w, h);
+    // Colours times how much they count, and that. Each is half as large as the one before.
+    type Level = (usize, usize, Vec<[f32; 4]>);
+    let first = small.pixels().zip(hole.pixels()).map(|(p, s)| {
+        let much = if s.0[0] > 2 { 0.0 } else { 1.0 };
+        [p.0[0] as f32 * much, p.0[1] as f32 * much, p.0[2] as f32 * much, much]
+    });
+    let mut all: Vec<Level> = vec![(w as usize, h as usize, first.collect())];
+    while let Some((w, h, old)) = all.last().filter(|(w, h, _)| *w > 1 || *h > 1) {
+        let (nw, nh) = (w.div_ceil(2), h.div_ceil(2));
+        let mut new = vec![[0.0; 4]; nw * nh];
+        for (i, p) in old.iter().enumerate() {
+            let to = &mut new[i / w / 2 * nw + i % w / 2];
+            to.iter_mut().zip(p).for_each(|(a, b)| *a += b);
+        }
+        all.push((nw, nh, new));
+    }
+    let mut below: Level = all.pop().expect("there is one");
+    while let Some((w, h, own)) = all.pop() {
+        let (bw, bh, coarse) = &below;
+        let at = |x: usize, y: usize| {
+            let p = coarse[y.min(bh - 1) * bw + x.min(bw - 1)];
+            p.map(|v| v / p[3].max(1e-6))
+        };
+        let new = own.iter().enumerate().map(|(i, p)| {
+            if p[3] > 0.0 {
+                return *p;
+            }
+            let place = |v: usize| {
+                let v = ((v as f32 + 0.5) / 2.0 - 0.5).max(0.0);
+                (v as usize, v.fract())
+            };
+            let ((x, fx), (y, fy)) = (place(i % w), place(i / w));
+            let (a, b, c, d) = (at(x, y), at(x + 1, y), at(x, y + 1), at(x + 1, y + 1));
+            std::array::from_fn(|n| (a[n] * (1.0 - fx) + b[n] * fx) * (1.0 - fy) + (c[n] * (1.0 - fx) + d[n] * fx) * fy)
+        });
+        below = (w, h, new.collect());
+    }
+    RgbImage::from_fn(w, h, |x, y| {
+        let p = below.2[(y * w + x) as usize];
+        Rgb([0, 1, 2].map(|i| (p[i] / p[3].max(1e-6)) as u8))
+    })
 }
 
 /// Bright where the picture is painted over, on a grid of its own.
@@ -131,6 +212,7 @@ pub struct Patch {
     /// The size it is made in.
     pub size: Size,
     alone: bool,
+    stand: Option<Arc<RgbaImage>>,
 }
 
 impl Patch {
@@ -164,7 +246,7 @@ impl Patch {
         // A megapixel is enough for one person, and quick.
         let most = if painted.alone { own.max(1 << 20) } else { own.saturating_mul(ENLARGED).max(LEAST.1 * LEAST.1) };
         let (w, h) = sizes::with_shape(crop[2], crop[3], pixels.min(most));
-        Some(Patch { shown, picture, crop, size: Size { w, h }, alone: painted.alone })
+        Some(Patch { shown, picture, crop, size: Size { w, h }, alone: painted.alone, stand: painted.stand.clone() })
     }
 
     /// Whether each square of the new picture is made new, row by row.
@@ -194,6 +276,8 @@ impl Patch {
     /// What the model gets to see.
     pub fn seen(&self, picture: &RgbImage) -> RgbImage {
         let [x, y, w, h] = self.crop;
+        let new = self.stand.as_ref().map(|s| anonymous(picture, s));
+        let picture = new.as_ref().unwrap_or(picture);
         let part = image::imageops::crop_imm(picture, x, y, w, h).to_image();
         image::imageops::resize(&part, self.size.w, self.size.h, image::imageops::FilterType::Lanczos3)
     }
@@ -363,6 +447,24 @@ mod tests {
     }
 
     #[test]
+    fn a_face_that_goes_is_not_shown() {
+        // A red head on green, with a blue hand below.
+        let picture = RgbImage::from_fn(400, 600, |x, y| Rgb(if (120..280).contains(&x) && (100..260).contains(&y) { [220, 40, 40] } else if (120..280).contains(&x) && y > 500 { [40, 40, 220] } else { [40, 160, 40] }));
+        let stand = RgbaImage::from_fn(200, 300, |x, y| {
+            let (head, hand) = ((55..145).contains(&x) && (45..135).contains(&y), (60..140).contains(&x) && y > 250);
+            let there = (80..120).contains(&x) && (70..110).contains(&y);
+            image::Rgba([255 * head as u8, 255 * (head || hand) as u8, 150 * there as u8, 255 * there as u8])
+        });
+        let new = anonymous(&picture, &stand);
+        let at = |x, y| new.get_pixel(x, y).0;
+        let grey = |[r, g, b]: [u8; 3]| r.abs_diff(g) < 3 && g.abs_diff(b) < 3;
+        assert!(grey(at(200, 180)) && grey(at(200, 560)), "{:?} {:?}", at(200, 180), at(200, 560));
+        // The background runs on where only hair was, and the rest stays.
+        assert!(at(130, 110).iter().zip([40u8, 160, 40]).all(|(a, b)| a.abs_diff(b) < 25), "{:?}", at(130, 110));
+        assert_eq!(at(30, 400), [40, 160, 40]);
+    }
+
+    #[test]
     fn paints_and_erases() {
         let mut m = Mask::new(PICTURE);
         assert!(m.is_empty());
@@ -383,8 +485,8 @@ mod tests {
 
     #[test]
     fn looks_at_what_is_around() {
-        let painted = |at, radius, close| Painted { mask: dot(PICTURE, at, radius), soft: 0.0, close, alone: false };
-        assert!(Patch::new(&Painted { mask: Mask::new(PICTURE), soft: 5.0, close: true, alone: false }, PICTURE, 1 << 20).is_none());
+        let painted = |at, radius, close| Painted { mask: dot(PICTURE, at, radius), soft: 0.0, close, alone: false, stand: None };
+        assert!(Patch::new(&Painted { mask: Mask::new(PICTURE), soft: 5.0, close: true, alone: false, stand: None }, PICTURE, 1 << 20).is_none());
         let p = Patch::new(&painted(Pos2::new(1150.0, 400.0), 30.0, true), PICTURE, 1 << 20).expect("painted");
         // Not past the edge, and square, so with a megapixel.
         assert_eq!((p.crop, p.size), ([688, 144, 512, 512], Size { w: 1024, h: 1024 }));
@@ -400,9 +502,9 @@ mod tests {
         let picture = Size { w: 1664, h: 1248 };
         let mut mask = Mask::new(picture);
         mask.line(Pos2::new(1130.0, 500.0), Pos2::new(1130.0, 850.0), 290.0, false);
-        let near = Patch::new(&Painted { mask: mask.clone(), soft: 6.0, close: true, alone: false }, picture, 1664 * 1248).expect("painted");
+        let near = Patch::new(&Painted { mask: mask.clone(), soft: 6.0, close: true, alone: false, stand: None }, picture, 1664 * 1248).expect("painted");
         assert_eq!(near.crop, [0, 0, 1664, 1248]);
-        let p = Patch::new(&Painted { mask, soft: 6.0, close: true, alone: true }, picture, 1664 * 1248).expect("painted");
+        let p = Patch::new(&Painted { mask, soft: 6.0, close: true, alone: true, stand: None }, picture, 1664 * 1248).expect("painted");
         let [x, y, w, h] = p.crop;
         assert!((640..730).contains(&w) && (980..1070).contains(&h), "{w} x {h}");
         assert!((x + w / 2).abs_diff(1130) < 3 && (y + h / 2).abs_diff(675) < 3);
@@ -425,7 +527,7 @@ mod tests {
         let old = RgbImage::from_fn(1184, 1776, |x, y| Rgb(if person(x, y) { [128; 3] } else { scene(x, y).map(|v| v as u8) }));
         let mut mask = Mask::new(picture);
         mask.line(Pos2::new(650.0, 800.0), Pos2::new(650.0, 1700.0), 290.0, false);
-        let p = Patch::new(&Painted { mask, soft: 6.0, close: true, alone: true }, picture, 1184 * 1776).expect("painted");
+        let p = Patch::new(&Painted { mask, soft: 6.0, close: true, alone: true, stand: None }, picture, 1184 * 1776).expect("painted");
         let [left, top, w, h] = p.crop;
         // The model made all of it darker and warmer, and the person larger.
         type Light = fn([f32; 3]) -> [f32; 3];
@@ -461,7 +563,7 @@ mod tests {
         let mut mask = Mask::new(picture);
         let grid = FINEST as f32 / 4800.0;
         mask.line(Pos2::new(1500.0, 1300.0) * grid, Pos2::new(3250.0, 1300.0) * grid, 200.0 * grid, false);
-        let p = Patch::new(&Painted { mask, soft: 0.0, close: true, alone: false }, picture, 1184 * 896).expect("painted");
+        let p = Patch::new(&Painted { mask, soft: 0.0, close: true, alone: false, stand: None }, picture, 1184 * 896).expect("painted");
         let [_, _, w, h] = p.crop;
         // 2150 x 400 painted, and it was shown in 4300 x 2550 before.
         assert!(w.abs_diff(2950) < 30 && h.abs_diff(1260) < 30, "{w} x {h}");
@@ -472,7 +574,7 @@ mod tests {
     fn leaves_the_rest_alone() {
         let old = RgbImage::from_fn(1200, 800, |x, y| Rgb([(x % 251) as u8, (y % 241) as u8, 7]));
         for (soft, close) in [(0.0, true), (8.0, true), (8.0, false)] {
-            let painted = Painted { mask: dot(PICTURE, Pos2::new(500.0, 300.0), 60.0), soft, close, alone: false };
+            let painted = Painted { mask: dot(PICTURE, Pos2::new(500.0, 300.0), 60.0), soft, close, alone: false, stand: None };
             let p = Patch::new(&painted, PICTURE, 1 << 20).expect("painted");
             let white = RgbImage::from_pixel(p.size.w, p.size.h, Rgb([255; 3]));
             let mut new = old.clone();

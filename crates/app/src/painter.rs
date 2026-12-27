@@ -111,7 +111,7 @@ impl Painter {
                 ctx2.request_repaint();
             }
         });
-        let work = old.unwrap_or_else(|| Painted { mask: Mask::new(size), soft: SOFT, close: true, alone: false });
+        let work = old.unwrap_or_else(|| Painted { mask: Mask::new(size), soft: SOFT, close: true, alone: false, stand: None });
         let paint = overlay(ctx, &work.mask);
         Painter { file, size, texture, sharp: Some(sharp), work, paint, before: Vec::new(), after: Vec::new(), tool: Tool::Brush, width: 5.0, stroke: None, zoom: None, offset: Vec2::ZERO, task: None, picture: None, clicks: None, problem: None }
     }
@@ -122,7 +122,7 @@ impl Painter {
         let size = Size { w: picture.width(), h: picture.height() };
         let picture = Arc::new(picture);
         let texture = ctx.load_texture("picture to choose from", gallery::at_most(RgbImage::clone(&picture), ctx.input(|i| i.max_texture_side) as u32), TextureOptions::LINEAR);
-        let work = Painted { mask: old.map_or_else(|| Mask::new(size), Mask), soft: 0.0, close: false, alone: false };
+        let work = Painted { mask: old.map_or_else(|| Mask::new(size), Mask), soft: 0.0, close: false, alone: false, stand: None };
         let paint = overlay(ctx, &work.mask);
         Painter { file: PathBuf::new(), size, texture, sharp: None, work, paint, before: Vec::new(), after: Vec::new(), tool: Tool::Brush, width: 12.0, stroke: None, zoom: None, offset: Vec2::ZERO, task: Some(task), picture: Some(picture), clicks: None, problem: None }
     }

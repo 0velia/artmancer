@@ -188,6 +188,12 @@ impl Figure {
         self.draw_behind(fine, &|_| false)
     }
 
+    /// Only the head and the upper half of the neck.
+    pub fn bust(&self) -> RgbaImage {
+        let (p, size) = (self.points(), self.bones().head);
+        self.draw_behind(true, &|at| dot(sub(at, p.neck), self.pose.head) < 0.02 * size || crate::len(sub(at, p.head)) > 0.21 * size)
+    }
+
     /// Without the places of which `hidden` says that something is in front of them.
     ///
     /// The light comes from everywhere and from the viewer, never from a side: models took over

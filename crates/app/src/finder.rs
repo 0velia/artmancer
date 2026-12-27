@@ -8,7 +8,7 @@ use std::time::Duration;
 use cutout::{Click, Cutout, Face, Hands, People, Person, Things, Wanted};
 use download::{Download, Model, Phase, RemoteFile};
 use eframe::egui::Context;
-use image::{GrayImage, RgbImage};
+use image::{GrayImage, RgbImage, RgbaImage};
 
 use crate::refmods::Kind;
 use crate::store;
@@ -123,6 +123,16 @@ pub type Masks = Finder<Option<GrayImage>>;
 pub type Poses = Finder<Vec<Person>>;
 /// Whole pictures, with their holes painted over.
 pub type Fills = Finder<RgbImage>;
+/// Somebody whose place another one takes: where their face, hair and skin are, who stands there
+/// instead (see `Painted::stand`), and what their face does.
+pub struct Leaving {
+    pub bare: GrayImage,
+    pub stand: RgbaImage,
+    pub mien: String,
+}
+pub type Leavings = Finder<Option<Leaving>>;
+/// From a picture, all that isn't worn, the head with its hair, and the people.
+pub type Draw = fn(&RgbImage, &GrayImage, Option<&GrayImage>, &[Person]) -> RgbaImage;
 pub type Faces = Finder<Option<Face>>;
 
 impl Masks {
@@ -159,12 +169,36 @@ impl Fills {
     }
 }
 
+impl Leavings {
+    pub fn leaving(ctx: &Context, picture: RgbImage, draw: Draw) -> Self {
+        let open: Open<_> = Arc::new(move || {
+            let (model, people) = (Cutout::open(&store::models().join(FILE)).map_err(|e| e.to_string())?, all_people()?);
+            Ok(Box::new(move |picture: &RgbImage| {
+                let mask = |wanted| model.mask(picture, wanted).map_err(|e| e.to_string());
+                let Some(bare) = mask(Wanted::Skin)? else { return Ok(None) };
+                let all = people.find(picture).map_err(|e| e.to_string())?;
+                let mien = all.first().and_then(|p| p.mien.as_ref()).map_or(String::new(), |m| m.words());
+                let stand = draw(picture, &bare, mask(Wanted::Head)?.as_ref(), &all);
+                Ok(Some(Leaving { bare, stand, mien }))
+            }))
+        });
+        let mut both = model();
+        both.files.extend(poses().files);
+        Self::with(ctx, vec![picture], &both, open)
+    }
+}
+
+/// Finds people with their hands and faces.
+fn all_people() -> Result<People, String> {
+    let hands = Hands::open(&store::models().join(HANDS)).map_err(|e| e.to_string())?;
+    let faces = cutout::Faces::open(&store::models().join(FACES)).map_err(|e| e.to_string())?;
+    Ok(People::open(&store::models().join(POSES)).map_err(|e| e.to_string())?.with(hands, faces))
+}
+
 impl Poses {
     pub fn people(ctx: &Context, picture: RgbImage) -> Self {
         let open: Open<_> = Arc::new(|| {
-            let hands = Hands::open(&store::models().join(HANDS)).map_err(|e| e.to_string())?;
-            let faces = cutout::Faces::open(&store::models().join(FACES)).map_err(|e| e.to_string())?;
-            let model = People::open(&store::models().join(POSES)).map_err(|e| e.to_string())?.with(hands, faces);
+            let model = all_people()?;
             Ok(Box::new(move |picture: &RgbImage| model.find(picture).map_err(|e| e.to_string())))
         });
         Self::with(ctx, vec![picture], &poses(), open)

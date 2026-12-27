@@ -24,7 +24,7 @@ use image::{GrayImage, RgbImage, RgbaImage};
 use serde::{Deserialize, Serialize};
 
 use crate::app::{action, choice_row, choices, dropdown, fit, icon_button, rail, shape_chip, size_row};
-use crate::finder::{self, Fills, Masks, Poses};
+use crate::finder::{self, Fills, Leavings, Masks, Poses};
 use crate::gallery;
 use crate::icons::{self, Icon};
 use crate::costume::Whom;
@@ -502,8 +502,13 @@ fn people(scene: &Scene, refmods: &[RefMod]) -> String {
             _ => " Both hands point with a straight index finger, and the other fingers are closed.",
         };
         let face = face_of(l);
+        // Qwen Image let them keep the grey suit if nothing else was named.
+        let clothes = match l.wears.is_some() || names_clothes(words) {
+            true => "",
+            false if words.is_empty() => " The tight grey suit is gone: they wear loose ordinary clothes in other colours that suit this place, such as a shirt with buttons and long trousers, with folds and seams.",
+            false => " The tight grey suit is gone: they wear loose clothes in other colours that suit who they are and this place, with folds and seams.",
+        };
         let who = match (words, shape, cast) {
-            ("", "", None) if points.is_empty() && face.is_empty() => continue,
             ("", "", None) => "a person".into(),
             ("", "", Some(_)) => "a person".to_string(),
             ("", shape, _) => shape.to_string(),
@@ -517,7 +522,7 @@ fn people(scene: &Scene, refmods: &[RefMod]) -> String {
             (_, 3) => "The mannequin in the middle".into(),
             (i, _) => format!("Mannequin number {} from the left", i + 1),
         };
-        text += &format!(" {place} is {who}.{points}{face}");
+        text += &format!(" {place} is {who}.{clothes}{points}{face}");
     }
     let edges = edges(scene);
     if !edges.is_empty() {
@@ -649,6 +654,39 @@ pub struct Role {
     /// Only for this one.
     pub lora: Option<(PathBuf, f64)>,
     pub painted: Painted,
+}
+
+/// Before what is asked for if a picture has a grey head instead of the old one.
+const STAND: &str = "In <image_1> a grey dummy head, or a blur, and grey skin stand in for somebody who isn't painted yet. ";
+
+/// Who stands in a picture for the people in it, while they become somebody else: no hair, no
+/// face of their own and no colour, but a head that looks the same way. See `Painted::stand`.
+fn stand_in(picture: &RgbImage, bare: &GrayImage, head: Option<&GrayImage>, people: &[Person]) -> RgbaImage {
+    let (w, h) = picture.dimensions();
+    let nothing = GrayImage::new(w, h);
+    let head = head.unwrap_or(&nothing);
+    let rows: Vec<u32> = head.enumerate_pixels().filter(|p| p.2.0[0] > 100).map(|p| p.1).collect();
+    let high = rows.iter().max().zip(rows.iter().min()).map_or(0, |(b, t)| b - t);
+    // Loose hair and soft edges, too.
+    let sharp = |m: &GrayImage| GrayImage::from_fn(w, h, |x, y| image::Luma([if m.get_pixel(x, y).0[0] > 60 { 255 } else { 0 }]));
+    let head = scene::grown(&sharp(head), (high as f32 * 0.05).round() as i64);
+    let bare = scene::grown(&sharp(bare), (h as f32 * 0.004).round() as i64);
+    let mut out = RgbaImage::from_fn(w, h, |x, y| image::Rgba([head.get_pixel(x, y).0[0], bare.get_pixel(x, y).0[0], 0, 0]));
+    let mut scene = Scene::default();
+    scene.size = Size { w, h };
+    let id = scene.add(String::new(), RgbaImage::new(w, h));
+    // The largest is in front.
+    for p in people.iter().rev() {
+        let f = posed(&Figure::new(figure::pose(0).0), p);
+        let Some(l) = scene.cover(id, String::new(), f, &same_places(&f, p)).and_then(|id| scene.layer(id)) else { continue };
+        let bust = l.figure.unwrap_or(f).bust();
+        for (x, y, p) in out.enumerate_pixels_mut().filter(|(_, _, p)| p.0[0] > 0) {
+            if let Some(q) = l.pixel_in([x as f32 + 0.5, y as f32 + 0.5]).map(|(x, y)| bust.get_pixel(x, y).0).filter(|q| q[3] > 0) {
+                (p.0[2], p.0[3]) = (q[0], q[3]);
+            }
+        }
+    }
+    out
 }
 
 /// How many pictures of a character go along.
@@ -835,7 +873,7 @@ pub struct Studio {
     opening: Option<Receiver<Opened>>,
     finder: Option<(u64, Masks)>,
     /// Looks for the face, the hair and the skin in a picture whose person becomes another.
-    barer: Option<(u64, Masks)>,
+    barer: Option<(u64, Leavings)>,
     /// Pictures in which nobody was found.
     nobody: Vec<u64>,
     /// Paints what was behind something in the picture of a layer, and where.
@@ -976,6 +1014,9 @@ impl Studio {
             let own = l.who.trim().trim_end_matches('.');
             // Its trigger words are what a LoRA listens to.
             let own = &lora.iter().flat_map(|(l, _)| l.triggers.iter().map(String::as_str)).chain(Some(own).filter(|o| !o.is_empty())).collect::<Vec<_>>().join(", ");
+            // Pictures of somebody new win over an old face. The words of a LoRA don't: then it
+            // mustn't be seen.
+            let stand = if cast.is_none() && lora.is_some() { self.scene.absent(l) } else { None };
             let words = role(own, cast.and_then(|r| r.whom), pictures.len(), whole && clothes.is_empty() && own.is_empty(), clothes.len());
             let front = if self.scene.is_covered(l) { " Whatever is in front of this person stays in front, exactly as it is, and hides the same parts of the new one." } else { "" };
             let face = match (face_of(l), pictures.is_empty()) {
@@ -984,16 +1025,21 @@ impl Studio {
                 (f, false) => f + " It is this one, and not that of the other images.",
             };
             let Some(figure) = figure else {
+                let there = stand.is_some();
+                let words = if there { STAND.to_string() + &words } else { words };
                 let kept = if clothes.is_empty() { " The clothes stay exactly those of <image_1>, with the same folds, and the hands keep holding what they hold." } else { "" };
-                let look = if l.mien.trim().is_empty() { " The new face has the same expression and looks the same way as the face in <image_1>." } else { "" };
+                let look = if let Some((_, mien)) = l.absent.as_ref().filter(|_| there) {
+                    let mien = if mien.is_empty() { String::new() } else { format!(" The expression on the face: {mien}.") };
+                    mien + " The head is turned and tilted just like the grey one. Nothing is grey or blurred any more: it is a real head with a face and hair of its own, and real skin of one colour on the face, the arms and the hands."
+                } else { " The new face has the same expression and looks the same way as the face in <image_1>.".to_string() };
                 pictures.extend(clothes);
-                all.push(Role { words: words + kept + look + &face + front, pictures, lora: lora.map(|(l, strength)| (l.path.clone(), strength)), painted: Painted { mask: Mask(self.scene.around(l)), soft: 6.0, close: true, alone: true } });
+                all.push(Role { words: words + kept + &look + front, pictures, lora: lora.map(|(l, strength)| (l.path.clone(), strength)), painted: Painted { mask: Mask(self.scene.around(l)), soft: 6.0, close: true, alone: true, stand: stand.map(Arc::new) } });
                 continue;
             };
             let edge = cut_at(&self.scene, l, &figure).map_or(String::new(), |at| format!(" The lower edge of the image cuts this person off {at}, and that stays so: the feet and shoes can't be seen."));
             let words = words + &face + &edge + &behind(l, &figure, "The person") + front;
             pictures.extend(clothes);
-            all.push(Role { words, pictures, lora: lora.map(|(l, strength)| (l.path.clone(), strength)), painted: Painted { mask: Mask(self.scene.around(l)), soft: 6.0, close: true, alone: true } });
+            all.push(Role { words, pictures, lora: lora.map(|(l, strength)| (l.path.clone(), strength)), painted: Painted { mask: Mask(self.scene.around(l)), soft: 6.0, close: true, alone: true, stand: None } });
         }
         Ok(all)
     }
@@ -1220,7 +1266,7 @@ impl Studio {
             self.problem = Some(format!("The image could not be written: {e}"));
             return;
         }
-        self.fill = Some(Fill { words: SHARPEN.into(), picture: Some(file), painted: Some(Painted { mask: Mask(hole), soft: 5.0, close: true, alone: false }), size: None, family: Some(Family::Qwen21), new_seed: true });
+        self.fill = Some(Fill { words: SHARPEN.into(), picture: Some(file), painted: Some(Painted { mask: Mask(hole), soft: 5.0, close: true, alone: false, stand: None }), size: None, family: Some(Family::Qwen21), new_seed: true });
         self.filling = Some(id);
     }
 
@@ -1475,7 +1521,7 @@ impl Studio {
         if self.barer.is_none() {
             let nobody = &self.nobody;
             if let Some(l) = self.scene.layers.iter().find(|l| l.shown && l.is_recast() && l.bare.is_none() && !nobody.contains(&l.id)) {
-                self.barer = Some((l.id, Masks::start(ctx, vec![rgb(&l.picture)], Wanted::Skin, false)));
+                self.barer = Some((l.id, Leavings::leaving(ctx, rgb(&l.picture), stand_in)));
             }
         }
         let Some((id, finder)) = &mut self.barer else { return };
@@ -1488,12 +1534,13 @@ impl Studio {
         if done {
             self.barer = None;
         }
-        for (_, mask) in found {
-            match mask {
-                Ok(Some(mask)) => {
-                    // The mask fits only the picture that was looked at.
-                    if let Some(l) = self.scene.layer_mut(id).filter(|l| l.picture.dimensions() == mask.dimensions()) {
-                        l.bare = Some(Arc::new(mask));
+        for (_, who) in found {
+            match who {
+                Ok(Some(who)) => {
+                    // It fits only the picture that was looked at.
+                    if let Some(l) = self.scene.layer_mut(id).filter(|l| l.picture.dimensions() == who.bare.dimensions()) {
+                        l.bare = Some(Arc::new(who.bare));
+                        l.absent = Some((Arc::new(who.stand), who.mien));
                     }
                 }
                 Ok(None) => {
@@ -3818,9 +3865,12 @@ mod tests {
         assert!(people(&s, &[]).ends_with("that the light of this place makes. The mannequin is a man in a red jacket."), "{}", people(&s, &[]));
         let left = new(&mut s, 100.0, "");
         s.layer_mut(left).unwrap().figure.as_mut().unwrap().shape = 1.0;
-        assert!(people(&s, &[]).ends_with("The mannequin on the left is a woman. The mannequin on the right is a man in a red jacket."));
+        let text = people(&s, &[]);
+        // Whoever has no clothes yet gets some, and nobody else does.
+        assert!(text.contains("The mannequin on the left is a woman. The tight grey suit is gone") && text.matches("suit is gone").count() == 1, "{text}");
+        assert!(text.ends_with("The mannequin on the right is a man in a red jacket."), "{text}");
         s.layer_mut(right).unwrap().shown = false;
-        assert!(people(&s, &[]).ends_with("The mannequin is a woman."));
+        assert!(people(&s, &[]).contains("The mannequin is a woman. The tight"));
     }
 
     #[test]
@@ -3840,7 +3890,7 @@ mod tests {
             (l.place.at[0], l.cast, l.wears) = (x, file(cast), wears.and_then(file));
         }
         let first = s.wish(Family::Klein9, Light::Own, &shelf.all);
-        assert!(first.ends_with("on the left is a man. The mannequin on the right is a woman."), "{first}");
+        assert!(first.contains("on the left is a man. The mannequin in the middle is a person. The tight grey") && first.contains("on the right is a woman. The tight grey"), "{first}");
         let roles = s.roles(&shelf.all, &[]).unwrap();
         std::fs::remove_dir_all(dir).unwrap();
         let [bram, petunia] = &roles[..] else { panic!("{}", roles.len()) };
@@ -3981,6 +4031,11 @@ mod tests {
         s.scene.layer_mut(id).unwrap().bare = Some(Arc::new(GrayImage::from_fn(600, 900, |_, y| image::Luma([if y < 400 { 255 } else { 0 }]))));
         let roles = s.roles(&[], std::slice::from_ref(&lora)).unwrap();
         assert!(roles.len() == 1 && roles[0].words.contains("oldknight") && roles[0].words.contains("The clothes stay exactly those of <image_1>"), "{}", roles[0].words);
+        // With the old head gone, nothing may ask for it.
+        s.scene.layer_mut(id).unwrap().absent = Some((Arc::new(RgbaImage::from_pixel(600, 900, image::Rgba([255, 255, 120, 255]))), "smiling".into()));
+        let new = s.roles(&[], std::slice::from_ref(&lora)).unwrap();
+        assert!(new[0].painted.stand.is_some() && new[0].words.contains("dummy head") && new[0].words.contains("face: smiling."), "{}", new[0].words);
+        assert!(!new[0].words.contains("as the face in"), "{}", new[0].words);
         // Only the upper part is painted.
         let mask = &roles[0].painted.mask.0;
         let at = |p: [f32; 2]| {
@@ -4481,6 +4536,32 @@ mod tests {
                 }
             }
             out.save(get("OUT").join(format!("{}-bare.png", std::path::Path::new(file).file_stem().unwrap().to_string_lossy()))).unwrap();
+        }
+    }
+
+    /// `MODELS=dir PHOTOS=a.jpg,b.jpg OUT=dir`: what the model sees instead of each person.
+    #[test]
+    #[ignore = "needs models and photos"]
+    fn who_stands_in() {
+        let get = |n: &str| std::path::PathBuf::from(std::env::var(n).unwrap());
+        let open = |f: &str| get("MODELS").join(f);
+        let model = cutout::Cutout::open(&open("selfie.tflite")).unwrap();
+        let people = cutout::People::open(&open("pose_landmarker_heavy.task")).unwrap().with(cutout::Hands::open(&open("hand_landmarker.task")).unwrap(), cutout::Faces::open(&open("face_landmarker.task")).unwrap());
+        for file in std::env::var("PHOTOS").unwrap().split(',') {
+            let photo = scene::at_most(image::open(file).unwrap().into_rgba8(), 1400);
+            let mut s = Studio::default();
+            (s.scene.size.w, s.scene.size.h) = photo.dimensions();
+            let id = s.scene.add("P".into(), photo.clone());
+            let photo = rgb(&photo);
+            let bare = model.mask(&photo, Wanted::Skin).unwrap().expect("somebody");
+            let stand = stand_in(&photo, &bare, model.mask(&photo, Wanted::Head).unwrap().as_ref(), &people.find(&photo).unwrap());
+            let l = s.scene.layer_mut(id).unwrap();
+            (l.bare, l.absent) = (Some(Arc::new(bare)), Some((Arc::new(stand), String::new())));
+            let l = s.scene.layer(id).unwrap();
+            let painted = Painted { mask: Mask(s.scene.around(l)), soft: 6.0, close: true, alone: true, stand: s.scene.absent(l).map(Arc::new) };
+            let (w, h) = photo.dimensions();
+            let seen = crate::mask::Patch::new(&painted, Size { w, h }, 1 << 20).unwrap().seen(&photo);
+            seen.save(get("OUT").join(format!("{}-stand.png", std::path::Path::new(file).file_stem().unwrap().to_string_lossy()))).unwrap();
         }
     }
 

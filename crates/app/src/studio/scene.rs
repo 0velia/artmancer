@@ -59,6 +59,9 @@ pub struct Layer {
     pub lora: Option<(String, f32)>,
     /// Where the face, the hair and the skin of somebody in a picture are, once it was looked for.
     pub bare: Option<Arc<GrayImage>>,
+    /// Who stands there while a model makes somebody new, as large as the picture (see
+    /// `Painted::stand`), and what the old face does.
+    pub absent: Option<(Arc<RgbaImage>, String)>,
     pub shown: bool,
     /// Nothing on the canvas moves, turns, poses or deletes it, and clicks go through it.
     pub locked: bool,
@@ -190,13 +193,17 @@ impl Layer {
     }
 
     fn pixel_at(&self, point: [f32; 2]) -> Option<(u32, u32)> {
+        self.pixel_in(point).filter(|&(x, y)| self.picture.get_pixel(x, y).0[3] > 40 && self.cut.as_ref().is_none_or(|c| c.get_pixel(x, y).0[0] > 40))
+    }
+
+    /// The pixel of the picture that lies here, whether it can be seen or not.
+    pub fn pixel_in(&self, point: [f32; 2]) -> Option<(u32, u32)> {
         let ([x, y], [w, h]) = (self.place.back(point), self.sides());
         let (x, y) = (x + w / 2.0, y + h / 2.0);
         if x < 0.0 || y < 0.0 || x >= w || y >= h {
             return None;
         }
-        let (x, y) = (x as u32 + self.frame[0], y as u32 + self.frame[1]);
-        (self.picture.get_pixel(x, y).0[3] > 40 && self.cut.as_ref().is_none_or(|c| c.get_pixel(x, y).0[0] > 40)).then_some((x, y))
+        Some((x as u32 + self.frame[0], y as u32 + self.frame[1]))
     }
 
     pub fn resize(&mut self, scale: f32) {
@@ -276,7 +283,7 @@ impl Layer {
             p.0[..3].copy_from_slice(&n.0);
         }
         self.picture = Arc::new(picture);
-        self.bare = None;
+        (self.bare, self.absent) = (None, None);
     }
 
     /// For a model to look at: only what can be seen. Behind it is this small picture, so large
@@ -452,7 +459,9 @@ impl Scene {
             mien: String::new(),
             cast: None,
             wears: None,
-            lora: None, bare: None,
+            lora: None,
+            bare: None,
+            absent: None,
             shown: true,
             locked: false,
             opacity: 1.0,
@@ -929,6 +938,22 @@ impl Scene {
         out
     }
 
+    /// Who stands at the place of somebody in a picture while the model looks. What lies in
+    /// front of them stays.
+    pub fn absent(&self, l: &Layer) -> Option<RgbaImage> {
+        let (stand, _) = l.absent.as_ref()?;
+        let above: Vec<&Layer> = self.layers.iter().skip_while(|o| o.id != l.id).skip(1).filter(|o| o.shown && o.opacity > 0.5).collect();
+        let (w, h) = Mask::new(self.size).0.dimensions();
+        let step = self.size.w as f32 / w as f32;
+        Some(RgbaImage::from_fn(w, h, |x, y| {
+            let at = [(x as f32 + 0.5) * step, (y as f32 + 0.5) * step];
+            match l.pixel_in(at) {
+                Some((x, y)) if !above.iter().any(|o| o.is_at(at)) => *stand.get_pixel(x, y),
+                _ => Rgba([0; 4]),
+            }
+        }))
+    }
+
     /// Whether something lies in front of this layer.
     pub fn is_covered(&self, l: &Layer) -> bool {
         let above: Vec<&Layer> = self.layers.iter().skip_while(|o| o.id != l.id).skip(1).filter(|o| o.shown && o.opacity > 0.5).collect();
@@ -1139,7 +1164,7 @@ impl Scene {
             }
             let id = scene.new_id();
             let (opacity, soft) = (l.opacity.clamp(0.0, 1.0), l.soft.clamp(0.0, 100.0));
-            scene.layers.push(Layer { id, name: l.name, picture: Arc::new(picture), cut: cut.map(Arc::new), frame, place: l.place, figure: l.figure, stand: l.stand, solid: l.solid, ground: l.ground, paint, skin, made: None, leans: l.leans, backdrop: l.backdrop, who: l.who, mien: l.mien, cast: l.cast, wears: l.wears, lora: l.lora.filter(|l| l.1.is_finite()), bare: None, shown: l.shown, locked: l.locked, opacity, soft });
+            scene.layers.push(Layer { id, name: l.name, picture: Arc::new(picture), cut: cut.map(Arc::new), frame, place: l.place, figure: l.figure, stand: l.stand, solid: l.solid, ground: l.ground, paint, skin, made: None, leans: l.leans, backdrop: l.backdrop, who: l.who, mien: l.mien, cast: l.cast, wears: l.wears, lora: l.lora.filter(|l| l.1.is_finite()), bare: None, absent: None, shown: l.shown, locked: l.locked, opacity, soft });
         }
         scene.arrange(true);
         Ok(scene)
