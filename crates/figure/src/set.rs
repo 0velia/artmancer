@@ -1,6 +1,8 @@
 //! What mannequins stand on and in front of: a ground, walls and simple shapes, all seen by one
 //! eye. In the world, x goes to the right, y up, and the eye looks along -z. The ground is at 0.
 
+use std::sync::Arc;
+
 use super::{Figure, V, add, body, cross, dot, draw::Lamp, len, mix, mul, sub, unit};
 use image::{GrayImage, RgbImage, RgbaImage};
 use serde::{Deserialize, Serialize};
@@ -736,12 +738,15 @@ fn mean(pixel: &mut [u8], looks: usize, all: impl Iterator<Item = (V, f32)>) {
 }
 
 /// An image that lies on a wall, on an area or on the ground, as large as in real life. Beyond
-/// its edges it goes on as in a mirror, so that no seam shows.
+/// its edges it goes on as in a mirror, so that no seam shows, or starts again.
+#[derive(Clone)]
 pub struct Paint {
     /// Each half as large as the one before, for what is far away.
-    levels: Vec<RgbImage>,
+    levels: Arc<Vec<RgbImage>>,
     /// How wide and how high it is, in metres.
     pub metres: [f32; 2],
+    /// It starts again at its edges, as a texture made for that.
+    pub tiled: bool,
 }
 
 impl Paint {
@@ -751,7 +756,29 @@ impl Paint {
             let new = image::imageops::thumbnail(last, (last.width() / 2).max(1), (last.height() / 2).max(1));
             levels.push(new);
         }
-        Self { levels, metres: metres.map(|m| m.max(0.01)) }
+        Self { levels: Arc::new(levels), metres: metres.map(|m| m.max(0.01)), tiled: false }
+    }
+
+    /// The same image in another size.
+    pub fn laid(&self, metres: [f32; 2], tiled: bool) -> Self {
+        Self { levels: self.levels.clone(), metres: metres.map(|m| m.max(0.01)), tiled }
+    }
+
+    /// Whether the left edge goes on at the right one, and the upper one at the lower.
+    pub fn is_seamless(image: &RgbImage) -> bool {
+        let (w, h) = image.dimensions();
+        if w < 16 || h < 16 {
+            return false;
+        }
+        let gap = |a: (u32, u32), b: (u32, u32)| {
+            let (a, b) = (image.get_pixel(a.0, a.1).0, image.get_pixel(b.0, b.1).0);
+            (0..3).map(|i| a[i].abs_diff(b[i]) as f32).sum::<f32>() / 3.0
+        };
+        let column = |a: u32, b: u32| (0..h).map(|y| gap((a, y), (b, y))).sum::<f32>() / h as f32;
+        let row = |a: u32, b: u32| (0..w).map(|x| gap((x, a), (x, b))).sum::<f32>() / w as f32;
+        // As different as two that are beside each other anywhere else.
+        let usual = |of: &dyn Fn(u32, u32) -> f32, long: u32| (1..8).map(|i| of(long * i / 8, long * i / 8 + 1)).sum::<f32>() / 7.0;
+        column(w - 1, 0) < usual(&column, w) * 1.8 + 1.5 && row(h - 1, 0) < usual(&row, h) * 1.8 + 1.5
     }
 
     pub fn image(&self) -> &RgbImage {
@@ -767,13 +794,17 @@ impl Paint {
             let v = v.rem_euclid(2.0);
             if v > 1.0 { 2.0 - v } else { v }
         };
-        let (u, v) = (mirrored(x / self.metres[0]), 1.0 - mirrored(y / self.metres[1]));
+        let (u, v) = (x / self.metres[0], y / self.metres[1]);
+        let (u, v) = if self.tiled { (u.rem_euclid(1.0), 1.0 - v.rem_euclid(1.0)) } else { (mirrored(u), 1.0 - mirrored(v)) };
         let on = |level: usize| {
             let img = &self.levels[level];
             let (w, h) = img.dimensions();
-            let (x, y) = ((u * w as f32 - 0.5).clamp(0.0, (w - 1) as f32), (v * h as f32 - 0.5).clamp(0.0, (h - 1) as f32));
+            let (x, y) = (u * w as f32 - 0.5, v * h as f32 - 0.5);
+            // Half a pixel before its edge a tile already sees the other one.
+            let (x, y) = if self.tiled { (x.rem_euclid(w as f32), y.rem_euclid(h as f32)) } else { (x.clamp(0.0, (w - 1) as f32), y.clamp(0.0, (h - 1) as f32)) };
             let (i, j) = (x as u32, y as u32);
-            let of = |i: u32, j: u32| img.get_pixel(i.min(w - 1), j.min(h - 1)).0.map(|c| c as f32 / 255.0);
+            let beyond = |i: u32, long: u32| if self.tiled { i % long } else { i.min(long - 1) };
+            let of = |i: u32, j: u32| img.get_pixel(beyond(i, w), beyond(j, h)).0.map(|c| c as f32 / 255.0);
             let row = |j: u32| blend(of(i, j), of(i + 1, j), x.fract());
             blend(row(j), row(j + 1), y.fract())
         };
@@ -1140,6 +1171,12 @@ mod tests {
         // Beyond its edge it is mirrored, and far away it is its mean.
         assert_eq!(paint.at([-0.3, 0.8], 0.001), paint.at([0.3, 0.8], 0.001));
         assert!((paint.at([0.3, 0.8], 50.0)[0] - paint.at([1.7, 0.2], 50.0)[0]).abs() < 0.01);
+        // As a tile it starts again.
+        let tile = Paint { tiled: true, ..paint.clone() };
+        assert_eq!(tile.at([-0.3, 0.8], 0.001), tile.at([1.7, 0.8], 0.001));
+        assert!(tile.at([-0.3, 0.8], 0.001)[2] > 0.7 && !Paint::is_seamless(paint.image()));
+        let waves = RgbImage::from_fn(64, 64, |x, y| image::Rgb([((x as f32 / 64.0 * std::f32::consts::TAU).sin() * 90.0 + 128.0) as u8, ((y as f32 / 64.0 * std::f32::consts::TAU).cos() * 90.0 + 128.0) as u8, 90]));
+        assert!(Paint::is_seamless(&waves));
     }
 
     #[test]

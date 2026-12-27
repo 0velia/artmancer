@@ -10,7 +10,8 @@ Every version that is sent out for testing gets its own number. It is in the win
 - Mannequins in 3D: pull their joints, choose a pose card, or take the pose from a photo. Each can become one of your RefMods, wear clothes from another, or use a LoRA of its own. The body comes from MakeHuman (CC0)
 - Ground, walls and objects in 3D, with shadows. Say what each one is and render it on its own, again and again until it's right. Finished parts stay as they are in the final image, and are saved with the scene
 - Remove the background of a picture, cut out what you click on, or take people and things out of it
-- A camera to go around the scene, styles with a strength each, mixed or one image each, and scenes as files, also as JSON
+- Your own textures on walls and the ground, with a tile size, repeated or mirrored
+- A camera to go around the scene by dragging it, styles with a strength each, mixed or one image each, and scenes as files, also as JSON
 - Enhance, beside Studio's words: turns a few words into a full description of the scene. It knows what you wrote about each layer, and one click brings your own words back
 - Recipes: cards that bring back a whole scene with its styles, light and model
 - The Splicer: a new person from parts of several faces, with a portrait, other angles and a RefMod

@@ -123,6 +123,13 @@ impl Layer {
         self.made = None;
     }
 
+    /// How large its image is, and whether it starts again at its edges.
+    pub fn tile(&mut self, metres: [f32; 2], tiled: bool) {
+        if let Some(p) = self.paint.as_deref().filter(|p| (p.metres, p.tiled) != (metres, tiled)) {
+            (self.paint, self.made) = (Some(Arc::new(p.laid(metres, tiled))), None);
+        }
+    }
+
     /// The picture of an object, or none.
     pub fn dress(&mut self, skin: Option<Skin>) {
         (self.skin, self.made) = (skin.map(Arc::new), None);
@@ -592,7 +599,7 @@ impl Scene {
         let mut shades: Option<Vec<Shade>> = None;
         for l in &mut self.layers {
             // While it lives, no other image can be where this one is.
-            let (paint, skin) = (l.paint.as_ref().map(Arc::as_ptr), l.skin.as_ref().map(Arc::as_ptr));
+            let (paint, skin) = (l.paint.as_ref().map(|p| (Arc::as_ptr(p), p.metres, p.tiled)), l.skin.as_ref().map(Arc::as_ptr));
             let (own, all) = match (l.figure, l.solid, l.stand, l.ground) {
                 (Some(f), _, Some(stand), _) => (format!("{eye:?}{:?}{stand:?}{:?}", Figure { above: 0.0, far: 0.0, ..f }, l.place.flip), world.clone()),
                 (_, Some(solid), Some(stand), _) => (format!("{eye:?}{size:?}{solid:?}{stand:?}{paint:?}{skin:?}"), lit.clone()),
@@ -927,7 +934,7 @@ impl Scene {
             size: [self.size.w, self.size.h],
             eye: Some(self.eye),
             recipe: self.flavour.clone(),
-            layers: self.layers.iter().map(|l| LayerNote { name: l.name.clone(), frame: l.frame, place: l.place, figure: l.figure, stand: l.stand, solid: l.solid, ground: l.ground, painted: l.paint.as_ref().map(|p| p.metres), finished: l.skin.as_ref().map(|s| s.side), leans: l.leans, who: l.who.clone(), cast: l.cast.clone(), wears: l.wears.clone(), lora: l.lora.clone(), shown: l.shown, opacity: l.opacity, soft: l.soft, cut: l.cut.is_some() }).collect(),
+            layers: self.layers.iter().map(|l| LayerNote { name: l.name.clone(), frame: l.frame, place: l.place, figure: l.figure, stand: l.stand, solid: l.solid, ground: l.ground, painted: l.paint.as_ref().map(|p| p.metres), tiled: l.paint.as_ref().is_some_and(|p| p.tiled), finished: l.skin.as_ref().map(|s| s.side), leans: l.leans, who: l.who.clone(), cast: l.cast.clone(), wears: l.wears.clone(), lora: l.lora.clone(), shown: l.shown, opacity: l.opacity, soft: l.soft, cut: l.cut.is_some() }).collect(),
         }
     }
 
@@ -1037,7 +1044,7 @@ impl Scene {
             let cut = if l.cut { get(&format!("cut-{i}.png")).ok().map(open).transpose()?.map(|c| c.into_luma8()) } else { None };
             // Without its image it is grey again.
             let paint = match l.painted.filter(|m| m.iter().all(|v| (0.01..1000.0).contains(v))) {
-                Some(metres) => get(&format!("paint-{i}.png")).ok().map(open).transpose()?.map(|p| Arc::new(Paint::new(p.into_rgb8(), metres))),
+                Some(metres) => get(&format!("paint-{i}.png")).ok().map(open).transpose()?.map(|p| Arc::new(Paint::new(p.into_rgb8(), metres).laid(metres, l.tiled))),
                 None => None,
             };
             let skin = match l.finished.filter(Side::is_fine) {
@@ -1134,6 +1141,9 @@ struct LayerNote {
     /// How wide and how high its image is, in metres.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     painted: Option<[f32; 2]>,
+    /// It starts again at its edges, instead of going on as in a mirror.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    tiled: bool,
     /// From which side its finished picture is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     finished: Option<Side>,

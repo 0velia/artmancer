@@ -397,7 +397,9 @@ Everything keeps its place, its size and its pose. **New scene**, beside Blend, 
 
 **Render** then finishes that one part. Not the wall you wanted? Change the words and press **Render again**, and nothing else changes. Finished parts are saved with the scene. The mannequins stay grey until you blend, so that everybody is painted into the finished scene.
 
-**Camera** goes around the scene without moving anything in it. Your image keeps its own camera until you choose **Use this view**.
+**Image…** lays your own picture on a wall or the ground, such as a ready-made texture. **Tile** sets how wide one copy of it is, so stones and bricks get their real size. **Repeat** is for seamless textures, and **Mirror** hides the edges of a photo.
+
+**Look around** by dragging the ground, the background or an empty place, or with the right mouse button anywhere. The middle button goes aside, and the wheel goes nearer once you are away from the shot. To move the background picture itself, hold **Ctrl** and drag it. With **Camera** on, every drag moves only the camera. Your image keeps its own camera until you choose **Use this view**.
 
 ### Style and light
 
@@ -407,7 +409,7 @@ Everything keeps its place, its size and its pose. **New scene**, beside Blend, 
 
 **RECIPES**, beside LAYERS, keeps what worked. **Save this scene as a recipe** makes a card with your last image on it. A click brings back everything: layers, poses, characters, words, styles, light and model.
 
-The button to save at the top keeps only the scene, also as JSON, a text file that other programs can read.
+The button to save at the top keeps only the scene, also as JSON, a text file that other programs can read. The names of your RefMods are in it, so look before you share one.
 
 ### Splicer: a new face
 

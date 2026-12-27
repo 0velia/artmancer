@@ -18,7 +18,7 @@ use cutout::{Person, Wanted};
 use eframe::egui::{
     self, Align, Align2, Color32, ColorImage, Context, CursorIcon, FontId, Key, Layout, Modifiers, PointerButton, Popup, Pos2, Rect, RichText, Sense, Stroke, TextureHandle, TextureOptions, UiBuilder, Vec2,
 };
-use figure::set::{Block, Eye, Form, Ground, Side, Skin, Solid};
+use figure::set::{Block, Eye, Form, Ground, Paint, Side, Skin, Solid};
 use figure::{Figure, Grip, Joint};
 use image::{GrayImage, RgbImage, RgbaImage};
 use serde::{Deserialize, Serialize};
@@ -212,6 +212,9 @@ const HOLE: f32 = 0.012;
 const SHOT: u32 = 1536;
 /// What the grey shapes are for.
 const SHAPES: &str = "The grey shapes only stand in, too: turn each into the real thing that it stands for, with its real material, at the same place, as large, and in the same perspective. Nothing grey is left of them.";
+/// How wide a seamless texture or a photo of a floor is at first, in metres.
+const TILE: f32 = 2.0;
+
 /// The width of the buttons beside the words.
 const ENHANCE: f32 = 112.0;
 
@@ -515,6 +518,15 @@ type Opened = (Option<PathBuf>, Result<Scene, String>);
 /// Paints how far a new image is.
 type Making<'a> = Option<&'a dyn Fn(&egui::Painter, Rect)>;
 
+/// How the camera follows the pointer.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Way {
+    #[default]
+    Around,
+    Aside,
+    Nearer,
+}
+
 /// The words of the scene while and after a model enhances them.
 #[derive(Default)]
 struct Writing {
@@ -548,6 +560,10 @@ pub struct Studio {
     pen: Option<(Form, Vec<[f32; 2]>)>,
     /// The pointer moves the camera, around this place.
     camera: Option<[f32; 3]>,
+    /// What it does then.
+    way: Way,
+    /// The drag began where nothing can be moved, so it goes around the scene.
+    roaming: bool,
     /// The joint under the pointer.
     over: Option<Joint>,
     /// This mannequin was only drawn quickly while it moved.
@@ -1621,9 +1637,14 @@ impl Studio {
         let add = tool(ui, &icons::PLUS, "Add", "Images, mannequins, walls and other objects", true);
         opens(ui, &add, true);
         self.add_menu(&ctx, &add);
-        if tool(ui, &icons::CAMERA, "Camera", "Go around the scene, nearer or aside. Only the camera moves. The one that makes the image waits until you say so.", !self.scene.layers.is_empty()).clicked() {
+        let camera = tool(ui, &icons::CAMERA, "Camera", "Go around the scene, nearer or aside. Only the camera moves. The one that makes the image waits until you say so. The right mouse button does the same at any time.", !self.scene.layers.is_empty());
+        if camera.clicked() {
             self.made = None;
             self.camera = if self.camera.is_some() { None } else { Some(self.start_camera()) };
+        }
+        if self.camera.is_some() {
+            // It is on.
+            ui.painter().rect_filled(Rect::from_min_size(camera.rect.min, Vec2::new(4.0, camera.rect.height())), 0.0, theme::YELLOW);
         }
         let ready = self.picked.is_some() && self.made.is_none();
         let picture = self.picked.and_then(|id| self.scene.layer(id)).is_some_and(Layer::is_picture);
@@ -1954,35 +1975,68 @@ impl Studio {
 
     /// The pointer moves the camera.
     fn move_camera(&mut self, ui: &egui::Ui, r: &egui::Response, point: [f32; 2], zoom: f32) {
-        let Some(place) = &mut self.camera else { return };
         ui.set_cursor_icon(if r.dragged() { CursorIcon::Grabbing } else { CursorIcon::Grab });
-        let (by, shift) = (r.drag_delta(), ui.input(|i| i.modifiers.shift));
-        let eye = self.scene.eye;
-        let mut new = eye;
-        if by != Vec2::ZERO {
-            if shift || !r.dragged_by(PointerButton::Primary) {
-                let (moved, far) = eye.aside([by.x / zoom, by.y / zoom], *place);
-                new = moved;
-                *place = [place[0] + far[0], place[1] + far[1], place[2] + far[2]];
-            } else {
-                new = eye.orbit(*place, by.x * 0.35, by.y * 0.25);
-            }
-        }
-        if r.contains_pointer() {
-            let turned = ui.input(|i| i.smooth_scroll_delta().y / 300.0 + i.zoom_delta().ln());
-            if turned != 0.0 {
-                new = new.nearer(*place, turned.exp());
-            }
-        }
-        if new != eye {
-            self.scene.look(new);
-        } else if r.clicked() {
+        let shift = ui.input(|i| i.modifiers.shift);
+        let way = match self.way {
+            _ if shift || r.dragged_by(PointerButton::Middle) => Way::Aside,
+            _ if r.dragged_by(PointerButton::Secondary) => Way::Around,
+            way => way,
+        };
+        self.go(way, r.drag_delta(), zoom);
+        self.wheel(ui, r);
+        if r.clicked() {
             // From now on around this.
             self.picked = self.scene.at(point);
             if let Some(s) = self.picked.and_then(|id| self.scene.layer(id)).and_then(|l| l.stand) {
-                *place = [s.at[0], 0.9, -s.at[1]];
+                self.camera = Some([s.at[0], 0.9, -s.at[1]]);
             }
         }
+    }
+
+    /// The camera goes along with a drag this long.
+    fn go(&mut self, way: Way, by: Vec2, zoom: f32) {
+        if by == Vec2::ZERO {
+            return;
+        }
+        let place = match self.camera {
+            Some(place) => place,
+            None => self.start_camera(),
+        };
+        let eye = self.scene.eye;
+        self.scene.look(match way {
+            Way::Around => eye.orbit(place, by.x * 0.35, by.y * 0.25),
+            Way::Nearer => eye.nearer(place, (-by.y * 0.012).exp()),
+            Way::Aside => {
+                let (new, far) = eye.aside([by.x / zoom, by.y / zoom], place);
+                if let Some(c) = &mut self.camera {
+                    *c = [place[0] + far[0], place[1] + far[1], place[2] + far[2]];
+                }
+                new
+            }
+        });
+    }
+
+    /// The wheel brings the camera nearer.
+    fn wheel(&mut self, ui: &egui::Ui, r: &egui::Response) {
+        let turned = ui.input(|i| i.smooth_scroll_delta().y / 300.0 + i.zoom_delta().ln());
+        if turned != 0.0 && r.contains_pointer() {
+            let place = self.camera.unwrap_or_else(|| self.start_camera());
+            self.scene.look(self.scene.eye.nearer(place, turned.exp()));
+        }
+    }
+
+    /// Whether there is anything to go around.
+    fn is_3d(&self) -> bool {
+        self.scene.has_set() || self.scene.layers.iter().any(|l| l.figure.is_some())
+    }
+
+    /// Nothing that a drag should move: the ground, the background, or a photo that is only a
+    /// shadow of itself while the camera is elsewhere.
+    fn is_open(&self, under: Option<u64>) -> bool {
+        let Some(l) = under.and_then(|id| self.scene.layer(id)) else { return true };
+        let flat = l.stand.is_none() && l.figure.is_none();
+        let back = l.cut.is_none() && self.scene.layers.first().is_some_and(|b| b.id == l.id);
+        l.ground.is_some() || flat && (back || self.scene.shot.is_some())
     }
 
     /// All that stands in the scene, seen from one side.
@@ -2049,20 +2103,18 @@ impl Studio {
         if clicked.is_none() && aside == Vec2::ZERO && nearer == 0.0 && around == Vec2::ZERO {
             return;
         }
-        let place = self.camera.unwrap_or_else(|| if self.scene.has_set() { self.scene.center().0 } else { self.start_camera() });
-        let eye = self.scene.eye;
         if let Some((_, turn, tilt)) = clicked {
+            if !self.scene.has_set() {
+                self.start_camera();
+            }
             self.view_from(turn, tilt);
         } else if aside != Vec2::ZERO {
-            let (new, far) = eye.aside([aside.x / zoom, aside.y / zoom], place);
-            self.scene.look(new);
-            if let Some(c) = &mut self.camera {
-                *c = [place[0] + far[0], place[1] + far[1], place[2] + far[2]];
-            }
+            self.go(Way::Aside, aside, zoom);
         } else if nearer != 0.0 {
-            self.scene.look(eye.nearer(place, (-nearer * 0.012).exp()));
+            self.go(Way::Nearer, Vec2::new(0.0, nearer), zoom);
         } else {
-            self.scene.look(eye.orbit(place, around.x * 0.9, around.y * 0.7));
+            // The ball is small.
+            self.go(Way::Around, around * 2.6, zoom);
         }
     }
 
@@ -2093,21 +2145,32 @@ impl Studio {
     /// The buttons of the camera, over the lower edge of the stage.
     fn camera_bar(&mut self, ui: &mut egui::Ui, area: Rect) {
         let looks = self.scene.shot.is_some();
-        if self.camera.is_none() && !looks {
+        let on = self.camera.is_some();
+        if !on && !looks {
             return;
         }
-        let size = Vec2::new(if looks { 452.0 } else { 190.0 }, 42.0);
+        let long = |sides: bool| if looks { 262.0 } else { 0.0 } + if sides { 190.0 } else { 0.0 } + if on { 246.0 } else { 0.0 };
+        // The ball above has the sides, too.
+        let sides = !on || long(true) < area.width() - 18.0;
+        let size = Vec2::new(long(sides) + 18.0, 42.0);
         let bar = Rect::from_center_size(Pos2::new(area.center().x, area.bottom() - 34.0), size);
         ui.painter().rect_filled(bar, 0.0, Color32::from_black_alpha(215));
         let (mut view, mut keep, mut back) = (None, false, false);
         ui.scope_builder(UiBuilder::new().id_salt("camera").max_rect(bar.shrink(6.0)).layout(Layout::left_to_right(Align::Center)), |ui| {
-            for (name, hint, turn, tilt) in [("Front", "From the front, as a new scene is seen", 0.0, 0.0), ("Side", "From the right side", 90.0, 0.0), ("Top", "From above: the best view to put things in their places", 0.0, 89.9)] {
+            if on {
+                let all = [(Way::Around, "Around", "Drag to go around the scene"), (Way::Aside, "Aside", "Drag to go left, right, up or down"), (Way::Nearer, "Nearer", "Drag up to go nearer, down to go away")];
+                self.way = choices(ui, self.way, &all).unwrap_or(self.way);
+                ui.add_space(8.0);
+            }
+            for (name, hint, turn, tilt) in [("Front", "From the front, as a new scene is seen", 0.0, 0.0), ("Side", "From the right side", 90.0, 0.0), ("Top", "From above: the best view to put things in their places", 0.0, 89.9)].into_iter().filter(|_| sides) {
                 if ui.button(name).on_hover_text(hint).clicked() {
                     view = Some((turn, tilt));
                 }
             }
             if looks {
-                ui.separator();
+                if sides {
+                    ui.separator();
+                }
                 keep = ui.button("Use this view").on_hover_text("The image is made from here. A background photo keeps the angle it was taken from, so hide it or use New scene.").clicked();
                 back = ui.button("Back to the shot").on_hover_text("To the camera that makes the image, as you left it").clicked();
             }
@@ -2137,7 +2200,12 @@ impl Studio {
         let whole = fit(size, area.shrink(18.0));
         let least = whole.width() / size.x;
         let r = ui.interact(area, egui::Id::unique("stage"), Sense::click_and_drag());
-        if let Some(at) = r.hover_pos().filter(|_| making.is_none() && self.camera.is_none()) {
+        // The camera is elsewhere, so the wheel moves it, too.
+        let looks = self.scene.shot.is_some();
+        let open = making.is_none() && self.made.is_none() && self.camera.is_none() && self.pen.is_none() && self.is_3d();
+        if open && looks {
+            self.wheel(ui, &r);
+        } else if let Some(at) = r.hover_pos().filter(|_| making.is_none() && self.camera.is_none()) {
             let turned = ui.input(|i| i.smooth_scroll_delta().y / 300.0 + i.zoom_delta().ln());
             if turned != 0.0 {
                 let old = self.zoom.unwrap_or(least);
@@ -2151,10 +2219,15 @@ impl Studio {
         if self.zoom.is_none() {
             self.offset = Vec2::ZERO;
         }
-        if self.camera.is_none() && (r.dragged_by(PointerButton::Middle) || r.dragged_by(PointerButton::Secondary)) {
+        let zoom = self.zoom.unwrap_or(least);
+        let (middle, right) = (r.dragged_by(PointerButton::Middle), r.dragged_by(PointerButton::Secondary));
+        if open && right {
+            self.go(if ui.input(|i| i.modifiers.shift) { Way::Aside } else { Way::Around }, r.drag_delta(), zoom);
+        } else if open && middle && (looks || self.zoom.is_none()) {
+            self.go(Way::Aside, r.drag_delta(), zoom);
+        } else if self.camera.is_none() && (middle || right) {
             self.offset += r.drag_delta();
         }
-        let zoom = self.zoom.unwrap_or(least);
         let canvas = Rect::from_center_size(area.center() + self.offset, size * zoom);
         let to_screen = |p: [f32; 2]| canvas.min + Vec2::new(p[0], p[1]) * zoom;
         let to_scene = |p: Pos2| [(p.x - canvas.min.x) / zoom, (p.y - canvas.min.y) / zoom];
@@ -2206,7 +2279,11 @@ impl Studio {
             if let Some(at) = ui.ctx().pointer_latest_pos() {
                 self.move_camera(ui, &r, to_scene(at), zoom);
             }
-            let text = p.layout_no_wrap("Drag to go around. Shift and drag to go aside, wheel to go nearer. Click on something to go around it.".into(), FontId::proportional(14.0), theme::TEXT);
+            let text = p.layout_no_wrap(match self.way {
+                Way::Around => "Drag to go around. The wheel goes nearer. Click on something to go around it.",
+                Way::Aside => "Drag to go aside. The wheel goes nearer.",
+                Way::Nearer => "Drag up to go nearer, down to go away.",
+            }.into(), FontId::proportional(14.0), theme::TEXT);
             let around = Rect::from_min_size(canvas.min.max(area.min), text.size() + Vec2::new(20.0, 10.0));
             p.rect_filled(around, 0.0, Color32::from_black_alpha(200));
             p.galley(around.min + Vec2::new(10.0, 5.0), text, theme::TEXT);
@@ -2307,13 +2384,22 @@ impl Studio {
     /// Takes, moves, scales and turns what is under the pointer.
     fn hold(&mut self, ui: &egui::Ui, r: &egui::Response, to_scene: impl Fn(Pos2) -> [f32; 2], zoom: f32) {
         let ctx = ui.ctx();
-        let (pressed, down, shift) = ctx.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down(), i.modifiers.shift));
-        if !down {
-            self.grab = None;
-            self.over = None;
-        }
+        let (pressed, down, shift, command) = ctx.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down(), i.modifiers.shift, i.modifiers.command));
         let Some(at) = ctx.pointer_latest_pos() else { return };
         let point = to_scene(at);
+        if self.roaming && r.clicked() {
+            self.picked = self.scene.at(point);
+        }
+        if !down {
+            (self.grab, self.over, self.roaming) = (None, None, false);
+        }
+        if self.roaming {
+            ctx.set_cursor_icon(CursorIcon::Grabbing);
+            if r.dragged_by(PointerButton::Primary) {
+                self.go(Way::Around, r.drag_delta(), zoom);
+            }
+            return;
+        }
         if r.contains_pointer() && !down || pressed && r.is_pointer_button_down_on() {
             let near = |c: [f32; 2]| (c[0] - point[0]).hypot(c[1] - point[1]) * zoom < NEAR;
             let picked = self.picked.and_then(|id| self.scene.layer(id));
@@ -2339,17 +2425,24 @@ impl Studio {
                 }
             });
             let under = self.scene.at(point);
+            // With Ctrl even the background moves.
+            let open = part.is_none() && !command && self.is_3d() && self.is_open(under);
             self.over = part.and_then(|p| if let Part::Joint(j) = p { Some(j) } else { None });
             ctx.set_cursor_icon(match (part, under) {
                 (Some(Part::Turn), _) => CursorIcon::Alias,
                 (Some(Part::Joint(_) | Part::Vertex(_)), _) => CursorIcon::Grab,
                 (Some(Part::Horizon), _) => CursorIcon::ResizeVertical,
                 (Some(_), _) => CursorIcon::ResizeNwSe,
+                _ if open => CursorIcon::Grab,
                 (None, Some(_)) => CursorIcon::Move,
                 _ => CursorIcon::Default,
             });
             if pressed {
                 ctx.memory_mut(|m| m.stop_text_input());
+                if open {
+                    self.roaming = true;
+                    return;
+                }
                 if part.is_none() {
                     self.picked = under;
                 }
@@ -2588,15 +2681,14 @@ impl Studio {
                     for (id, file) in [(ground, "APP_DEMO_GROUND"), (wall, "APP_DEMO_WALL")] {
                         let img = std::env::var(file).ok().and_then(|f| gallery::open(Path::new(&f)).ok());
                         if let (Some(img), Some(l)) = (img, self.scene.layer_mut(id)) {
-                            let metres = l.plane().expect("it is flat");
-                            l.cover(Some(img.into_rgb8()), metres);
+                            lay(l, img.into_rgb8());
                         }
                     }
                     let done = self.alone(seat);
                     if let (Ok((_, side, _)), Some(img)) = (done, std::env::var("APP_DEMO_OBJECT").ok().and_then(|f| gallery::open(Path::new(&f)).ok())) {
                         self.scene.layer_mut(seat).expect("just added").dress(Some(Skin::new(img.into_rgba8(), side)));
                     }
-                    self.picked = Some(seat);
+                    self.picked = Some(if std::env::var_os("APP_DEMO_TILE").is_some() { ground } else { seat });
                 }
                 "studio-ground" => self.picked = Some(ground),
                 "studio-pen" => self.pen = Some((Form::Panel, vec![[200.0, 420.0], [620.0, 560.0], [620.0, 860.0]])),
@@ -2673,7 +2765,7 @@ enum Surface {
 fn surface(ui: &mut egui::Ui, l: &mut Layer, waits: bool, fits: bool, aside: bool, others: usize) -> Option<Surface> {
     let mut asked = None;
     ui.add_space(4.0);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         if waits {
             ui.spinner();
             ui.label(theme::muted("Its image is being made"));
@@ -2691,11 +2783,8 @@ fn surface(ui: &mut egui::Ui, l: &mut Layer, waits: bool, fits: bool, aside: boo
         }
         if !object && ui.button("Image…").on_hover_text("Your own picture of a surface, like a photo of a wall or a floor, taken straight on").clicked() {
             let file = rfd::FileDialog::new().set_title("A picture of a surface").add_filter("Image", &["png", "jpg", "jpeg", "webp"]).pick_file();
-            if let (Some(img), Some([w, h])) = (file.and_then(|f| gallery::open(&f).ok()), l.plane()) {
-                let img = image::DynamicImage::ImageRgba8(scene::at_most(img.into_rgba8(), 2048)).into_rgb8();
-                // Its own shape stays. It covers the longer side.
-                let shape = img.width() as f32 / img.height() as f32;
-                l.cover(Some(img), if w / h > shape { [w, w / shape] } else { [h * shape, h] });
+            if let Some(img) = file.and_then(|f| gallery::open(&f).ok()) {
+                lay(l, image::DynamicImage::ImageRgba8(scene::at_most(img.into_rgba8(), 2048)).into_rgb8());
             }
         }
         if painted && ui.button("Grey").on_hover_text("Takes its image off").clicked() {
@@ -2703,11 +2792,38 @@ fn surface(ui: &mut egui::Ui, l: &mut Layer, waits: bool, fits: bool, aside: boo
             l.dress(None);
         }
     });
+    if let Some((metres, tiled)) = l.paint.as_ref().filter(|_| l.is_painted()).map(|p| (p.metres, p.tiled)) {
+        let mut wide = metres[0];
+        slide(ui, "Tile", egui::Slider::new(&mut wide, 0.1..=20.0).logarithmic(true).suffix(" m").max_decimals(2), "How wide one image of it is. Smaller makes the stones, bricks or boards smaller, and lays more of them.");
+        let mut again = tiled;
+        choice(ui, "Edges", |ui| {
+            let ways = [(true, "Repeat", "Starts again at its edges. For seamless textures."), (false, "Mirror", "Goes on as in a mirror, so that no seam shows. For photos and rendered surfaces.")];
+            again = choices(ui, tiled, &ways).unwrap_or(tiled);
+        });
+        // The slider rounds what it shows.
+        let times = if (wide - metres[0]).abs() > 0.004 { wide / metres[0] } else { 1.0 };
+        l.tile(metres.map(|m| m * times), again);
+    }
     if l.skin.is_some() && !fits && !waits {
         let words = if aside { "Its image only fits the side that your shot sees. It is still there." } else { "Its image was made for another side. Turn it back, or render it again." };
         ui.label(theme::muted(words));
     }
     asked
+}
+
+/// The user's own picture of a surface goes on it.
+fn lay(l: &mut Layer, img: RgbImage) {
+    let Some([w, h]) = l.plane() else { return };
+    // Its own shape stays. It covers the longer side.
+    let shape = img.width() as f32 / img.height() as f32;
+    let metres = if w / h > shape { [w, w / shape] } else { [h * shape, h] };
+    let tiled = Paint::is_seamless(&img);
+    // A texture that was made to be laid again and again shows a few steps of a wall, and so
+    // does a photo of a floor.
+    let less = if tiled || l.ground.is_some() { (TILE / metres[0]).min(1.0) } else { 1.0 };
+    let metres = metres.map(|m| m * less);
+    l.cover(Some(img), metres);
+    l.tile(metres, tiled);
 }
 
 /// Whether a mannequin stands on the ground. Says when it should.
@@ -3258,12 +3374,18 @@ mod tests {
         assert!(s.next_fill().is_none() && s.grey().is_empty());
         let words = things(&s.scene);
         assert!(words.contains("Already finished: the wall") && words.contains("which is an old brick wall") && words.contains("The grey wall"), "{words}");
+        // Smaller stones, which are kept, too.
+        let l = s.scene.layer_mut(ids[0]).unwrap();
+        l.tile([1.5, 0.75], true);
+        assert!(l.is_painted() && l.paint.as_ref().unwrap().metres == [1.5, 0.75]);
         // It is there again when the scene is opened, and from another side.
         for ending in ["scene", "json"] {
             let saved = file.with_extension(ending);
             if ending == "json" { s.scene.save_json(&saved) } else { s.scene.save(&saved) }.unwrap();
             let mut new = Scene::open(&saved).unwrap();
             assert_eq!(new.layers.iter().filter(|l| l.is_painted()).count(), 2);
+            let tiles: Vec<_> = new.layers.iter().filter_map(|l| l.paint.as_ref()).map(|p| (p.metres, p.tiled)).collect();
+            assert!(tiles.len() == 2 && tiles.contains(&([1.5, 0.75], true)) && tiles.iter().any(|t| !t.1), "{tiles:?}");
             new.look(new.eye.orbit(new.center().0, 20.0, 5.0));
             new.arrange(true);
             // In whatever light, it is not grey.
@@ -3437,8 +3559,14 @@ mod tests {
         drag(&mut s, [300.0, 300.0], [700.0, 420.0]);
         assert!(s.scene.shot == Some(eye) && s.scene.eye != eye && s.scene.eye.tilt > 1.0);
         assert_eq!((s.before.len(), s.scene.layer(who).unwrap().stand), (steps, stand));
-        // From there it can still be put elsewhere, and that is a step.
+        // Without the tool, too: a drag beside everything goes around, and moves nothing.
         s.camera = None;
+        let (turned, all) = (s.scene.eye.turn, s.scene.layers.iter().map(|l| (l.place, l.stand)).collect::<Vec<_>>());
+        s.picked = Some(who);
+        drag(&mut s, [1600.0, 40.0], [1500.0, 90.0]);
+        assert!(s.scene.eye.turn != turned && s.picked == Some(who) && s.before.len() == steps);
+        assert!(s.scene.layers.iter().zip(&all).all(|(l, a)| l.stand == a.1));
+        // From there it can still be put elsewhere, and that is a step.
         // The ball in the corner turns the view, too, and one of its ends is the top.
         let ball = Pos2::new(canvas.right() - 64.0, canvas.top() + 64.0);
         let back = |at: Pos2| [(at.x - canvas.min.x) / zoom, (at.y - canvas.min.y) / zoom];
