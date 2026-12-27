@@ -393,7 +393,7 @@ Everything keeps its place, its size and its pose. **New scene**, beside Blend, 
 
 ### Ground, walls and objects
 
-**Ground** adds a floor, walls and simple shapes in 3D, or lets you draw them with four clicks. Mannequins stand on them and throw shadows. Say what each one is, such as `a mossy stone wall` or `an old wooden bench`.
+**Add object** adds a floor, walls and simple shapes in 3D, or lets you draw them with four clicks. Mannequins stand on them and throw shadows. Say what each one is, such as `a mossy stone wall` or `an old wooden bench`.
 
 **Render** then finishes that one part. Not the wall you wanted? Change the words and press **Render again**, and nothing else changes. Finished parts are saved with the scene. The mannequins stay grey until you blend, so that everybody is painted into the finished scene.
 

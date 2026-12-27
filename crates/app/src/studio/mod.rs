@@ -1442,7 +1442,8 @@ impl Studio {
             self.made = None;
             self.camera = if self.camera.is_some() { None } else { Some(self.start_camera()) };
         }
-        let set = tool(ui, &icons::GROUND, "Ground", "A ground, walls and shapes in 3D. Mannequins stand on them, and throw shadows.", true);
+        let set = tool(ui, &icons::GROUND, "Add object", "Walls, a ground, boxes and other shapes in 3D. Say what each one is, and render it. Mannequins stand on them, and throw shadows.", true);
+        opens(ui, &set, true);
         {
             let (mut ground, mut new, mut pen) = (false, None, None);
             Popup::menu(&set).align(egui::RectAlign::RIGHT_START).gap(8.0).show(|ui| {
@@ -1480,6 +1481,7 @@ impl Studio {
         let picture = self.picked.and_then(|id| self.scene.layer(id)).is_some_and(Layer::is_picture);
         let set = self.picked.and_then(|id| self.scene.layer(id)).is_some_and(|l| l.solid.is_some() || l.ground.is_some());
         let cut = tool(ui, &icons::SCISSORS, "Cut out", "Keeps a part of the layer and hides the rest", ready && picture && self.finder.is_none());
+        opens(ui, &cut, ready && picture && self.finder.is_none());
         if ready && picture {
             let mut wanted = None;
             let (mut hand, mut click, mut things) = (false, false, false);
@@ -1516,6 +1518,7 @@ impl Studio {
             }
         }
         let take = tool(ui, &icons::ERASER, "Take out", "Removes people or things from the image, and paints what was behind them", ready && picture && !busy);
+        opens(ui, &take, ready && picture && !busy);
         if ready && picture && !busy {
             let mut how = None;
             Popup::menu(&take).align(egui::RectAlign::RIGHT_START).gap(8.0).show(|ui| {
@@ -1567,7 +1570,7 @@ impl Studio {
         ui.horizontal(|ui| {
             for (kitchen, name) in [(false, "LAYERS"), (true, "RECIPES")] {
                 let on = self.drawer.open == kitchen;
-                let text = theme::heavy(ui.painter(), name, 15.0, theme::YELLOW);
+                let text = theme::heavy(ui.painter(), name, 13.5, theme::YELLOW);
                 let (rect, r) = ui.allocate_exact_size(Vec2::new(text.size().x, 26.0), Sense::click());
                 r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, name));
                 let ink = if on { theme::YELLOW } else if r.hovered() || r.has_focus() { theme::TEXT } else { theme::MUTED };
@@ -1576,14 +1579,14 @@ impl Studio {
                     self.drawer.open = kitchen;
                     self.drawer.forget();
                 }
-                ui.add_space(6.0);
+                ui.add_space(2.0);
             }
             if self.drawer.open {
                 return;
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let Size { w, h } = self.scene.size;
-                let button = dropdown(ui, &format!("{w} × {h}"), theme::TEXT).on_hover_text("The size of the scene, and of your image");
+                let button = dropdown(ui, &format!("{w}×{h}"), theme::TEXT).on_hover_text("The size of the scene, and of your image");
                 self.size_menu(&button);
             });
         });
@@ -2841,6 +2844,13 @@ fn tool(ui: &mut egui::Ui, icon: &Icon, name: &str, hint: &str, ready: bool) -> 
     theme::icon(ui.painter(), icon, rect.center() - Vec2::new(0.0, 12.0), 30.0, ink);
     ui.painter().text(rect.center() + Vec2::new(0.0, 20.0), Align2::CENTER_CENTER, name, FontId::proportional(14.0), if ready { theme::TEXT } else { theme::RAIL });
     r.on_hover_text(hint)
+}
+
+/// Says that a button opens a menu.
+fn opens(ui: &egui::Ui, button: &egui::Response, ready: bool) {
+    let at = button.rect.center() + Vec2::new(27.0, 3.0);
+    let ink = if ready { theme::YELLOW } else { theme::HOVER };
+    ui.painter().add(egui::Shape::convex_polygon(vec![at, at - Vec2::new(8.0, 0.0), at - Vec2::new(0.0, 8.0)], ink, Stroke::NONE));
 }
 
 /// Between making single images and building a scene.
