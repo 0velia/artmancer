@@ -179,6 +179,64 @@ fn flat_of(l: &Layer, [w, h]: [f32; 2]) -> String {
     format!("{what}, seen flat and {from}. It fills the whole picture from edge to edge, and the picture shows {} by {} metres of it. Only this surface: {not}, nothing in front of it, no frame, no perspective. Soft, even light without shadows, sharp from corner to corner.", metres(w), metres(h))
 }
 
+/// How a background is asked for. Whoever stands in front of it comes later.
+fn backdrop_of(place: &str, scene: &Scene) -> String {
+    let place = place.trim_end_matches('.');
+    let mut words = format!("{}{}. ", place.chars().next().into_iter().flat_map(char::to_uppercase).collect::<String>(), place.chars().skip(1).collect::<String>());
+    words += "This is the empty background for a scene: a wide view with free, open space on the ground in the foreground and in the middle, where nobody and nothing stands. Any people are small and far away.";
+    // Mannequins stand on a ground that the camera sees from its own height.
+    if scene.has_set() {
+        let at = match scene.eye.skyline() / scene.size.h as f32 {
+            y if y < 0.15 => "The camera looks down, so the horizon, or the eye level indoors, is at the upper edge of the picture or above it.",
+            y if y < 0.42 => "The horizon, or the eye level indoors, is in the upper third of the picture.",
+            y if y < 0.58 => "The horizon, or the eye level indoors, is in the middle of the picture.",
+            y if y < 0.85 => "The horizon, or the eye level indoors, is in the lower third of the picture.",
+            _ => "The camera looks up, so the horizon, or the eye level indoors, is at the lower edge of the picture or below it.",
+        };
+        words = format!("{words} {at}");
+    }
+    words + " Sharp from front to back, with fine, real detail."
+}
+
+/// A place from the Character panel, as a thing and not as where somebody is.
+fn as_place(words: &str) -> &str {
+    ["inside ", "in ", "at ", "on ", "along "].iter().find_map(|p| words.strip_prefix(p)).unwrap_or(words)
+}
+
+/// The places of the Character panel. What is clicked replaces the words.
+fn places(ui: &mut egui::Ui, who: &mut String) {
+    choice(ui, "Place", |ui| {
+        let all = character::choices("setting");
+        let now = all.iter().copied().find(|p| as_place(p) == who.trim());
+        let button = dropdown(ui, now.map_or("Choose one", as_place), if now.is_some() { theme::TEXT } else { theme::MUTED });
+        let id = button.id.with("search");
+        let shown = Popup::menu(&button).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).align(egui::RectAlign::LEFT_START).gap(6.0).show(|ui| {
+            ui.set_width(420.0);
+            let old = ui.data(|d| d.get_temp::<String>(id));
+            let mut search = old.clone().unwrap_or_default();
+            let edit = egui::TextEdit::singleline(&mut search).hint_text("Search").desired_width(f32::INFINITY).margin(egui::Margin::symmetric(10, 8));
+            let edit = ui.add(edit.background_color(theme::RAISED));
+            if old.is_none() {
+                edit.request_focus();
+            }
+            let words = search.to_lowercase();
+            ui.data_mut(|d| d.insert_temp(id, search));
+            egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for p in all.iter().copied().filter(|p| words.split_whitespace().all(|w| p.to_lowercase().contains(w))) {
+                    if choice_row(ui, as_place(p), "", now == Some(p)).on_hover_text(p).clicked() {
+                        *who = as_place(p).to_string();
+                        ui.close();
+                    }
+                }
+            });
+        });
+        if shown.is_none() {
+            ui.data_mut(|d| d.remove::<String>(id));
+        }
+    });
+}
+
 /// An image with nothing where the mask is black. Its edge loses the last of the background.
 fn without_back(img: &image::RgbImage, mask: &GrayImage) -> RgbaImage {
     let (w, h) = img.dimensions();
@@ -407,6 +465,7 @@ fn things(scene: &Scene) -> String {
             }
             (_, Some(Ground::Solid)) => grey.push(format!("The grey ground is {}.", if what.is_empty() { "a ground that fits the scene" } else { what })),
             _ if what.is_empty() => {}
+            _ if l.is_blank() => grey.push(format!("All the plain grey behind them is the background: {what}.")),
             (_, Some(_)) => all.push(format!("The ground is {what}.")),
             _ if i == 0 && l.cut.is_none() => all.push(format!("The background is {what}.")),
             _ => all.push(format!("What stands {place} in front of the background is {what}.")),
@@ -767,10 +826,16 @@ impl Studio {
             return Err("Write below what happens in the new scene. The layers only show who and what is in it.".into());
         }
         // Flat grey behind a cut-out came back as a grey wall.
-        let place = self.scene.layers.iter().find(|l| l.shown && l.opacity > 0.0).filter(|l| l.is_picture() && l.cut.is_none()).map(|l| l.shot(64, None));
+        let place = self.scene.layers.iter().find(|l| l.shown && l.opacity > 0.0).filter(|l| l.is_picture() && !l.is_blank() && l.cut.is_none()).map(|l| l.shot(64, None));
         let (mut shown, mut others, mut pictures, mut loras) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for (i, l) in self.scene.layers.iter().filter(|l| l.shown && l.opacity > 0.0).enumerate() {
             let who = l.who.trim().trim_end_matches('.');
+            if l.is_blank() {
+                if !who.is_empty() {
+                    others.push(format!("the place, {who}"));
+                }
+                continue;
+            }
             if l.solid.is_some() || l.ground.is_some() {
                 if !who.is_empty() {
                     others.push(if l.ground.is_some() { format!("the ground, {who}") } else { who.to_string() });
@@ -824,6 +889,11 @@ impl Studio {
         while self.fill.is_none() && self.filling.is_none() && self.dressing.is_none() && !self.waiting.is_empty() {
             let id = self.waiting.remove(0);
             let Some(l) = self.scene.layer(id).filter(|l| !l.who.trim().is_empty()) else { continue };
+            if l.backdrop.is_some() {
+                self.fill = Some(Fill { words: backdrop_of(l.who.trim(), &self.scene.as_shot()), picture: None, painted: None, size: Some(self.scene.size), family: self.renders, new_seed: false });
+                self.filling = Some(id);
+                continue;
+            }
             if let Some(metres) = l.plane() {
                 self.fill = Some(Fill { words: flat_of(l, metres), picture: None, painted: None, size: Some(size_of(metres)), family: self.renders, new_seed: false });
                 self.filling = Some(id);
@@ -860,7 +930,7 @@ impl Studio {
     /// The walls, the ground and the objects that are described and still grey.
     fn grey(&self) -> Vec<u64> {
         let scene = self.scene.as_shot();
-        scene.layers.iter().filter(|l| l.shown && (l.plane().is_some() || l.solid.is_some()) && !scene.is_finished(l) && !l.who.trim().is_empty() && !matches!(l.ground, Some(Ground::Lines | Ground::Shadows))).map(|l| l.id).collect()
+        scene.layers.iter().filter(|l| l.shown && (l.is_blank() || l.plane().is_some() || l.solid.is_some()) && !scene.is_finished(l) && !l.who.trim().is_empty() && !matches!(l.ground, Some(Ground::Lines | Ground::Shadows))).map(|l| l.id).collect()
     }
 
     /// The mannequin that is picked, or the only one.
@@ -985,6 +1055,9 @@ impl Studio {
             if let (Some(side), Ok(img)) = (side, &img) {
                 self.dressing = Some((id, side, Masks::things(ctx, img.to_rgb8())));
                 return;
+            }
+            if let (Ok(img), true) = (&img, self.scene.layer(id).is_some_and(|l| l.backdrop.is_some())) {
+                return self.scene.set_backdrop(id, img.to_rgb8());
             }
             match (img, self.scene.layer_mut(id)) {
                 (Ok(img), Some(l)) => match l.plane() {
@@ -1758,7 +1831,7 @@ impl Studio {
 
     /// Everything that a scene can be made of.
     fn add_menu(&mut self, ctx: &Context, button: &egui::Response) {
-        let (mut image, mut figure, mut ground, mut new, mut pen) = (false, false, false, None, None);
+        let (mut image, mut backdrop, mut figure, mut ground, mut new, mut pen) = (false, false, false, false, None, None);
         #[cfg(debug_assertions)]
         if std::env::var_os("APP_DEMO_ADD").is_some() {
             Popup::open_id(ctx, Popup::default_response_id(button));
@@ -1766,6 +1839,7 @@ impl Studio {
         Popup::menu(button).align(egui::RectAlign::RIGHT_START).gap(8.0).show(|ui| {
             ui.set_width(220.0);
             image = action(ui, &icons::LOAD, "Image…", true).on_hover_text("Pictures from your computer, each as a layer. You can also drop them on the window.").clicked();
+            backdrop = action(ui, &icons::IMAGE, "Background", true).on_hover_text("Made for you: write what it is, or choose one of the places from the Character panel, and press Render.").clicked();
             figure = action(ui, &icons::HUMAN, "Mannequin", true).on_hover_text("A figure that you can pose. In the image it becomes a person.").clicked();
             ui.separator();
             ui.label(theme::muted("Objects in 3D"));
@@ -1781,14 +1855,14 @@ impl Studio {
                     pen = Some(form);
                 }
             }
-            if image || figure || ground || new.is_some() || pen.is_some() {
+            if image || backdrop || figure || ground || new.is_some() || pen.is_some() {
                 ui.close();
             }
         });
         if image {
             self.ask_for_files(ctx);
         }
-        if figure || ground || new.is_some() || pen.is_some() {
+        if backdrop || figure || ground || new.is_some() || pen.is_some() {
             // Whoever adds something wants to see the scene, not the last image.
             self.made = None;
         }
@@ -1802,6 +1876,9 @@ impl Studio {
                 self.scene.put_new_on_ground(id, count);
             }
             self.picked = Some(id);
+        }
+        if backdrop {
+            self.picked = Some(self.scene.add_backdrop());
         }
         if ground {
             self.picked = Some(self.scene.add_ground());
@@ -1962,6 +2039,8 @@ impl Studio {
         let below = match self.picked.and_then(|id| self.scene.layer(id)) {
             Some(l) if l.figure.is_some() => 540.0,
             Some(l) if l.ground.is_some() => 290.0,
+            Some(l) if l.is_blank() => 200.0,
+            Some(l) if l.backdrop.is_some() => 400.0,
             Some(l) if l.solid.is_some() => 390.0,
             Some(_) => 284.0,
             None => 0.0,
@@ -1989,7 +2068,10 @@ impl Studio {
             if l.figure.is_none() {
                 description(ui, l);
             }
-            if l.plane().is_some() || l.solid.is_some() {
+            if l.backdrop.is_some() {
+                places(ui, &mut l.who);
+            }
+            if l.backdrop.is_some() || l.plane().is_some() || l.solid.is_some() {
                 render = surface(ui, l, waits, fits, aside, grey.iter().filter(|g| **g != l.id).count());
                 surface_model(ui, &mut renders, if l.is_object() { &by.ready } else { &by.painters }, by.family);
             }
@@ -2001,6 +2083,9 @@ impl Studio {
             }
             if l.figure.is_some() {
                 stand = stand_choices(ui, l, ground);
+            }
+            if l.is_blank() {
+                return;
             }
             layer_choices(ui, l);
             if l.is_picture() {
@@ -2122,7 +2207,7 @@ impl Studio {
             } else {
                 let p = ui.painter().with_clip_rect(text.intersect(ui.clip_rect()));
                 p.text(Pos2::new(text.left(), text.center().y - 9.0), Align2::LEFT_CENTER, &l.name, FontId::proportional(15.0), if l.shown { theme::TEXT } else { theme::MUTED });
-                let what = if !l.who.trim().is_empty() { l.who.trim() } else if l.figure.is_some() { "Mannequin" } else if l.solid.is_some() { "Shape" } else if l.ground.is_some() { "Up to the horizon" } else if l.cut.is_some() { "Cut out" } else { "Image" };
+                let what = if !l.who.trim().is_empty() { l.who.trim() } else if l.figure.is_some() { "Mannequin" } else if l.solid.is_some() { "Shape" } else if l.ground.is_some() { "Up to the horizon" } else if l.cut.is_some() { "Cut out" } else if l.is_blank() { "Say what it is" } else { "Image" };
                 p.text(Pos2::new(text.left(), text.center().y + 10.0), Align2::LEFT_CENTER, what, FontId::proportional(13.0), theme::MUTED);
             }
             row.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &self.scene.layers[n].name));
@@ -2939,6 +3024,11 @@ impl Studio {
                     self.picked = Some(if std::env::var_os("APP_DEMO_TILE").is_some() { ground } else { seat });
                 }
                 "studio-ground" => self.picked = Some(ground),
+                "studio-set-backdrop" => {
+                    let id = self.scene.add_backdrop();
+                    self.scene.layer_mut(id).expect("just added").who = std::env::var("APP_DEMO_PLACE").unwrap_or_default();
+                    self.picked = Some(id);
+                }
                 "studio-pen" => self.pen = Some((Form::Panel, vec![[200.0, 420.0], [620.0, 560.0], [620.0, 860.0]])),
                 _ => {}
             }
@@ -3002,6 +3092,7 @@ fn description(ui: &mut egui::Ui, l: &mut Layer) {
             (Some(Form::Stairs), _) => "old wooden stairs",
             (Some(_), _) => "a park bench",
             (_, Some(_)) => "wet cobblestones",
+            _ if l.backdrop.is_some() => "a quiet street in Kyoto after rain",
             _ => "a rusty car",
         };
         let edit = egui::TextEdit::singleline(&mut l.who).hint_text(hint).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(8, 6));
@@ -3026,23 +3117,23 @@ fn surface(ui: &mut egui::Ui, l: &mut Layer, waits: bool, fits: bool, aside: boo
             ui.label(theme::muted("Its image is being made"));
             return;
         }
-        let painted = l.is_painted() || l.skin.is_some();
+        let painted = l.is_painted() || l.skin.is_some() || l.backdrop == Some(true);
         let object = l.is_object();
         let said = !l.who.trim().is_empty();
-        let hint = if object { "Makes only this object, from where the camera of your image stands, and puts it in its place. Try again until you like it. If you turn it or go around it, it is grey until you render it for the new side." } else { "Makes an image of only this surface and lays it on in 3D. It stays the same from every angle, and the last image only has to light it." };
+        let hint = if l.backdrop.is_some() { "Makes only this place, with room for everybody who comes in front of it. Try again until you like it. Ctrl+Z brings the last one back." } else if object { "Makes only this object, from where the camera of your image stands, and puts it in its place. Try again until you like it. If you turn it or go around it, it is grey until you render it for the new side." } else { "Makes an image of only this surface and lays it on in 3D. It stays the same from every angle, and the last image only has to light it." };
         if ui.add_enabled(said, egui::Button::new(if painted { "Render again" } else { "Render" })).on_hover_text(hint).on_disabled_hover_text("Say what it is first").clicked() {
             asked = Some(Surface::This);
         }
         if others > 0 && ui.add_enabled(said, egui::Button::new(format!("And {others} more"))).on_hover_text("Also everything else that you described and that is still grey: walls, the ground and objects").clicked() {
             asked = Some(Surface::All);
         }
-        if !object && ui.button("Image…").on_hover_text("Your own picture of a surface, like a photo of a wall or a floor, taken straight on").clicked() {
+        if !object && l.backdrop.is_none() && ui.button("Image…").on_hover_text("Your own picture of a surface, like a photo of a wall or a floor, taken straight on").clicked() {
             let file = rfd::FileDialog::new().set_title("A picture of a surface").add_filter("Image", &["png", "jpg", "jpeg", "webp"]).pick_file();
             if let Some(img) = file.and_then(|f| gallery::open(&f).ok()) {
                 lay(l, image::DynamicImage::ImageRgba8(scene::at_most(img.into_rgba8(), 2048)).into_rgb8());
             }
         }
-        if painted && ui.button("Grey").on_hover_text("Takes its image off").clicked() {
+        if painted && l.backdrop.is_none() && ui.button("Grey").on_hover_text("Takes its image off").clicked() {
             l.cover(None, [1.0; 2]);
             l.dress(None);
         }
@@ -3759,6 +3850,46 @@ mod tests {
             s.describe(&target, words.into());
         }
         assert_eq!(ids.map(|id| s.scene.layer(id).unwrap().who.as_str()), ["a man in a grey suit", "wearing a polo shirt"]);
+    }
+
+    #[test]
+    fn a_background_is_made_from_words() {
+        let mut s = Studio::default();
+        let size = s.scene.size;
+        let old = s.scene.add("city".into(), RgbaImage::from_pixel(64, 64, image::Rgba([9, 9, 9, 255])));
+        let who = s.scene.add_figure("M".into(), Figure::new(figure::pose(0).0));
+        let id = s.scene.add_backdrop();
+        assert_eq!(s.scene.layers.iter().map(|l| (l.id, l.shown)).collect::<Vec<_>>(), [(id, true), (old, false), (who, true)]);
+        assert_eq!(s.scene.add_backdrop(), id);
+        assert_eq!(s.scene.flat().get_pixel(0, 0), s.scene.flat().get_pixel(size.w - 1, size.h - 1));
+        assert_eq!(s.scene.flat().get_pixel(0, 0).0, [96; 3]);
+        // Without words there is nothing to make.
+        s.waiting = vec![id];
+        assert!(s.next_fill().is_none() && s.grey().is_empty());
+        s.scene.layer_mut(id).unwrap().who = "a harbour at dawn.".into();
+        assert_eq!(s.grey(), [id]);
+        assert!(things(&s.scene).contains("the background: a harbour at dawn."));
+        s.waiting = vec![id];
+        let fill = s.next_fill().unwrap();
+        assert!(fill.words.starts_with("A harbour at dawn. This is the empty") && fill.picture.is_none() && fill.size == Some(size), "{}", fill.words);
+        s.filling = None;
+        s.scene.set_backdrop(id, image::RgbImage::from_pixel(size.w, size.h, image::Rgb([200, 0, 0])));
+        assert_eq!(s.scene.flat().get_pixel(0, 0).0, [200, 0, 0]);
+        assert!(things(&s.scene).contains("The background is a harbour at dawn.") && s.grey().is_empty());
+        // Moved, the next one stays there. Of another size, it fills the scene again.
+        s.scene.layer_mut(id).unwrap().place.at[0] += 50.0;
+        let at = s.scene.layer(id).unwrap().place.at;
+        s.scene.set_backdrop(id, image::RgbImage::new(size.w, size.h));
+        assert_eq!(s.scene.layer(id).unwrap().place.at, at);
+        s.scene.set_backdrop(id, image::RgbImage::from_pixel(64, 64, image::Rgb([0, 200, 0])));
+        assert!([(0, 0), (size.w - 1, size.h - 1)].iter().all(|p| s.scene.flat().get_pixel(p.0, p.1).0 == [0, 200, 0]));
+    }
+
+    #[test]
+    fn places_are_things() {
+        assert_eq!(as_place("inside a vintage theater"), "a vintage theater");
+        assert_eq!(as_place("beside a lake"), "beside a lake");
+        assert!(character::choices("setting").len() > 100);
     }
 
     #[test]

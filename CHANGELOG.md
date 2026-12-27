@@ -16,6 +16,7 @@ Every version that is sent out for testing gets its own number. It is in the win
 - Drawers for styles, characters and RefMods in Studio. They slide up below the canvas, and a card goes to the mannequin you picked
 - Fit and 100% for the canvas in Studio (Ctrl+0 and Ctrl+1)
 - Enhance, beside Studio's words: turns a few words into a full description of the scene. It knows what you wrote about each layer, and one click brings your own words back
+- Background in Studio: made from your words, or from one of 149 places in the Character panel's list
 - Upscale in Studio: the finished image goes through your upscaler by itself, or with one click afterwards
 - In Studio, a style is now the last step, after the scene and everybody in it are finished. Add the style puts one on an image you already have
 - Layers in Studio have a lock, so that nothing moves by accident. A background picture that is picked in the list can be dragged behind a mannequin

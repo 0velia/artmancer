@@ -46,6 +46,8 @@ pub struct Layer {
     made: Option<Drawn>,
     /// How much of its turn comes from a camera that looks down on it.
     leans: f32,
+    /// A background that a model makes from its words, and whether it has done so.
+    pub backdrop: Option<bool>,
     /// Who it stands for, or what a shape is.
     pub who: String,
     /// The files of the RefMods that show who it becomes, and what it wears.
@@ -150,6 +152,11 @@ impl Layer {
     /// Whether it's a picture of the user's, and not something drawn from numbers.
     pub fn is_picture(&self) -> bool {
         self.figure.is_none() && self.solid.is_none() && self.ground.is_none()
+    }
+
+    /// A background that nobody has made yet.
+    pub fn is_blank(&self) -> bool {
+        self.backdrop == Some(false)
     }
 
     pub fn sides(&self) -> [f32; 2] {
@@ -280,7 +287,7 @@ impl Layer {
         let around = |l: &Self| l.figure.map_or(0.0, |f| f.around);
         let turned = (around(self) - around(other) + 540.0).rem_euclid(360.0) - 180.0;
         let place = |l: &Self| if set(l) { (None, l.place.flip) } else { (Some((l.frame, l.place)), l.place.flip) };
-        let rest = |l: &Self| (l.id, place(l), figure(l), l.shown, l.locked, l.opacity, l.soft);
+        let rest = |l: &Self| (l.id, place(l), figure(l), l.shown, l.locked, l.backdrop, l.opacity, l.soft);
         let paint = match (&self.paint, &other.paint) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
             (a, b) => a.is_none() && b.is_none(),
@@ -421,6 +428,7 @@ impl Scene {
             skin: None,
             made: None,
             leans: 0.0,
+            backdrop: None,
             who: String::new(),
             cast: None,
             wears: None,
@@ -657,7 +665,7 @@ impl Scene {
         const EVEN: f32 = 0.42;
         /// How much of the background's colour goes along.
         const TINT: f32 = 0.3;
-        let Some(back) = self.layers.iter().find(|l| l.shown && l.opacity > 0.0 && l.is_picture() && l.cut.is_none()) else { return [1.0; 3] };
+        let Some(back) = self.layers.iter().find(|l| l.shown && l.opacity > 0.0 && l.is_picture() && !l.is_blank() && l.cut.is_none()) else { return [1.0; 3] };
         let small = back.shot(96, None);
         let light = |p: [f32; 3]| 0.3 * p[0] + 0.59 * p[1] + 0.11 * p[2];
         let all: Vec<[f32; 3]> = small.pixels().map(|p| p.0.map(|c| c as f32 / 255.0)).collect();
@@ -732,6 +740,40 @@ impl Scene {
         let id = copy.id;
         self.layers.insert(i + 1, copy);
         Some(id)
+    }
+
+    /// An empty background behind everything, to be made from words. A picture that was there
+    /// is only hidden.
+    pub fn add_backdrop(&mut self) -> u64 {
+        if let Some(l) = self.layers.first_mut().filter(|l| l.backdrop.is_some()) {
+            l.shown = true;
+            return l.id;
+        }
+        if let Some(old) = self.layers.first_mut().filter(|l| l.is_picture() && l.stand.is_none() && l.cut.is_none()) {
+            old.shown = false;
+        }
+        let grey = RgbaImage::from_pixel(self.size.w, self.size.h, image::Rgba([96, 96, 96, 255]));
+        let id = self.add("Background".into(), grey);
+        let middle = [self.size.w as f32 / 2.0, self.size.h as f32 / 2.0];
+        let l = self.layer_mut(id).expect("just added");
+        (l.backdrop, l.place) = (Some(false), Place { at: middle, scale: 1.0, turn: 0.0, flip: false });
+        self.put(id, 0);
+        id
+    }
+
+    /// The image for such a background. It fills the scene, unless one of the same size was
+    /// moved already.
+    pub fn set_backdrop(&mut self, id: u64, image: image::RgbImage) {
+        let size = self.size;
+        let Some(l) = self.layer_mut(id) else { return };
+        let picture = image::DynamicImage::ImageRgb8(image).into_rgba8();
+        let (w, h) = picture.dimensions();
+        if l.is_blank() || l.picture.dimensions() != (w, h) {
+            let scale = (size.w as f32 / w as f32).max(size.h as f32 / h as f32);
+            l.place = Place { at: [size.w as f32 / 2.0, size.h as f32 / 2.0], scale, turn: 0.0, flip: false };
+            (l.cut, l.frame) = (None, [0, 0, w, h]);
+        }
+        (l.picture, l.backdrop) = (Arc::new(picture), Some(true));
     }
 
     /// Takes over which ids were used in another copy of it.
@@ -939,7 +981,7 @@ impl Scene {
             size: [self.size.w, self.size.h],
             eye: Some(self.eye),
             recipe: self.flavour.clone(),
-            layers: self.layers.iter().map(|l| LayerNote { name: l.name.clone(), frame: l.frame, place: l.place, figure: l.figure, stand: l.stand, solid: l.solid, ground: l.ground, painted: l.paint.as_ref().map(|p| p.metres), tiled: l.paint.as_ref().is_some_and(|p| p.tiled), finished: l.skin.as_ref().map(|s| s.side), leans: l.leans, who: l.who.clone(), cast: l.cast.clone(), wears: l.wears.clone(), lora: l.lora.clone(), shown: l.shown, locked: l.locked, opacity: l.opacity, soft: l.soft, cut: l.cut.is_some() }).collect(),
+            layers: self.layers.iter().map(|l| LayerNote { name: l.name.clone(), frame: l.frame, place: l.place, figure: l.figure, stand: l.stand, solid: l.solid, ground: l.ground, painted: l.paint.as_ref().map(|p| p.metres), tiled: l.paint.as_ref().is_some_and(|p| p.tiled), finished: l.skin.as_ref().map(|s| s.side), leans: l.leans, backdrop: l.backdrop, who: l.who.clone(), cast: l.cast.clone(), wears: l.wears.clone(), lora: l.lora.clone(), shown: l.shown, locked: l.locked, opacity: l.opacity, soft: l.soft, cut: l.cut.is_some() }).collect(),
         }
     }
 
@@ -1062,7 +1104,7 @@ impl Scene {
             }
             let id = scene.new_id();
             let (opacity, soft) = (l.opacity.clamp(0.0, 1.0), l.soft.clamp(0.0, 100.0));
-            scene.layers.push(Layer { id, name: l.name, picture: Arc::new(picture), cut: cut.map(Arc::new), frame, place: l.place, figure: l.figure, stand: l.stand, solid: l.solid, ground: l.ground, paint, skin, made: None, leans: l.leans, who: l.who, cast: l.cast, wears: l.wears, lora: l.lora.filter(|l| l.1.is_finite()), shown: l.shown, locked: l.locked, opacity, soft });
+            scene.layers.push(Layer { id, name: l.name, picture: Arc::new(picture), cut: cut.map(Arc::new), frame, place: l.place, figure: l.figure, stand: l.stand, solid: l.solid, ground: l.ground, paint, skin, made: None, leans: l.leans, backdrop: l.backdrop, who: l.who, cast: l.cast, wears: l.wears, lora: l.lora.filter(|l| l.1.is_finite()), shown: l.shown, locked: l.locked, opacity, soft });
         }
         scene.arrange(true);
         Ok(scene)
@@ -1154,6 +1196,9 @@ struct LayerNote {
     finished: Option<Side>,
     #[serde(default)]
     leans: f32,
+    /// A background made from its words, and whether its image is there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    backdrop: Option<bool>,
     #[serde(default)]
     who: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

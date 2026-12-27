@@ -405,6 +405,8 @@ A **style** comes last: the scene is put together first, everybody becomes who t
 
 **Model** below the canvas is the file that makes the whole image. **Model** beside a wall, the ground or an object is the one for Render.
 
+**Add**, **Background** makes the place behind everything. Write what it is, such as `a quiet street in Kyoto after rain`, or choose one from **Place**, the list of the Character panel, and press **Render**. Not the right one? Press **Render again**. If you have a ground, its horizon is asked for at the same height. A picture that was the background before is only hidden.
+
 **Image…** lays your own picture on a wall or the ground, such as a ready-made texture. **Tile** sets how wide one copy of it is, so stones and bricks get their real size. **Repeat** is for seamless textures, and **Mirror** hides the edges of a photo.
 
 **Look around** by dragging the ground, the background or an empty place, or with the right mouse button anywhere. The middle button goes aside, and the wheel goes nearer once you are away from the shot. To move the background picture itself, pick it in the list and drag it, also over somebody who stands in front of it. A click without a drag picks what is under the pointer again.
