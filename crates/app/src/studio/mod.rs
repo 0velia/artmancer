@@ -354,7 +354,7 @@ impl Studio {
             let own = l.who.trim().trim_end_matches('.');
             let words = role(own, cast.and_then(|r| r.whom), pictures.len(), whole && clothes.is_empty() && own.is_empty(), clothes.len());
             pictures.extend(clothes);
-            all.push(Role { words, pictures, painted: Painted { mask: Mask(self.scene.around(l)), soft: 6.0, close: true } });
+            all.push(Role { words, pictures, painted: Painted { mask: Mask(self.scene.around(l)), soft: 6.0, close: true, alone: true } });
         }
         Ok(all)
     }

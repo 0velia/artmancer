@@ -12,6 +12,8 @@ const FINEST: u32 = 2048;
 /// so that its letters are not lost in all that is above and below, but gets `BESIDE`.
 const AROUND: f32 = 0.5;
 const BESIDE: f32 = 0.1;
+/// The same for a part that is made alone.
+const ALONE: f32 = 0.04;
 /// It sees at least this share of the picture's shorter side, and this many pixels.
 const LEAST: (f32, u32) = (0.35, 512);
 /// Pixels that a small part is made with, for each one it has.
@@ -28,6 +30,9 @@ pub struct Painted {
     /// Only the painted part and what is around it is shown to the model, which gives
     /// small things more detail.
     pub close: bool,
+    /// The model sees just this part, and makes all it sees new. The mask only says what is
+    /// taken from that. For replacing somebody: what is kept around them holds on to them.
+    pub alone: bool,
 }
 
 /// Bright where the picture is painted over, on a grid of its own.
@@ -125,6 +130,7 @@ pub struct Patch {
     pub crop: [u32; 4],
     /// The size it is made in.
     pub size: Size,
+    alone: bool,
 }
 
 impl Patch {
@@ -142,7 +148,7 @@ impl Patch {
         let (across, down) = (picture.w as f32 / w as f32, picture.h as f32 / h as f32);
         let part = Rect::from_min_max(Pos2::new(left as f32 * across, top as f32 * down), Pos2::new(right as f32 * across, bottom as f32 * down));
         let (long, short) = (part.size().max_elem(), part.size().min_elem());
-        let margin = (long.min(2.0 * short) * AROUND).max(long * BESIDE);
+        let margin = if painted.alone { long * ALONE } else { (long.min(2.0 * short) * AROUND).max(long * BESIDE) };
         let least = (picture.w.min(picture.h) as f32 * LEAST.0).max(LEAST.1 as f32);
         // From where to where, inside the picture.
         let span = |from: f32, to: f32, all: u32| {
@@ -152,17 +158,19 @@ impl Patch {
         };
         let ((x, cw), (y, ch)) = (span(part.left(), part.right(), picture.w), span(part.top(), part.bottom(), picture.h));
         // Nearly all of it: then the rest may as well be seen, too.
-        let whole = !painted.close || cw as f32 * ch as f32 > 0.75 * picture.w as f32 * picture.h as f32;
+        let whole = !painted.alone && (!painted.close || cw as f32 * ch as f32 > 0.75 * picture.w as f32 * picture.h as f32);
         let crop = if whole { [0, 0, picture.w, picture.h] } else { [x, y, cw, ch] };
-        let most = (crop[2] * crop[3]).saturating_mul(ENLARGED).max(LEAST.1 * LEAST.1);
+        let own = crop[2] * crop[3];
+        // A megapixel is enough for one person, and quick.
+        let most = if painted.alone { own.max(1 << 20) } else { own.saturating_mul(ENLARGED).max(LEAST.1 * LEAST.1) };
         let (w, h) = sizes::with_shape(crop[2], crop[3], pixels.min(most));
-        Some(Patch { shown, picture, crop, size: Size { w, h } })
+        Some(Patch { shown, picture, crop, size: Size { w, h }, alone: painted.alone })
     }
 
     /// Whether each square of the new picture is made new, row by row.
     pub fn renew(&self) -> Vec<bool> {
         let (columns, rows) = (self.size.w / SQUARE, self.size.h / SQUARE);
-        let mut new = vec![false; (columns * rows) as usize];
+        let mut new = vec![self.alone; (columns * rows) as usize];
         let (w, h) = self.shown.dimensions();
         let [left, top, cw, ch] = self.crop.map(|v| v as f32);
         // Where a line of the mask is, as a square of the new picture.
@@ -259,8 +267,8 @@ mod tests {
 
     #[test]
     fn looks_at_what_is_around() {
-        let painted = |at, radius, close| Painted { mask: dot(PICTURE, at, radius), soft: 0.0, close };
-        assert!(Patch::new(&Painted { mask: Mask::new(PICTURE), soft: 5.0, close: true }, PICTURE, 1 << 20).is_none());
+        let painted = |at, radius, close| Painted { mask: dot(PICTURE, at, radius), soft: 0.0, close, alone: false };
+        assert!(Patch::new(&Painted { mask: Mask::new(PICTURE), soft: 5.0, close: true, alone: false }, PICTURE, 1 << 20).is_none());
         let p = Patch::new(&painted(Pos2::new(1150.0, 400.0), 30.0, true), PICTURE, 1 << 20).expect("painted");
         // Not past the edge, and square, so with a megapixel.
         assert_eq!((p.crop, p.size), ([688, 144, 512, 512], Size { w: 1024, h: 1024 }));
@@ -271,12 +279,31 @@ mod tests {
     }
 
     #[test]
+    fn a_person_is_made_alone() {
+        // As tall as most of the picture. With what is around it, all of it was shown.
+        let picture = Size { w: 1664, h: 1248 };
+        let mut mask = Mask::new(picture);
+        mask.line(Pos2::new(1130.0, 500.0), Pos2::new(1130.0, 850.0), 290.0, false);
+        let near = Patch::new(&Painted { mask: mask.clone(), soft: 6.0, close: true, alone: false }, picture, 1664 * 1248).expect("painted");
+        assert_eq!(near.crop, [0, 0, 1664, 1248]);
+        let p = Patch::new(&Painted { mask, soft: 6.0, close: true, alone: true }, picture, 1664 * 1248).expect("painted");
+        let [x, y, w, h] = p.crop;
+        assert!((640..730).contains(&w) && (980..1070).contains(&h), "{w} x {h}");
+        assert!((x + w / 2).abs_diff(1130) < 3 && (y + h / 2).abs_diff(675) < 3);
+        assert!((p.size.w * p.size.h).abs_diff(1 << 20) < 60_000 && p.renew().iter().all(|r| *r));
+        // Still only the mask is put back.
+        let mut all = RgbImage::new(1664, 1248);
+        p.put(&RgbImage::from_pixel(p.size.w, p.size.h, Rgb([255; 3])), &mut all);
+        assert_eq!((all.get_pixel(1130, 700).0[0], all.get_pixel(x + 4, y + 4).0[0]), (255, 0));
+    }
+
+    #[test]
     fn looks_closely_at_a_line_of_text() {
         let picture = Size { w: 4800, h: 3600 };
         let mut mask = Mask::new(picture);
         let grid = FINEST as f32 / 4800.0;
         mask.line(Pos2::new(1500.0, 1300.0) * grid, Pos2::new(3250.0, 1300.0) * grid, 200.0 * grid, false);
-        let p = Patch::new(&Painted { mask, soft: 0.0, close: true }, picture, 1184 * 896).expect("painted");
+        let p = Patch::new(&Painted { mask, soft: 0.0, close: true, alone: false }, picture, 1184 * 896).expect("painted");
         let [_, _, w, h] = p.crop;
         // 2150 x 400 painted, and it was shown in 4300 x 2550 before.
         assert!(w.abs_diff(2950) < 30 && h.abs_diff(1260) < 30, "{w} x {h}");
@@ -287,7 +314,7 @@ mod tests {
     fn leaves_the_rest_alone() {
         let old = RgbImage::from_fn(1200, 800, |x, y| Rgb([(x % 251) as u8, (y % 241) as u8, 7]));
         for (soft, close) in [(0.0, true), (8.0, true), (8.0, false)] {
-            let painted = Painted { mask: dot(PICTURE, Pos2::new(500.0, 300.0), 60.0), soft, close };
+            let painted = Painted { mask: dot(PICTURE, Pos2::new(500.0, 300.0), 60.0), soft, close, alone: false };
             let p = Patch::new(&painted, PICTURE, 1 << 20).expect("painted");
             let white = RgbImage::from_pixel(p.size.w, p.size.h, Rgb([255; 3]));
             let mut new = old.clone();
