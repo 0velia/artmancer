@@ -1184,10 +1184,15 @@ impl App {
     fn blend_with(&self) -> studio::Blend {
         let families = self.capabilities().families;
         let ready: Vec<Family> = [Family::Klein9, Family::Qwen21, Family::Klein4, Family::QwenEdit2511].into_iter().filter(|f| families.contains(f) && f.parts().iter().all(|p| self.chosen(*p).is_some())).collect();
+        let family = self.settings.studio_family.filter(|f| ready.contains(f)).or(ready.first().copied());
+        let file_of = |f: Family| self.found.all(f.parts()[0]).iter().filter(move |p| self.is_supported_part_file(f.parts()[0], p)).map(move |p| (f, p.clone()));
         let mut with = studio::Blend {
+            files: ready.iter().flat_map(|f| file_of(*f)).collect(),
+            file: family.and_then(|f| self.chosen(f.parts()[0]).cloned()),
+            painters: families.iter().copied().filter(|f| *f != Family::QwenEdit2511 && f.parts().iter().all(|p| self.chosen(*p).is_some())).collect(),
             missing: if self.looking.is_some() { "Looking for your models…" } else { "Blending needs FLUX.2 Klein or Qwen Image 2.1. Settings, Downloads has them." },
             writes: self.capabilities().enhance.then_some(matches!(self.stage, Stage::Idle)),
-            family: self.settings.studio_family.filter(|f| ready.contains(f)).or(ready.first().copied()),
+            family,
             light: self.settings.studio_light,
             styles: self.settings.studio_styles.iter().filter_map(|(id, strength)| self.library.called(id).map(|s| studio::Styled { name: &s.name, words: s.look().trim_end_matches(['.', ',', ' ']).into(), strength: *strength })).collect(),
             mix: self.settings.studio_mix,
@@ -1256,7 +1261,8 @@ impl App {
     /// Paints what was behind something that is taken out of a layer.
     fn fill(&mut self, fill: studio::Fill) {
         let mut with = self.blend_with();
-        with.family = fill.family.filter(|f| with.ready.contains(f)).or(with.family);
+        // Without a picture to start from, more of them can do it.
+        with.family = fill.family.filter(|f| with.ready.contains(f) || fill.picture.is_none() && with.painters.contains(f)).or(with.family);
         let order = if fill.painted.is_none() || self.has_own_engine() {
             self.studio_order(&with)
         } else {
@@ -5482,6 +5488,8 @@ impl App {
         let go = Rect::from_min_size(area.max - GO, GO);
         let mut by = self.blend_with();
         let before = (by.family, by.light);
+        let file = by.file.clone();
+        self.studio.renders = self.settings.studio_surface;
         let mut notice = self.notice.take();
         let mut studio = std::mem::take(&mut self.studio);
         let making = |p: &egui::Painter, place: Rect| {
@@ -5494,6 +5502,16 @@ impl App {
         let working = self.blending && !matches!(self.stage, Stage::Idle);
         studio.show(ui, area, go, &mut by, &mut notice, if working { Some(&making) } else { None });
         (self.studio, self.notice) = (studio, notice);
+        if self.studio.renders != self.settings.studio_surface {
+            self.settings.studio_surface = self.studio.renders;
+            self.save_settings();
+        }
+        if let (Some(family), Some(new)) = (by.family, by.file.take().filter(|f| Some(f) != file.as_ref())) {
+            let part = family.parts()[0];
+            self.settings.files.insert(part, new.clone());
+            self.remembered.insert(part, new);
+            self.save_settings();
+        }
         if (by.family, by.light) != before {
             // A model that was not picked may make room for a better one later.
             self.settings.studio_family = by.family.filter(|f| Some(*f) != before.0).or(self.settings.studio_family);

@@ -9,7 +9,7 @@ pub const MAX_SIDE: u32 = 2720;
 /// About 4 megapixels, the 2048 x 2048 that Krea names as Turbo's upper end.
 pub const MAX_PIXELS: u32 = 2368 * 1776;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Size {
     pub w: u32,
     pub h: u32,

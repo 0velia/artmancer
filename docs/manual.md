@@ -397,6 +397,8 @@ Everything keeps its place, its size and its pose. **New scene**, beside Blend, 
 
 **Render** then finishes that one part. Not the wall you wanted? Change the words and press **Render again**, and nothing else changes. Finished parts are saved with the scene. The mannequins stay grey until you blend, so that everybody is painted into the finished scene.
 
+**Model** below the canvas is the file that makes the whole image. **Model** beside a wall, the ground or an object is the one for Render.
+
 **Image…** lays your own picture on a wall or the ground, such as a ready-made texture. **Tile** sets how wide one copy of it is, so stones and bricks get their real size. **Repeat** is for seamless textures, and **Mirror** hides the edges of a photo.
 
 **Look around** by dragging the ground, the background or an empty place, or with the right mouse button anywhere. The middle button goes aside, and the wheel goes nearer once you are away from the shot. To move the background picture itself, hold **Ctrl** and drag it. With **Camera** on, every drag moves only the camera. Your image keeps its own camera until you choose **Use this view**.
@@ -507,7 +509,7 @@ On Windows 11 the window is dark glass, and your desktop shines through it, blur
 
 While you paint: **B** brush, **E** eraser, **L** lasso, **[** and **]** or Shift and scrolling for the size, scrolling to zoom, **Space** to move, **Ctrl+Z** and **Ctrl+Y** to undo and redo, **Esc** when you're done.
 
-In Studio: **Ctrl+S** saves the scene, **Ctrl+D** copies a layer, **Delete** removes it, **Ctrl+Z** and **Ctrl+Y** undo and redo.
+In Studio: **Ctrl+0** shows the whole canvas, **Ctrl+1** shows it at 100%, **Ctrl+S** saves the scene, **Ctrl+D** copies a layer, **Delete** removes it, **Ctrl+Z** and **Ctrl+Y** undo and redo.
 
 ## Where everything is, and updating
 

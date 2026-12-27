@@ -87,6 +87,11 @@ impl Light {
 pub struct Blend {
     /// The models that are there and can do it, best one first.
     pub ready: Vec<Family>,
+    /// Their files, and the one in use. A family can have several, such as Turbo and Base.
+    pub files: Vec<(Family, PathBuf)>,
+    pub file: Option<PathBuf>,
+    /// The models that can paint a wall or a floor, which starts from words alone.
+    pub painters: Vec<Family>,
     /// What to say if there is none.
     pub missing: &'static str,
     /// Whether a model can enhance the words now. `None` if it can't here at all.
@@ -573,6 +578,8 @@ pub struct Studio {
     /// `None` fits the scene to its place.
     zoom: Option<f32>,
     offset: Vec2,
+    /// How large it was painted the last time, for a size like this.
+    painted: (f32, Size),
     reading: Vec<Receiver<Read>>,
     opening: Option<Receiver<Opened>>,
     finder: Option<(u64, Masks)>,
@@ -586,6 +593,8 @@ pub struct Studio {
     /// The side a finished object is seen from, until its background is cut away.
     side: Option<Side>,
     dressing: Option<(u64, Side, Masks)>,
+    /// The model for walls, floors and objects, if it is not the one for the whole image.
+    pub renders: Option<Family>,
     /// Layers that wait for an image of their own.
     waiting: Vec<u64>,
     /// The layers only show who and what is in a new scene.
@@ -757,12 +766,12 @@ impl Studio {
             let id = self.waiting.remove(0);
             let Some(l) = self.scene.layer(id).filter(|l| !l.who.trim().is_empty()) else { continue };
             if let Some(metres) = l.plane() {
-                self.fill = Some(Fill { words: flat_of(l, metres), picture: None, painted: None, size: Some(size_of(metres)), family: None, new_seed: false });
+                self.fill = Some(Fill { words: flat_of(l, metres), picture: None, painted: None, size: Some(size_of(metres)), family: self.renders, new_seed: false });
                 self.filling = Some(id);
             } else if let Some(solid) = l.solid {
                 match self.alone(id) {
                     Ok((picture, side, size)) => {
-                        self.fill = Some(Fill { words: object_of(&l.who, solid.form), picture: Some(picture), painted: None, size: Some(size), family: None, new_seed: false });
+                        self.fill = Some(Fill { words: object_of(&l.who, solid.form), picture: Some(picture), painted: None, size: Some(size), family: self.renders, new_seed: false });
                         (self.filling, self.side) = (Some(id), Some(side));
                     }
                     Err(e) => self.problem = Some(e),
@@ -1262,6 +1271,27 @@ impl Studio {
 
     /// The scene's name and what is done with all of it, for the bar at the top.
     pub fn top(&mut self, ui: &mut egui::Ui) {
+        self.top_buttons(ui);
+        if self.scene.layers.is_empty() && self.made.is_none() {
+            return;
+        }
+        ui.add_space(12.0);
+        let one = 1.0 / ui.ctx().pixels_per_point();
+        let ways = [(false, "Fit", "All of the canvas (Ctrl+0). The wheel zooms in."), (true, "100%", "Every pixel as it is (Ctrl+1). Drag with the middle mouse button to move it.")];
+        ui.spacing_mut().item_spacing.x = 0.0;
+        for (whole, name, hint) in ways {
+            let on = if whole { self.zoom == Some(one) } else { self.zoom.is_none() };
+            if ui.add(egui::Button::new(name).selected(on).min_size(Vec2::new(54.0, 28.0))).on_hover_text(hint).clicked() {
+                (self.zoom, self.offset) = (whole.then_some(one), Vec2::ZERO);
+            }
+        }
+        ui.add_space(10.0);
+        if self.painted.0 > 0.0 && self.zoom != Some(one) {
+            ui.label(theme::muted(format!("{:.0}%", self.painted.0 / one * 100.0)));
+        }
+    }
+
+    fn top_buttons(&mut self, ui: &mut egui::Ui) {
         let name = egui::TextEdit::singleline(&mut self.scene.name).hint_text("Name this scene").font(FontId::proportional(15.0)).margin(egui::Margin::symmetric(8, 6)).desired_width(160.0);
         ui.add(name);
         let ctx = ui.ctx().clone();
@@ -1399,18 +1429,23 @@ impl Studio {
                     ui.label(RichText::new(by.missing).color(theme::WARN));
                     return;
                 };
-                ui.label(theme::muted("Blend with").size(14.5));
+                ui.label(theme::muted("Model").size(14.5));
+                let file = by.file.as_deref().map_or(now.name().to_string(), crate::models::name);
                 let button = ui.scope(|ui| {
-                    ui.set_max_width(240.0);
-                    dropdown(ui, now.name(), theme::TEXT)
+                    ui.set_max_width(270.0);
+                    dropdown(ui, &file, theme::TEXT).on_hover_text(format!("{}, for the whole image\n{file}", now.name()))
                 });
                 Popup::menu(&button.inner).align(egui::RectAlign::TOP_START).gap(6.0).show(|ui| {
-                    ui.set_width(260.0);
-                    for f in &by.ready {
-                        if choice_row(ui, f.name(), "", *f == now).clicked() {
-                            by.family = Some(*f);
+                    ui.set_width(440.0);
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                        for (f, path) in &by.files {
+                            if choice_row(ui, &crate::models::name(path), f.name(), by.file.as_ref() == Some(path)).on_hover_text("The same file is used in Canvas for this kind of model").clicked() {
+                                (by.family, by.file) = (Some(*f), Some(path.clone()));
+                                ui.close();
+                            }
                         }
-                    }
+                    });
                 });
                 ui.add_space(12.0);
                 let ways = [(false, "Blend", "Everything keeps its place, its size and its pose"), (true, "New scene", "The layers only show who and what is in it. Your words say what happens, and everything gets a new place, pose and angle.")];
@@ -1533,6 +1568,11 @@ impl Studio {
             self.undo(true);
         } else if pressed(Modifiers::COMMAND, Key::Z) {
             self.undo(false);
+        }
+        if pressed(Modifiers::COMMAND, Key::Num0) {
+            (self.zoom, self.offset) = (None, Vec2::ZERO);
+        } else if pressed(Modifiers::COMMAND, Key::Num1) {
+            (self.zoom, self.offset) = (Some(1.0 / ctx.pixels_per_point()), Vec2::ZERO);
         }
         if self.pen.is_some() {
             if pressed(Modifiers::NONE, Key::Escape) {
@@ -1788,7 +1828,7 @@ impl Studio {
         let fits = self.scene.layer(l_id).is_some_and(|l| self.scene.is_finished(l));
         let grey = self.grey();
         let Some(l) = self.scene.layer_mut(l_id) else { return };
-        let mut render = None;
+        let (mut render, mut renders) = (None, self.renders);
         egui::ScrollArea::vertical().id_salt("choices for a layer").auto_shrink([false, true]).show(ui, |ui| {
             (rough, photo) = figure_choices(ui, l, by, &mut self.cards, &mut self.problem);
             if l.figure.is_none() {
@@ -1796,6 +1836,7 @@ impl Studio {
             }
             if l.plane().is_some() || l.solid.is_some() {
                 render = surface(ui, l, waits, fits, aside, grey.iter().filter(|g| **g != l.id).count());
+                surface_model(ui, &mut renders, if l.is_object() { &by.ready } else { &by.painters }, by.family);
             }
             if l.ground.is_some() {
                 return ground_choices(ui, l, &mut eye, size);
@@ -1813,6 +1854,7 @@ impl Studio {
                 people = ui.add_enabled(free, egui::Button::new("Turn its people into mannequins")).on_hover_text(format!("Puts a mannequin over each person, in the same pose.{more}")).clicked();
             }
         });
+        self.renders = renders;
         match render {
             Some(Surface::This) => self.waiting.push(l_id),
             Some(Surface::All) => {
@@ -2142,7 +2184,7 @@ impl Studio {
         p.text(Pos2::new(frame[2].lerp(frame[3], 0.5).x, low + 6.0), Align2::CENTER_TOP, "Shot", FontId::proportional(13.0), theme::YELLOW);
     }
 
-    /// The buttons of the camera, over the lower edge of the stage.
+    /// The buttons of the camera, at the lower edge of the stage.
     fn camera_bar(&mut self, ui: &mut egui::Ui, area: Rect) {
         let looks = self.scene.shot.is_some();
         let on = self.camera.is_some();
@@ -2153,7 +2195,7 @@ impl Studio {
         // The ball above has the sides, too.
         let sides = !on || long(true) < area.width() - 18.0;
         let size = Vec2::new(long(sides) + 18.0, 42.0);
-        let bar = Rect::from_center_size(Pos2::new(area.center().x, area.bottom() - 34.0), size);
+        let bar = Rect::from_center_size(Pos2::new(area.center().x, area.bottom() - 25.0), size);
         ui.painter().rect_filled(bar, 0.0, Color32::from_black_alpha(215));
         let (mut view, mut keep, mut back) = (None, false, false);
         ui.scope_builder(UiBuilder::new().id_salt("camera").max_rect(bar.shrink(6.0)).layout(Layout::left_to_right(Align::Center)), |ui| {
@@ -2197,9 +2239,18 @@ impl Studio {
         self.follow_looks(&ui.ctx().clone());
         ui.painter().rect_filled(area, 0.0, Color32::from_black_alpha(150));
         let size = Vec2::new(self.scene.size.w as f32, self.scene.size.h as f32);
-        let whole = fit(size, area.shrink(18.0));
+        // The buttons of the camera stand below the canvas, not on it.
+        let mut room = area.shrink(18.0);
+        if making.is_none() && self.made.is_none() && (self.camera.is_some() || self.scene.shot.is_some()) {
+            room.max.y -= 34.0;
+        }
+        let whole = fit(size, room);
         let least = whole.width() / size.x;
         let r = ui.interact(area, egui::Id::unique("stage"), Sense::click_and_drag());
+        if self.painted.1 != self.scene.size {
+            // Another shape would be cut off at the old zoom.
+            self.zoom = None;
+        }
         // The camera is elsewhere, so the wheel moves it, too.
         let looks = self.scene.shot.is_some();
         let open = making.is_none() && self.made.is_none() && self.camera.is_none() && self.pen.is_none() && self.is_3d();
@@ -2209,11 +2260,11 @@ impl Studio {
             let turned = ui.input(|i| i.smooth_scroll_delta().y / 300.0 + i.zoom_delta().ln());
             if turned != 0.0 {
                 let old = self.zoom.unwrap_or(least);
-                let new = (old * turned.exp()).clamp(least, 8.0);
+                let new = (old * turned.exp()).clamp(least.min(old), 8.0);
                 // What is under the pointer stays there.
-                let middle = area.center() + self.offset;
+                let middle = room.center() + self.offset;
                 self.offset += (at - middle) * (1.0 - new / old);
-                self.zoom = (new > least * 1.001).then_some(new);
+                self.zoom = ((new / least - 1.0).abs() > 0.001).then_some(new);
             }
         }
         if self.zoom.is_none() {
@@ -2225,10 +2276,14 @@ impl Studio {
             self.go(if ui.input(|i| i.modifiers.shift) { Way::Aside } else { Way::Around }, r.drag_delta(), zoom);
         } else if open && middle && (looks || self.zoom.is_none()) {
             self.go(Way::Aside, r.drag_delta(), zoom);
-        } else if self.camera.is_none() && (middle || right) {
+        } else if self.camera.is_none() && (middle || right || self.made.is_some() && r.dragged()) {
             self.offset += r.drag_delta();
         }
-        let canvas = Rect::from_center_size(area.center() + self.offset, size * zoom);
+        // No further than to its edges.
+        let most = ((size * zoom - area.size()) / 2.0 + Vec2::splat(18.0)).max(Vec2::ZERO);
+        self.offset = self.offset.clamp(-most, most);
+        self.painted = (zoom, self.scene.size);
+        let canvas = Rect::from_center_size(room.center() + self.offset, size * zoom);
         let to_screen = |p: [f32; 2]| canvas.min + Vec2::new(p[0], p[1]) * zoom;
         let to_scene = |p: Pos2| [(p.x - canvas.min.x) / zoom, (p.y - canvas.min.y) / zoom];
         let p = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
@@ -2284,12 +2339,12 @@ impl Studio {
                 Way::Aside => "Drag to go aside. The wheel goes nearer.",
                 Way::Nearer => "Drag up to go nearer, down to go away.",
             }.into(), FontId::proportional(14.0), theme::TEXT);
-            let around = Rect::from_min_size(canvas.min.max(area.min), text.size() + Vec2::new(20.0, 10.0));
+            let around = Rect::from_min_size(area.min, text.size() + Vec2::new(20.0, 10.0));
             p.rect_filled(around, 0.0, Color32::from_black_alpha(200));
             p.galley(around.min + Vec2::new(10.0, 5.0), text, theme::TEXT);
-            return self.camera_bar(ui, canvas.intersect(area));
+            return self.camera_bar(ui, area);
         }
-        self.camera_bar(ui, canvas.intersect(area));
+        self.camera_bar(ui, area);
         if let Some((form, _)) = &self.pen {
             let text = format!("Click four corners of {}. Hold Shift for more, then click the first one again. Esc stops.", if *form == Form::Area { "it on the ground" } else { "the wall" });
             let text = p.layout_no_wrap(text, FontId::proportional(14.0), theme::TEXT);
@@ -2711,6 +2766,10 @@ impl Studio {
             }
             self.scene.arrange(true);
             println!("{}", self.wish(Family::Klein9, Light::Natural, &[]));
+            if std::env::var_os("APP_DEMO_HIGH").is_some() {
+                self.scene.size = Size { w: 1184, h: 1776 };
+                self.scene.arrange(true);
+            }
         }
         if mode == "studio-poses" {
             let (pose, around) = figure::pose(3);
@@ -2809,6 +2868,30 @@ fn surface(ui: &mut egui::Ui, l: &mut Layer, waits: bool, fits: bool, aside: boo
         ui.label(theme::muted(words));
     }
     asked
+}
+
+/// Which model renders walls, floors and objects.
+fn surface_model(ui: &mut egui::Ui, now: &mut Option<Family>, all: &[Family], whole: Option<Family>) {
+    if all.len() < 2 {
+        return;
+    }
+    // One that can't do this is not used for it.
+    let picked = now.filter(|f| all.contains(f));
+    choice(ui, "Model", |ui| {
+        let same = "Same as the image";
+        let button = dropdown(ui, picked.map_or(same, Family::name), theme::TEXT).on_hover_text("The model for Render. The whole image has its own, below the canvas.");
+        Popup::menu(&button).align(egui::RectAlign::BOTTOM_START).gap(6.0).show(|ui| {
+            ui.set_width(280.0);
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for f in std::iter::once(None).chain(all.iter().copied().map(Some)) {
+                let end = if f.is_none() { whole.map_or("", Family::name) } else { "" };
+                if choice_row(ui, f.map_or(same, Family::name), end, f == picked).clicked() {
+                    *now = f;
+                    ui.close();
+                }
+            }
+        });
+    });
 }
 
 /// The user's own picture of a surface goes on it.
@@ -3255,7 +3338,7 @@ mod tests {
                 l.set_cut(mask);
             }
         }
-        let by = Blend { flavour: Flavour::default(), styles: vec![], mix: false, styling: false, ready: vec![], missing: "", writes: None, family: None, light: Light::Own, refmods: vec![], loras: vec![], person: String::new() };
+        let by = Blend { flavour: Flavour::default(), styles: vec![], mix: false, styling: false, ready: vec![], files: vec![], file: None, painters: vec![], missing: "", writes: None, family: None, light: Light::Own, refmods: vec![], loras: vec![], person: String::new() };
         let (words, pictures, _) = s.anew(&by, 4).unwrap();
         println!("{words}\n{pictures:?}");
     }
@@ -3301,7 +3384,7 @@ mod tests {
         assert_eq!(in_style("A duck.", &[]), "A duck.");
         assert!(in_style(&text, &[look("a watercolour")]).ends_with("made in one style: a watercolour."));
         assert!(in_style(&text, &[look("a watercolour"), look("neon")]).ends_with("mixes these: a watercolour; neon."));
-        let mut by = Blend { flavour: Flavour::default(), styles: vec![look("a"), look("b")], mix: false, styling: false, ready: vec![], missing: "", writes: None, family: None, light: Light::Own, refmods: vec![], loras: vec![], person: String::new() };
+        let mut by = Blend { flavour: Flavour::default(), styles: vec![look("a"), look("b")], mix: false, styling: false, ready: vec![], files: vec![], file: None, painters: vec![], missing: "", writes: None, family: None, light: Light::Own, refmods: vec![], loras: vec![], person: String::new() };
         assert_eq!(by.takes().iter().map(|t| t.len()).collect::<Vec<_>>(), [1, 1]);
         by.mix = true;
         assert_eq!(by.takes()[0].len(), 2);
@@ -3338,7 +3421,7 @@ mod tests {
     fn a_new_scene_needs_words() {
         let mut s = Studio::default();
         let id = s.scene.add_figure("A".into(), Figure::new(figure::pose(0).0));
-        let by = Blend { flavour: Flavour::default(), styles: vec![], mix: false, styling: false, ready: vec![], missing: "", writes: None, family: None, light: Light::Own, refmods: vec![], loras: vec![], person: String::new() };
+        let by = Blend { flavour: Flavour::default(), styles: vec![], mix: false, styling: false, ready: vec![], files: vec![], file: None, painters: vec![], missing: "", writes: None, family: None, light: Light::Own, refmods: vec![], loras: vec![], person: String::new() };
         assert!(s.anew(&by, 3).is_err());
         s.words = "two friends  drink coffee".into();
         s.scene.layer_mut(id).unwrap().who = "a man in a red jacket.".into();
@@ -3496,7 +3579,7 @@ mod tests {
             let input = egui::RawInput { screen_rect: Some(window), time: Some(time.get()), focused: true, events, ..Default::default() };
             let mut out = ctx.run_ui(input, |ui| {
                 let go = Rect::from_min_size(Pos2::new(1484.0, 740.0), Vec2::new(92.0, 236.0));
-                s.show(ui, window.shrink(24.0).with_min_y(76.0), go, &mut Blend { flavour: Flavour::default(), styles: vec![], mix: false, styling: false, ready: vec![], missing: "", writes: None, family: None, refmods: vec![], loras: vec![], person: String::new(), light: Light::Natural }, &mut None, None);
+                s.show(ui, window.shrink(24.0).with_min_y(76.0), go, &mut Blend { flavour: Flavour::default(), styles: vec![], mix: false, styling: false, ready: vec![], files: vec![], file: None, painters: vec![], missing: "", writes: None, family: None, refmods: vec![], loras: vec![], person: String::new(), light: Light::Natural }, &mut None, None);
                 s.settle(ui.ctx());
             });
             out.textures_delta.clear();
@@ -3568,7 +3651,11 @@ mod tests {
         assert!(s.scene.layers.iter().zip(&all).all(|(l, a)| l.stand == a.1));
         // From there it can still be put elsewhere, and that is a step.
         // The ball in the corner turns the view, too, and one of its ends is the top.
-        let ball = Pos2::new(canvas.right() - 64.0, canvas.top() + 64.0);
+        // The canvas makes room for the buttons of the camera.
+        let mut room = stage.shrink(18.0);
+        room.max.y -= 34.0;
+        let smaller = fit(Vec2::new(1664.0, 1248.0), room);
+        let ball = Pos2::new(smaller.right() - 64.0, smaller.top() + 64.0);
         let back = |at: Pos2| [(at.x - canvas.min.x) / zoom, (at.y - canvas.min.y) / zoom];
         let before = s.scene.eye;
         drag(&mut s, back(ball + Vec2::new(0.0, 42.0)), back(ball + Vec2::new(30.0, 42.0)));

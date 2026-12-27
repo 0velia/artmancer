@@ -227,6 +227,8 @@ pub struct Settings {
     pub studio: bool,
     /// The model that blends there, if another one than the best was picked, and the light.
     pub studio_family: Option<Family>,
+    /// The one that renders walls, floors and objects, if it is another.
+    pub studio_surface: Option<Family>,
     pub studio_light: crate::studio::Light,
     /// The styles of the images made there, each with its strength, and whether they go into
     /// one image instead of one each.
