@@ -291,6 +291,7 @@ pub struct App {
     /// What is typed above the open list, and the button it belongs to.
     search: Option<(egui::Id, String)>,
     pub show_settings: bool,
+    big_prompt: bool,
     page: Page,
     pub downloads: Downloads,
     pub update: Update,
@@ -378,6 +379,7 @@ impl App {
             preview: None,
             search: None,
             show_settings: false,
+            big_prompt: false,
             page: Page::Folders,
             lists: Lists::load(store::home().join("user/lists")),
             drawn: None,
@@ -2190,7 +2192,7 @@ impl App {
     /// of the rest is shown.
     fn family_line(&mut self, ui: &mut egui::Ui) {
         let now = self.family();
-        line(ui, "Model", |ui| {
+        line(ui, "Platform", |ui| {
             let button = ui.horizontal(|ui| {
                 let button = dropdown(ui, now.name(), theme::TEXT);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.zen_switch(ui));
@@ -2490,6 +2492,36 @@ impl App {
     }
 
     /// Where the files for the menus come from.
+    /// The prompt with room to read and write it. The same text as in the small box.
+    fn prompt_window(&mut self, ctx: &egui::Context) {
+        if !self.big_prompt {
+            return;
+        }
+        let writing = self.writing();
+        let size = ctx.content_rect().size();
+        let look = egui::Frame::new().fill(theme::PANEL).stroke(Stroke::new(1.0, theme::LINE)).inner_margin(Margin::same(24));
+        let mut done = false;
+        let shown = egui::Modal::new(egui::Id::unique("big prompt")).frame(look).show(ctx, |ui| {
+            ui.set_width((size.x * 0.7).min(900.0));
+            ui.label(RichText::new("PROMPT").font(theme::black(20.0)));
+            let high = (size.y * 0.6).max(300.0);
+            egui::ScrollArea::vertical().max_height(high).auto_shrink(false).show(ui, |ui| {
+                let edit = egui::TextEdit::multiline(&mut self.prompt)
+                    .hint_text(RichText::new("Describe the image you want").color(theme::MUTED))
+                    .font(FontId::proportional(18.0))
+                    .desired_width(f32::INFINITY)
+                    .min_size(Vec2::new(0.0, high));
+                ui.add_enabled(!writing, edit).request_focus();
+            });
+            done = ui.button("Done").on_hover_text("Back to the main window (Esc)").clicked();
+        });
+        // Ctrl+Enter generates, so the window gets out of the way.
+        let go = ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
+        if done || go || shown.should_close() {
+            self.big_prompt = false;
+        }
+    }
+
     fn settings_window(&mut self, ctx: &egui::Context) {
         if !self.show_settings {
             return;
@@ -2894,28 +2926,28 @@ impl App {
     fn side(&mut self, ui: &mut egui::Ui, narrow: f32) {
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
-            self.title(ui);
-            ui.add_space(24.0);
             ui.set_max_width(narrow);
-            if let Some((words, failed)) = self.download_words() {
-                line(ui, "Download", |ui| {
-                    if dropdown(ui, &words, if failed { theme::WARN } else { theme::TEXT }).clicked() {
-                        self.open_downloads();
-                    }
-                });
-            }
+            self.title(ui);
             ui.add_enabled_ui(!self.writing(), |ui| {
                 let parts = self.family().parts();
-                let files = [(parts[0], "Model file"), (parts[1], "Text encoder"), (parts[2], "VAE")];
+                let files = [(parts[0], "Model"), (parts[1], "Text encoder"), (parts[2], "VAE")];
                 // What is missing must not hide in Zen mode.
                 let missing = |app: &Self, part| app.looking.is_none() && app.chosen(part).is_none();
-                for (part, title) in files {
+                if !missing(self, parts[0]) {
+                    self.family_line(ui);
+                }
+                self.file_menu(ui, parts[0], files[0].1);
+                for &(part, title) in &files[1..] {
                     if missing(self, part) {
                         self.file_menu(ui, part, title);
                     }
                 }
-                if !missing(self, parts[0]) {
-                    self.family_line(ui);
+                if let Some((words, failed)) = self.download_words() {
+                    line(ui, "Download", |ui| {
+                        if dropdown(ui, &words, if failed { theme::WARN } else { theme::TEXT }).clicked() {
+                            self.open_downloads();
+                        }
+                    });
                 }
                 self.style_line(ui);
                 self.character_line(ui);
@@ -2931,7 +2963,7 @@ impl App {
                     self.gambit_table(ui);
                 }
                 if !self.zen() {
-                    for (part, title) in files {
+                    for &(part, title) in &files[1..] {
                         if !missing(self, part) {
                             self.file_menu(ui, part, title);
                         }
@@ -2955,33 +2987,20 @@ impl App {
         });
     }
 
-    /// The size in large letters, which opens its menu.
+    /// The shape and size, which open their menu.
     fn title(&mut self, ui: &mut egui::Ui) {
         let shape = sizes::shape_of(self.size).filter(|_| self.custom.is_none());
-        let shape = shape.map_or("Custom", |i| sizes::SHAPES[i].0).to_uppercase();
-        let size = format!("{}×{}", self.size.w, self.size.h);
-        const LARGE: f32 = 50.0;
-        const LIST: f32 = 48.0;
-        let p = ui.painter().clone();
-        // The widest possible one sets the letters, so all sizes look the same.
-        let widest = theme::heavy(&p, "LANDSCAPE", LARGE, theme::YELLOW).size().x.max(theme::heavy(&p, "2368×1776", LARGE, theme::YELLOW).size().x + LIST);
-        let large = LARGE * (ui.available_width() / widest).min(1.0);
-        let row = large * 1.08;
+        let shape = shape.map_or("Custom", |i| sizes::SHAPES[i].0);
+        let text = format!("{shape}, {} × {}", self.size.w, self.size.h);
         let open = !self.writing();
-        let lines = [shape, size].map(|t| theme::heavy(&p, &t, large, theme::YELLOW));
-        let width = lines[0].size().x.max(lines[1].size().x + if open { LIST } else { 0.0 });
-        let (rect, r) = ui.allocate_exact_size(Vec2::new(width, row * 2.0), if open { Sense::click() } else { Sense::hover() });
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, open, format!("Size, {} × {}", self.size.w, self.size.h)));
-        let end = rect.left() + lines[1].size().x;
-        for (i, line) in lines.into_iter().enumerate() {
-            let middle = rect.top() + row * (i as f32 + 0.5);
-            p.galley(Pos2::new(rect.left(), middle - line.size().y / 2.0), line, theme::YELLOW);
-        }
-        if open {
-            let ink = if r.hovered() || r.has_focus() { theme::TEXT } else { theme::YELLOW };
-            theme::icon(&p, &icons::MENU, Pos2::new(end + LIST / 2.0 + 4.0, rect.bottom() - row / 2.0), LIST, ink);
-            self.size_menu(&r.on_hover_text("Choose another shape or size"));
-        }
+        line(ui, "Size", |ui| {
+            ui.add_enabled_ui(open, |ui| {
+                let button = dropdown(ui, &text, theme::TEXT);
+                if open {
+                    self.size_menu(&button.on_hover_text("Choose another shape or size"));
+                }
+            });
+        });
     }
 
     fn may_add_lora(&self) -> bool {
@@ -3559,7 +3578,7 @@ impl App {
         self.list_menu(ui.ctx(), typing.inner, tab && !writing);
         // The icons are smaller than their buttons: they end where the block ends, on the first
         // line. A child of its own, so that the block does not grow with them.
-        let corner = Rect::from_min_size(whole.right_top() + Vec2::new(-27.0, row / 2.0 - 14.0), Vec2::new(30.0, 90.0));
+        let corner = Rect::from_min_size(whole.right_top() + Vec2::new(-27.0, row / 2.0 - 14.0), Vec2::new(30.0, 120.0));
         let mut side = ui.new_child(UiBuilder::new().max_rect(corner));
         side.spacing_mut().item_spacing.y = 0.0;
         side.add_enabled_ui(!full.is_empty(), |ui| copy_button(ui, "Copy the prompt", &full));
@@ -3581,6 +3600,10 @@ impl App {
             if let Some(name) = picked {
                 self.write_in_prompt(ui.ctx(), format!("__{name}__"));
             }
+        }
+        let keys = side.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::E));
+        if icon_button(&mut side, "Large prompt editor (Ctrl+E)", &icons::FULL).clicked() || keys {
+            self.big_prompt = true;
         }
         ui.spacing_mut().item_spacing.y = 0.0;
         // The buttons stand at the end, whatever is left between.
@@ -5704,6 +5727,7 @@ impl eframe::App for App {
         }
         self.info = self.info.take().filter(|i| i.show(ui.ctx()));
         self.settings_window(ui.ctx());
+        self.prompt_window(ui.ctx());
         let (words, number) = self.count();
         activity::stage(match self.stage {
             Stage::Idle => "Idle".into(),
@@ -5721,7 +5745,7 @@ impl eframe::App for App {
         self.background(ui.painter(), window);
         self.tend_downloads(ui.ctx());
         self.tend_update(ui.ctx());
-        frame::show(ui, TOP, self.show_settings || self.viewer.is_some() || self.painter.is_some() || self.info.is_some() || self.settings.studio && self.studio.covers());
+        frame::show(ui, TOP, self.show_settings || self.big_prompt || self.viewer.is_some() || self.painter.is_some() || self.info.is_some() || self.settings.studio && self.studio.covers());
         // How much of each is there: both slide out over their edge of the window. The
         // gallery takes their place for as long as it is open.
         let part = |name: &str, shown| egui::emath::easing::cubic_in_out(ctx.animate_bool_with_time(egui::Id::unique(name), shown && !self.gallery.open, 0.22));
