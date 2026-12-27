@@ -1093,6 +1093,16 @@ impl Studio {
     /// The LoRA of the mannequin, if there is only one of them, and its trigger words.
     pub fn only_lora(&self, loras: &[Lora]) -> Option<((PathBuf, f64), String)> {
         let [(l, _)] = mannequins(&self.scene)[..] else { return None };
+        Self::lora_of(l, loras)
+    }
+
+    /// The same for a finished scene, where somebody from a photo has become who they are, too.
+    pub fn last_lora(&self, loras: &[Lora]) -> Option<(PathBuf, f64)> {
+        let [(l, _)] = cast(&self.scene)[..] else { return None };
+        Some(Self::lora_of(l, loras)?.0)
+    }
+
+    fn lora_of(l: &Layer, loras: &[Lora]) -> Option<((PathBuf, f64), String)> {
         let (file, strength) = l.lora.as_ref()?;
         let lora = loras.iter().find(|o| o.file() == *file)?;
         Some(((lora.path.clone(), *strength as f64), lora.triggers.join(", ")))
@@ -4095,6 +4105,7 @@ mod tests {
         s.scene.layer_mut(id).unwrap().bare = Some(Arc::new(GrayImage::from_fn(600, 900, |_, y| image::Luma([if y < 400 { 255 } else { 0 }]))));
         let roles = s.roles(&[], std::slice::from_ref(&lora)).unwrap();
         assert!(roles.len() == 1 && roles[0].words.contains("oldknight") && roles[0].words.contains("The clothes stay exactly those of <image_1>"), "{}", roles[0].words);
+        assert!(s.only_lora(std::slice::from_ref(&lora)).is_none() && s.last_lora(std::slice::from_ref(&lora)).is_some_and(|l| l.0.ends_with("Old Knight.safetensors")));
         // With the old head gone, nothing may ask for it.
         s.scene.layer_mut(id).unwrap().absent = Some((Arc::new(RgbaImage::from_pixel(600, 900, image::Rgba([255, 255, 120, 255]))), "smiling".into()));
         let new = s.roles(&[], std::slice::from_ref(&lora)).unwrap();

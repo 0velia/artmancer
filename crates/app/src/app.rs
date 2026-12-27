@@ -1299,6 +1299,12 @@ impl App {
     /// nothing but the style differs. The upscaler comes at the very end.
     fn add_styles(&mut self, order: &Order, with: &studio::Blend) {
         let medium = with.remade();
+        let mut order = order.clone();
+        // Or the face would drift away from it again.
+        if let Some(lora) = self.studio.last_lora(&with.loras).filter(|_| !self.studio.fresh) {
+            order.loras.retain(|l| l.0 != lora.0);
+            order.loras.push(lora);
+        }
         for looks in with.takes().into_iter().filter(|l| !l.is_empty() || medium.is_some()) {
             let look = looks.iter().map(|l| (l.words.clone(), l.strength)).collect();
             // With the noise of the scene, parts of it would stay as they were.
