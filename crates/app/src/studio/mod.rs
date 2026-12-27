@@ -151,6 +151,9 @@ pub struct Fill {
     pub size: Option<Size>,
     /// The model that is best at it, if not the one that blends.
     pub family: Option<Family>,
+    /// Not the one of the image it starts from, even if the user keeps the seed: with the same
+    /// noise, parts of that image stay as they were.
+    pub new_seed: bool,
 }
 
 /// How an image for something flat is asked for.
@@ -672,12 +675,12 @@ impl Studio {
             let id = self.waiting.remove(0);
             let Some(l) = self.scene.layer(id).filter(|l| !l.who.trim().is_empty()) else { continue };
             if let Some(metres) = l.plane() {
-                self.fill = Some(Fill { words: flat_of(l, metres), picture: None, painted: None, size: Some(size_of(metres)), family: None });
+                self.fill = Some(Fill { words: flat_of(l, metres), picture: None, painted: None, size: Some(size_of(metres)), family: None, new_seed: false });
                 self.filling = Some(id);
             } else if let Some(solid) = l.solid {
                 match self.alone(id) {
                     Ok((picture, side, size)) => {
-                        self.fill = Some(Fill { words: object_of(&l.who, solid.form), picture: Some(picture), painted: None, size: Some(size), family: None });
+                        self.fill = Some(Fill { words: object_of(&l.who, solid.form), picture: Some(picture), painted: None, size: Some(size), family: None, new_seed: false });
                         (self.filling, self.side) = (Some(id), Some(side));
                     }
                     Err(e) => self.problem = Some(e),
@@ -743,7 +746,7 @@ impl Studio {
             let whole = if mask.dimensions() == (w, h) { mask } else { image::imageops::resize(&mask, w, h, image::imageops::FilterType::Triangle) };
             self.picked = self.scene.lift(id, &whole).or(self.picked);
         }
-        self.fill = Some(Fill { words: FILL.into(), picture: Some(file), painted: Some(Painted { mask: Mask(hole), soft: 5.0, close: true, alone: false }), size: None, family: None });
+        self.fill = Some(Fill { words: FILL.into(), picture: Some(file), painted: Some(Painted { mask: Mask(hole), soft: 5.0, close: true, alone: false }), size: None, family: None, new_seed: false });
         self.filling = Some(id);
     }
 

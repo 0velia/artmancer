@@ -34,18 +34,19 @@ const RIGHT: f32 = 300.0;
 const NAMES: f32 = 56.0;
 const GAP: f32 = 6.0;
 
-/// What is cooked from the new face, in the order of the RefMod's pictures.
+/// What is made from the new face, in the order of the RefMod's pictures. A mannequin only takes
+/// the first three.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Dish {
     Portrait,
     Front,
     Turned,
-    Profile,
     Half,
+    Profile,
 }
 
 impl Dish {
-    const ALL: [Dish; 5] = [Dish::Portrait, Dish::Front, Dish::Turned, Dish::Profile, Dish::Half];
+    const ALL: [Dish; 5] = [Dish::Portrait, Dish::Front, Dish::Turned, Dish::Half, Dish::Profile];
 
     fn name(self) -> &'static str {
         match self {
@@ -447,7 +448,7 @@ impl Table {
             return None;
         }
         (self.cooking, self.big) = (Some(dish), Some(dish));
-        Some(Fill { words: dish.words(self.whom), picture: Some(file), painted: None, size: Some(SIZE), family: self.family })
+        Some(Fill { words: dish.words(self.whom), picture: Some(file), painted: None, size: Some(SIZE), family: self.family, new_seed: true })
     }
 
 
@@ -691,7 +692,7 @@ impl Table {
             ui.label(theme::muted("The parts changed since this portrait. Splice makes a new one."));
         }
         let angles: Vec<Dish> = Dish::ALL.into_iter().filter(|d| *d != Dish::Portrait && !self.dishes.contains_key(d)).collect();
-        if wide(ui, "Make the other angles", can && portrait && !angles.is_empty(), portrait && !old && angles.len() == 4).on_hover_text("From the front, turned, from the side, and half of the body, one after the other").clicked() {
+        if wide(ui, "Make the other angles", can && portrait && !angles.is_empty(), portrait && !old && angles.len() == 4).on_hover_text("From the front, turned, half of the body, and from the side, one after the other").clicked() {
             self.cook(angles);
         }
         ui.add_space(4.0);

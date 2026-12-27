@@ -1259,7 +1259,11 @@ impl App {
             self.notice = Some("Taking things out of an image needs Artmancer's own engine, which runs on NVIDIA cards.".into());
             None
         };
-        let Some(order) = order else { return self.studio.failed() };
+        let Some(mut order) = order else { return self.studio.failed() };
+        if fill.new_seed {
+            let seed = new_seed();
+            (order.seed, self.last_seed) = (seed.into(), Some(seed));
+        }
         self.casting.clear();
         self.start_studio(Order { prompt: fill.words, edit: fill.picture.into_iter().collect(), painted: fill.painted, size: fill.size.unwrap_or(order.size), ..order });
     }
