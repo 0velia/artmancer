@@ -239,54 +239,102 @@ impl Patch {
     }
 }
 
+/// How much brighter something gets, by how bright it is, all as logarithms.
+struct Curve {
+    middle: f32,
+    at: f32,
+    slope: f32,
+    /// Darker or brighter than anything seen gets the same as the last that was.
+    seen: [f32; 2],
+}
+
+impl Curve {
+    /// `(is, was, how sure)`. What doesn't fit the others counts for little.
+    fn through(all: &[(f32, f32, f32)]) -> Self {
+        let sorted = |mut v: Vec<f32>| {
+            v.sort_by(f32::total_cmp);
+            v
+        };
+        let is = sorted(all.iter().map(|p| p.0).collect());
+        let by = sorted(all.iter().map(|p| p.1 - p.0).collect());
+        let mut curve = Self { middle: is[is.len() / 2], at: by[by.len() / 2], slope: 0.0, seen: [is[is.len() / 50], is[is.len() - 1 - is.len() / 50]] };
+        for turn in 0..30 {
+            // Generous at first, as the slope isn't known yet.
+            let width = (0.5 * 0.85f32.powi(turn)).max(0.08);
+            let weights: Vec<f32> = all.iter().map(|&(is, was, sure)| sure / (1.0 + ((was - is - curve.adds(is)) / width).powi(2))).collect();
+            let sum: f32 = weights.iter().sum::<f32>().max(1e-6);
+            let mean = |f: &dyn Fn(f32, f32) -> f32| all.iter().zip(&weights).map(|(p, w)| f(p.0, p.1 - p.0) * w).sum::<f32>() / sum;
+            let (x, y) = (mean(&|is, _| is), mean(&|_, by| by));
+            // The small number: no slope if everything is equally bright.
+            let slope = mean(&|is, by| (is - x) * (by - y)) / (mean(&|is, _| (is - x).powi(2)) + 0.003);
+            (curve.middle, curve.at, curve.slope) = (x, y, slope.clamp(-0.6, 0.6));
+        }
+        curve
+    }
+
+    fn adds(&self, is: f32) -> f32 {
+        self.at + (is.clamp(self.seen[0], self.seen[1]) - self.middle) * self.slope
+    }
+}
+
 /// A part that was made new as a whole is often a little darker or of another tint, which shows as
 /// an outline around it. What is around the mask is the same in both, so it says how much. `share`
 /// is how much of the new one shows at a pixel.
 fn match_light(old: &RgbImage, new: &mut RgbImage, share: impl Fn(f32, f32) -> f32) {
     /// Of the longer side: large enough that what moved a little doesn't matter.
     const CELLS: f32 = 48.0;
-    /// As a logarithm. More than `APART` is something else and not the same in another light.
+    /// As logarithms. More than `APART` from the rest is something else, not the same in another light.
     const APART: f32 = 0.3;
-    const MOST: f32 = 0.55;
+    const MOST: f32 = 0.9;
     let (w, h) = old.dimensions();
     let cell = (w.max(h) as f32 / CELLS).max(1.0);
     let (columns, rows) = ((w as f32 / cell).ceil().max(1.0) as u32, (h as f32 / cell).ceil().max(1.0) as u32);
     let small = |i: &RgbImage| image::imageops::resize(i, columns, rows, image::imageops::FilterType::Triangle);
     let (a, b) = (small(old), small(new));
     let at = |x: u32, y: u32| [(x as f32 + 0.5) * w as f32 / columns as f32, (y as f32 + 0.5) * h as f32 / rows as f32];
-    // How much brighter each cell was, and how far it can be trusted.
-    let mut cells: Vec<([f32; 2], [f32; 3], f32)> = Vec::new();
+    let log = |c: u8| (c as f32 + 6.0).ln();
+    // How bright each cell was and is, and how far it can be trusted.
+    struct Cell {
+        place: [f32; 2],
+        was: [f32; 3],
+        is: [f32; 3],
+        sure: f32,
+    }
+    let mut cells = Vec::new();
     for (x, y, Rgb(a)) in a.enumerate_pixels() {
-        let (place, b) = (at(x, y), b.get_pixel(x, y).0);
+        let place = at(x, y);
         let sure = 1.0 - share(place[0], place[1]);
         if sure > 0.5 {
-            cells.push((place, [0, 1, 2].map(|i| ((a[i] as f32 + 6.0) / (b[i] as f32 + 6.0)).ln()), sure));
+            cells.push(Cell { place, was: a.map(log), is: b.get_pixel(x, y).0.map(log), sure });
         }
     }
     if cells.len() < 12 {
         return;
     }
-    let middle = [0, 1, 2].map(|i| {
-        let mut all: Vec<f32> = cells.iter().map(|c| c.1[i]).collect();
-        all.sort_by(f32::total_cmp);
-        all[all.len() / 2]
-    });
-    if middle.iter().any(|m| m.abs() > MOST) {
+    // Dark places can lose more than bright ones, so there is a curve for all of it first.
+    let curves = [0, 1, 2].map(|c| Curve::through(&cells.iter().map(|cell| (cell.is[c], cell.was[c], cell.sure)).collect::<Vec<_>>()));
+    if curves.iter().any(|c| c.at.abs() > MOST) {
         return; // Nothing is the same there.
     }
-    cells.retain(|c| (0..3).all(|i| (c.1[i] - middle[i]).abs() < APART));
+    // What is left to add in each cell after that.
+    let mut cells: Vec<([f32; 2], [f32; 3], f32)> = cells.into_iter().map(|Cell { place, was, is, sure }| (place, [0, 1, 2].map(|c| was[c] - is[c] - curves[c].adds(is[c])), sure)).collect();
+    let all = cells.len();
+    cells.retain(|c| c.1.iter().all(|by| by.abs() < APART));
+    if cells.len() * 3 < all {
+        return; // Hardly anything is the same there.
+    }
     // Near the edge, what is right beside it counts, and far inside, all of it.
     let near = (w.max(h) as f32 * 0.05).powi(2);
     let field: Vec<[f32; 3]> = (0..rows).flat_map(|y| (0..columns).map(move |x| (x, y))).map(|(x, y)| {
         let place = at(x, y);
-        let (mut sum, mut all) = (middle.map(|m| m * 0.02), 0.02);
+        let (mut sum, mut all) = ([0.0; 3], 0.02);
         for (p, by, sure) in &cells {
             let far = (p[0] - place[0]).powi(2) + (p[1] - place[1]).powi(2);
             let counts = sure / (1.0 + far / near).powi(2);
             all += counts;
             (0..3).for_each(|i| sum[i] += by[i] * counts);
         }
-        sum.map(|s| (s / all).clamp(-MOST, MOST))
+        sum.map(|s| s / all)
     }).collect();
     let of = |x: u32, y: u32| field[(y.min(rows - 1) * columns + x.min(columns - 1)) as usize];
     for (x, y, Rgb(pixel)) in new.enumerate_pixels_mut() {
@@ -296,6 +344,7 @@ fn match_light(old: &RgbImage, new: &mut RgbImage, share: impl Fn(f32, f32) -> f
         let (all, u, v) = ([of(i, j), of(i + 1, j), of(i, j + 1), of(i + 1, j + 1)], u.fract(), v.fract());
         for (c, value) in pixel.iter_mut().enumerate() {
             let by = (all[0][c] * (1.0 - u) + all[1][c] * u) * (1.0 - v) + (all[2][c] * (1.0 - u) + all[3][c] * u) * v;
+            let by = (by + curves[c].adds(log(*value))).clamp(-MOST, MOST);
             *value = ((*value as f32 + 6.0) * by.exp() - 6.0).round().clamp(0.0, 255.0) as u8;
         }
     }
@@ -379,22 +428,31 @@ mod tests {
         let p = Patch::new(&Painted { mask, soft: 6.0, close: true, alone: true }, picture, 1184 * 1776).expect("painted");
         let [left, top, w, h] = p.crop;
         // The model made all of it darker and warmer, and the person larger.
-        let whole = RgbImage::from_fn(1184, 1776, |x, y| Rgb(if (x as f32 - 650.0).abs() < 200.0 && y > 680 { [30, 26, 24] } else { let [r, g, b] = scene(x, y); [r * 0.86, g * 0.82, b * 0.76].map(|v| v as u8) }));
-        let new = image::imageops::resize(&image::imageops::crop_imm(&whole, left, top, w, h).to_image(), p.size.w, p.size.h, image::imageops::FilterType::Triangle);
-        let mut all = old.clone();
-        p.put(&new, &mut all);
-        let mean = |i: &RgbImage, x: u32, y: u32| {
-            let mut sum = [0.0; 3];
-            (0..900).for_each(|n| (0..3).for_each(|c| sum[c] += i.get_pixel(x + n % 30, y + n / 30).0[c] as f32 / 900.0));
-            sum
-        };
-        // Beside the person, but inside what was made new.
-        for (x, y) in [(400, 900), (400, 1300), (870, 900), (870, 1500), (640, 560)] {
-            let (is, was) = (mean(&all, x, y), mean(&old, x, y));
-            assert!((0..3).all(|c| (is[c] - was[c]).abs() < 5.0), "{x} {y}: {is:?}, not {was:?}");
+        type Light = fn([f32; 3]) -> [f32; 3];
+        // Evenly darker, and with more contrast, where the meadow loses much more than the snow.
+        let lights: [Light; 3] = [
+            |[r, g, b]| [r * 0.86, g * 0.82, b * 0.76],
+            |c| c.map(|v| 255.0 * (v / 255.0).powf(1.5)),
+            |c| c.map(|v| (v - 20.0).max(0.0)),
+        ];
+        for light in lights {
+            let whole = RgbImage::from_fn(1184, 1776, |x, y| Rgb(if (x as f32 - 650.0).abs() < 200.0 && y > 680 { [30, 26, 24] } else { light(scene(x, y)).map(|v| v as u8) }));
+            let new = image::imageops::resize(&image::imageops::crop_imm(&whole, left, top, w, h).to_image(), p.size.w, p.size.h, image::imageops::FilterType::Triangle);
+            let mut all = old.clone();
+            p.put(&new, &mut all);
+            let mean = |i: &RgbImage, x: u32, y: u32| {
+                let mut sum = [0.0; 3];
+                (0..900).for_each(|n| (0..3).for_each(|c| sum[c] += i.get_pixel(x + n % 30, y + n / 30).0[c] as f32 / 900.0));
+                sum
+            };
+            // Beside the person, but inside what was made new.
+            for (x, y) in [(400, 900), (400, 1300), (870, 900), (870, 1500), (640, 560)] {
+                let (is, was) = (mean(&all, x, y), mean(&old, x, y));
+                assert!((0..3).all(|c| (is[c] - was[c]).abs() < 5.0), "{x} {y}: {is:?}, not {was:?}");
+            }
+            // The person is still the new one.
+            assert!(mean(&all, 640, 1200)[0] < 60.0);
         }
-        // The person is still the new one.
-        assert!(mean(&all, 640, 1200)[0] < 60.0);
     }
 
     #[test]
