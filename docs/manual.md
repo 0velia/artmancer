@@ -421,6 +421,8 @@ The Splicer makes a person who doesn't exist, from parts of several faces. It is
 
 If a face belongs to a real person, ask them first.
 
+**Enhance**, beside the words, turns a few words into a full description of the scene. It reads what you wrote about each layer, but doesn't look at the pictures, so say what the background is. The arrow below it brings your own words back.
+
 ## Upscaling
 
 Switch on **Upscale** to make every new image larger and sharper. It needs an upscaler from the Downloads page: SeedVR2 7B or Kandinsky ImageSR 2.0.

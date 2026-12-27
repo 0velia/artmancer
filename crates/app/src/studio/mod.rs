@@ -89,6 +89,8 @@ pub struct Blend {
     pub ready: Vec<Family>,
     /// What to say if there is none.
     pub missing: &'static str,
+    /// Whether a model can enhance the words now. `None` if it can't here at all.
+    pub writes: Option<bool>,
     pub family: Option<Family>,
     pub light: Light,
     /// The styles for the whole image.
@@ -210,6 +212,9 @@ const HOLE: f32 = 0.012;
 const SHOT: u32 = 1536;
 /// What the grey shapes are for.
 const SHAPES: &str = "The grey shapes only stand in, too: turn each into the real thing that it stands for, with its real material, at the same place, as large, and in the same perspective. Nothing grey is left of them.";
+/// The width of the buttons beside the words.
+const ENHANCE: f32 = 112.0;
+
 const FRESH: &str = "Make one new image, a real scene in which all of this comes together:";
 const FRESH_KEEP: &str = "People keep their faces, hair, bodies and clothes, and things keep their shape and colours. But everything has a new place, a new pose and a new angle that fit the scene, in one light for all. Of a cut-out, only the one in front counts, not what is blurred behind. A name is only a name: nothing else of that name appears. It is no collage.";
 
@@ -312,6 +317,49 @@ fn place_of(scene: &Scene, l: &Layer) -> &'static str {
         m if m > 0.62 => "on the right",
         _ => "in the middle",
     }
+}
+
+/// What a model that only reads words has to know about the scene to write about it.
+fn facts(scene: &Scene, refmods: &[RefMod], fresh: bool) -> String {
+    let mut all = Vec::new();
+    for l in scene.layers.iter().filter(|l| l.shown && l.opacity > 0.0) {
+        let words = l.who.trim().trim_end_matches('.');
+        let place = if fresh { String::new() } else { format!(" {}", place_of(scene, l)) };
+        let is = |thing: &str| if words.is_empty() { String::new() } else { format!("- The {thing} is {words}.") };
+        let fact = match (&l.figure, l.solid.map(|s| s.form), l.ground) {
+            (Some(_), ..) => {
+                let name = of_file(&l.cast, refmods).map_or("", |r| r.name.as_str());
+                let who = [name, words].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(", ");
+                format!("- A person{place}{}{who}.", if who.is_empty() { "" } else { ": " })
+            }
+            (_, Some(Form::Area), _) => is(&format!("area on the ground{place}")),
+            (_, Some(Form::Wall | Form::Panel), _) => is(&format!("wall{place}")),
+            (_, Some(_), _) => is(&format!("object{place}")),
+            (.., Some(_)) => is("ground"),
+            _ if l.cut.is_none() && scene.layers.first().is_some_and(|b| b.id == l.id) => is("background"),
+            _ => is(&format!("picture{place}")),
+        };
+        if !fact.is_empty() {
+            all.push(fact);
+        }
+    }
+    all.join("\n")
+}
+
+/// The instructions for enhancing the words of a scene. The words follow them.
+fn task(facts: &str, fresh: bool, styled: bool) -> String {
+    let known = if facts.is_empty() { String::new() } else { format!("\n\nWHAT IS IN THE SCENE:\n{facts}") };
+    let way = if fresh {
+        "The people and things listed come together in one new image. Say what they do, where they are, how they stand to each other and from where they are seen, as the user's words ask."
+    } else {
+        "The people and things listed already have their place, their size and their pose in a sketch, and keep them. Write about who and what they are, the place, the weather, the light and the mood. Leave poses, movements, sizes, camera angles and the order of things to the sketch."
+    };
+    let medium = if styled {
+        "A style is added later: name a medium or a style only if the user's words do."
+    } else {
+        "Begin with the medium, such as a photograph or an oil painting, in the user's own words for it, and take a photograph if they name none."
+    };
+    format!("You write the description of a scene for an image model. Turn the user's words into one paragraph of plain English, between 40 and 80 words.\n\n{way}\n\nKeep every subject, name, colour and place in the user's words and in the list, exactly as they are. Use only the people, animals and objects named there, and as many of them as there are. If the place is named nowhere, write only about the light and the mood. Say what the surfaces are made of and what the light does on them. {medium} Words that shall be read in the picture stand in double quotes.\n\nWrite ordinary sentences: only what can be seen, never what is missing. Write only the paragraph, with no title, list, label or remark.{known}\n\nTHE USER'S WORDS:")
 }
 
 /// Says what the images, the shapes and the ground are, as far as the user did.
@@ -467,12 +515,28 @@ type Opened = (Option<PathBuf>, Result<Scene, String>);
 /// Paints how far a new image is.
 type Making<'a> = Option<&'a dyn Fn(&egui::Painter, Rect)>;
 
+/// The words of the scene while and after a model enhances them.
+#[derive(Default)]
+struct Writing {
+    /// Somebody pressed the button: what the model gets.
+    ask: Option<Ask>,
+    /// The user's own words, and what became of them once that is ready.
+    own: Option<(String, Option<String>)>,
+}
+
+/// What a model needs to write the words of a scene.
+pub struct Ask {
+    pub task: String,
+    pub idea: String,
+}
+
 #[derive(Default)]
 pub struct Studio {
     scene: Scene,
     /// Its file, once it has one.
     file: Option<PathBuf>,
     pub words: String,
+    pencil: Writing,
     /// As it was when the pointer let go the last time.
     settled: Scene,
     before: Vec<Scene>,
@@ -839,6 +903,7 @@ impl Studio {
     fn put_on_stage(&mut self, scene: Scene, file: Option<PathBuf>) {
         if !scene.words.trim().is_empty() {
             self.words = scene.words.clone();
+            self.pencil = Writing::default();
         }
         self.scene = scene.clone();
         self.settled = scene;
@@ -1361,9 +1426,80 @@ impl Studio {
                     by.light = choices(ui, by.light, &all).unwrap_or(by.light);
                 }
             });
-            let edit = egui::TextEdit::multiline(&mut self.words).hint_text(if self.fresh { "Say what happens: Petunia drinks coffee in the old car, seen from behind, a photograph" } else { "If you like, say what it is: two friends on a rainy neon street at night, a photograph" }).font(FontId::proportional(16.0)).desired_width(f32::INFINITY).desired_rows(3).margin(egui::Margin::symmetric(12, 8));
-            ui.add(edit);
+            #[cfg(debug_assertions)]
+            if let Ok(words) = std::env::var("APP_DEMO_WORDS") {
+                (self.words, self.pencil.own) = (words.clone(), Some((String::new(), Some(words))));
+            }
+            ui.horizontal_top(|ui| {
+                let writing = self.is_writing();
+                let room = if by.writes.is_some() { ENHANCE + ui.spacing().item_spacing.x } else { 0.0 };
+                let wide = ui.available_width() - room;
+                let edit = egui::TextEdit::multiline(&mut self.words).hint_text(if self.fresh { "Say what happens: Petunia drinks coffee in the old car, seen from behind, a photograph" } else { "If you like, say what it is: two friends on a rainy neon street at night, a photograph" }).font(FontId::proportional(16.0)).desired_width(wide).desired_rows(3).margin(egui::Margin::symmetric(12, 8));
+                // A long text scrolls instead of growing out of the window.
+                let high = ui.available_height();
+                let inside = Rect::from_min_size(ui.cursor().min, Vec2::new(wide, high));
+                ui.allocate_ui_with_layout(inside.size(), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    egui::ScrollArea::vertical().id_salt("scene words").max_height(high).auto_shrink([false, false]).stick_to_bottom(writing).show(ui, |ui| ui.add(edit.interactive(!writing)));
+                });
+                if let Some(ready) = by.writes {
+                    ui.vertical(|ui| self.enhance_buttons(ui, ready, by));
+                }
+            });
         });
+    }
+
+    fn enhance_buttons(&mut self, ui: &mut egui::Ui, ready: bool, by: &Blend) {
+        ui.set_width(ENHANCE);
+        if self.is_writing() {
+            ui.add_space(8.0);
+            ui.label(theme::muted("Writing…"));
+            return;
+        }
+        let facts = facts(&self.scene, &by.refmods, self.fresh);
+        let ready = ready && (!self.words.trim().is_empty() || !facts.is_empty());
+        let hint = "Turns a few words into a full description of this scene. It knows what you wrote about each layer, and you can change the text before the image is made.";
+        if action(ui, &icons::WRITE, "Enhance", ready).on_hover_text(hint).clicked() {
+            // Once more, for another text, starts from the user's words again.
+            let own = match self.pencil.own.take() {
+                Some((own, Some(made))) if made == self.words => own,
+                _ => self.words.clone(),
+            };
+            let idea = own.split_whitespace().collect::<Vec<_>>().join(" ");
+            let idea = if idea.is_empty() { "the scene as it is described above".into() } else { idea };
+            self.pencil = Writing { ask: Some(Ask { task: task(&facts, self.fresh, !by.styles.is_empty()), idea }), own: Some((own, None)) };
+        }
+        if self.pencil.own.is_some() && icon_button(ui, "Back to your own words", &icons::UNDO).clicked() {
+            self.own_words();
+        }
+    }
+
+    fn is_writing(&self) -> bool {
+        matches!(self.pencil.own, Some((_, None)))
+    }
+
+    /// The words to enhance, if somebody asked for that.
+    pub fn next_ask(&mut self) -> Option<Ask> {
+        self.pencil.ask.take()
+    }
+
+    /// The enhanced words so far, or all of them. Another scene may be open by now.
+    pub fn wrote(&mut self, text: String, all: bool) {
+        if !self.is_writing() {
+            return;
+        }
+        if all && text.trim().is_empty() {
+            return self.own_words();
+        }
+        self.words = text;
+        if let Some((_, made)) = self.pencil.own.as_mut().filter(|_| all) {
+            *made = Some(self.words.clone());
+        }
+    }
+
+    pub fn own_words(&mut self) {
+        if let Some((own, _)) = std::mem::take(&mut self.pencil).own {
+            self.words = own;
+        }
     }
 
     fn keys(&mut self, ctx: &Context) {
@@ -3003,7 +3139,7 @@ mod tests {
                 l.set_cut(mask);
             }
         }
-        let by = Blend { flavour: Flavour::default(), styles: vec![], mix: false, styling: false, ready: vec![], missing: "", family: None, light: Light::Own, refmods: vec![], loras: vec![], person: String::new() };
+        let by = Blend { flavour: Flavour::default(), styles: vec![], mix: false, styling: false, ready: vec![], missing: "", writes: None, family: None, light: Light::Own, refmods: vec![], loras: vec![], person: String::new() };
         let (words, pictures, _) = s.anew(&by, 4).unwrap();
         println!("{words}\n{pictures:?}");
     }
@@ -3043,11 +3179,13 @@ mod tests {
         }
         let text = things(&s.scene);
         assert!(text.starts_with("The ground is wet cobblestones. The grey shapes") && text.contains("The grey wall on the right is a mossy stone wall. The grey box on the left is whatever fits"), "{text}");
+        assert_eq!(facts(&s.scene, &[], false).lines().collect::<Vec<_>>(), ["- The ground is wet cobblestones.", "- The wall on the right is a mossy stone wall."]);
+        assert!(facts(&s.scene, &[], true).contains("- The wall is a mossy stone wall."));
         let look = |words: &str| Styled { name: "", words: words.into(), strength: 1.0 };
         assert_eq!(in_style("A duck.", &[]), "A duck.");
         assert!(in_style(&text, &[look("a watercolour")]).ends_with("made in one style: a watercolour."));
         assert!(in_style(&text, &[look("a watercolour"), look("neon")]).ends_with("mixes these: a watercolour; neon."));
-        let mut by = Blend { flavour: Flavour::default(), styles: vec![look("a"), look("b")], mix: false, styling: false, ready: vec![], missing: "", family: None, light: Light::Own, refmods: vec![], loras: vec![], person: String::new() };
+        let mut by = Blend { flavour: Flavour::default(), styles: vec![look("a"), look("b")], mix: false, styling: false, ready: vec![], missing: "", writes: None, family: None, light: Light::Own, refmods: vec![], loras: vec![], person: String::new() };
         assert_eq!(by.takes().iter().map(|t| t.len()).collect::<Vec<_>>(), [1, 1]);
         by.mix = true;
         assert_eq!(by.takes()[0].len(), 2);
@@ -3056,10 +3194,35 @@ mod tests {
     }
 
     #[test]
+    fn enhanced_words_know_the_scene_and_go_back() {
+        let mut s = Studio { words: "two friends".into(), ..Default::default() };
+        // Nobody asked: nothing changes.
+        s.wrote("else".into(), true);
+        assert_eq!(s.words, "two friends");
+        s.pencil.own = Some((s.words.clone(), None));
+        s.wrote("Two".into(), false);
+        assert!(s.is_writing() && s.words == "Two");
+        s.wrote("Two friends in the rain.".into(), true);
+        assert!(!s.is_writing() && s.words == "Two friends in the rain.");
+        s.own_words();
+        assert_eq!(s.words, "two friends");
+        // An empty answer is none.
+        s.pencil.own = Some((s.words.clone(), None));
+        s.wrote(String::new(), true);
+        assert!(s.words == "two friends" && !s.is_writing());
+
+        assert!(!task("", false, false).contains("WHAT IS IN THE SCENE"));
+        assert!(facts(&s.scene, &[], false).is_empty());
+        let text = task("- The wall on the left is a mossy stone wall.", false, false);
+        assert!(text.contains("mossy stone wall") && text.contains("keep them") && text.ends_with("THE USER'S WORDS:"));
+        assert!(task("", true, false).contains("one new image") && !task("", true, true).contains("take a photograph"));
+    }
+
+    #[test]
     fn a_new_scene_needs_words() {
         let mut s = Studio::default();
         let id = s.scene.add_figure("A".into(), Figure::new(figure::pose(0).0));
-        let by = Blend { flavour: Flavour::default(), styles: vec![], mix: false, styling: false, ready: vec![], missing: "", family: None, light: Light::Own, refmods: vec![], loras: vec![], person: String::new() };
+        let by = Blend { flavour: Flavour::default(), styles: vec![], mix: false, styling: false, ready: vec![], missing: "", writes: None, family: None, light: Light::Own, refmods: vec![], loras: vec![], person: String::new() };
         assert!(s.anew(&by, 3).is_err());
         s.words = "two friends  drink coffee".into();
         s.scene.layer_mut(id).unwrap().who = "a man in a red jacket.".into();
@@ -3211,7 +3374,7 @@ mod tests {
             let input = egui::RawInput { screen_rect: Some(window), time: Some(time.get()), focused: true, events, ..Default::default() };
             let mut out = ctx.run_ui(input, |ui| {
                 let go = Rect::from_min_size(Pos2::new(1484.0, 740.0), Vec2::new(92.0, 236.0));
-                s.show(ui, window.shrink(24.0).with_min_y(76.0), go, &mut Blend { flavour: Flavour::default(), styles: vec![], mix: false, styling: false, ready: vec![], missing: "", family: None, refmods: vec![], loras: vec![], person: String::new(), light: Light::Natural }, &mut None, None);
+                s.show(ui, window.shrink(24.0).with_min_y(76.0), go, &mut Blend { flavour: Flavour::default(), styles: vec![], mix: false, styling: false, ready: vec![], missing: "", writes: None, family: None, refmods: vec![], loras: vec![], person: String::new(), light: Light::Natural }, &mut None, None);
                 s.settle(ui.ctx());
             });
             out.textures_delta.clear();

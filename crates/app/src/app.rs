@@ -246,6 +246,8 @@ pub struct App {
     enhanced: Option<String>,
     /// Make the picture as soon as the prompt is written.
     then_generate: bool,
+    /// What is being written is for Studio.
+    for_studio: bool,
     /// How many images one press of Generate makes, each with its own seed.
     images: u32,
     /// Another style for every image, and the ones there were since all had their turn.
@@ -344,6 +346,7 @@ impl App {
             show_reference: false,
             pace: None,
             then_generate: false,
+            for_studio: false,
             images: if cfg!(debug_assertions) { std::env::var("APP_DEMO_IMAGES").ok().and_then(|n| n.parse().ok()).unwrap_or(1) } else { 1 },
             dice: cfg!(debug_assertions) && std::env::var_os("APP_DEMO_DICE").is_some(),
             rolled: Vec::new(),
@@ -1183,6 +1186,7 @@ impl App {
         let ready: Vec<Family> = [Family::Klein9, Family::Qwen21, Family::Klein4, Family::QwenEdit2511].into_iter().filter(|f| families.contains(f) && f.parts().iter().all(|p| self.chosen(*p).is_some())).collect();
         let mut with = studio::Blend {
             missing: if self.looking.is_some() { "Looking for your models…" } else { "Blending needs FLUX.2 Klein or Qwen Image 2.1. Settings, Downloads has them." },
+            writes: self.capabilities().enhance.then_some(matches!(self.stage, Stage::Idle)),
             family: self.settings.studio_family.filter(|f| ready.contains(f)).or(ready.first().copied()),
             light: self.settings.studio_light,
             styles: self.settings.studio_styles.iter().filter_map(|(id, strength)| self.library.called(id).map(|s| studio::Styled { name: &s.name, words: s.look().trim_end_matches(['.', ',', ' ']).into(), strength: *strength })).collect(),
@@ -1463,6 +1467,7 @@ impl App {
             return;
         };
         self.stage = Stage::Writing;
+        self.for_studio = false;
         self.then_generate = then_generate;
         self.idea = Some(self.prompt.clone());
         let first = if self.settings.picture_first { First::Picture } else { First::Prompt };
@@ -1488,6 +1493,27 @@ impl App {
         if !self.add_reference(ctx, file) {
             self.references = before;
         }
+    }
+
+    /// The same for the words in Studio. The model knows what is in the scene.
+    fn enhance_scene(&mut self, ask: studio::Ask) {
+        self.notice = None;
+        let Some(text_encoder) = self.writer().cloned() else {
+            self.studio.own_words();
+            self.show_settings = true;
+            return;
+        };
+        (self.stage, self.for_studio) = (Stage::Writing, true);
+        self.worker.start_job(Job::Enhance {
+            text_encoder,
+            task: Some(ask.task),
+            words: self.settings.length.words(),
+            idea: ask.idea,
+            avoid: String::new(),
+            more: String::new(),
+            reference: None,
+            seed: new_seed().into(),
+        });
     }
 
     /// Pictures join those that are edited. Only one is of use for a prompt.
@@ -2017,6 +2043,12 @@ impl App {
                         self.end_game();
                     }
                 }
+                News::Prompt(text, all) if self.for_studio => {
+                    self.studio.wrote(text, all);
+                    if all {
+                        (self.stage, self.for_studio) = (Stage::Idle, false);
+                    }
+                }
                 News::Prompt(text, false) => self.prompt = text,
                 News::Prompt(text, true) => {
                     self.stage = Stage::Idle;
@@ -2030,7 +2062,9 @@ impl App {
                     }
                 }
                 News::Stopped | News::Failed(_) => {
-                    if matches!(self.stage, Stage::Writing) {
+                    if std::mem::take(&mut self.for_studio) {
+                        self.studio.own_words();
+                    } else if matches!(self.stage, Stage::Writing) {
                         self.undo_enhance();
                     }
                     self.preview = None;
@@ -5504,6 +5538,9 @@ impl App {
         }
         if std::mem::take(&mut self.studio.table.stop) {
             self.worker.stop();
+        }
+        if let Some(ask) = self.studio.next_ask() {
+            self.enhance_scene(ask);
         }
         // One after the other.
         if matches!(self.stage, Stage::Idle) {

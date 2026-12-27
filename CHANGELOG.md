@@ -11,6 +11,7 @@ Every version that is sent out for testing gets its own number. It is in the win
 - Ground, walls and objects in 3D, with shadows. Say what each one is and render it on its own, again and again until it's right. Finished parts stay as they are in the final image, and are saved with the scene
 - Remove the background of a picture, cut out what you click on, or take people and things out of it
 - A camera to go around the scene, styles with a strength each, mixed or one image each, and scenes as files, also as JSON
+- Enhance, beside Studio's words: turns a few words into a full description of the scene. It knows what you wrote about each layer, and one click brings your own words back
 - Recipes: cards that bring back a whole scene with its styles, light and model
 - The Splicer: a new person from parts of several faces, with a portrait, other angles and a RefMod
 - Gambit, in Zen mode: eight cards, each a character with a style. Type only what you want to see, such as two robots and a duck, or nothing at all, pick one or more cards, and every card makes one image. Deal throws new ones on the table, and a card shows what you made with it. Just for giggles and awe
