@@ -373,8 +373,8 @@ The second step can't spoil the first one, and you can add as many steps as you 
 
 ### Your first scene
 
-1. Choose **Add image**, or drop a picture on the window. The first one is the background.
-2. Choose **Mannequin**, and say at the right who it is: `a woman in a red coat`. Drag it into place and pull its joints into a pose.
+1. Choose **Add**, **Image**, or drop a picture on the window. The first one is the background.
+2. Choose **Add**, **Mannequin**, and say at the right who it is: `a woman in a red coat`. Drag it into place and pull its joints into a pose.
 3. If you like, write below what the whole scene is: `two friends on a rainy street at night, a photograph`.
 4. Press **Blend**.
 
@@ -393,7 +393,7 @@ Everything keeps its place, its size and its pose. **New scene**, beside Blend, 
 
 ### Ground, walls and objects
 
-**Add object** adds a floor, walls and simple shapes in 3D, or lets you draw them with four clicks. Mannequins stand on them and throw shadows. Say what each one is, such as `a mossy stone wall` or `an old wooden bench`.
+**Add** also has a floor, walls and simple shapes in 3D, or draw them with four clicks. Mannequins stand on them and throw shadows. Say what each one is, such as `a mossy stone wall` or `an old wooden bench`.
 
 **Render** then finishes that one part. Not the wall you wanted? Change the words and press **Render again**, and nothing else changes. Finished parts are saved with the scene. The mannequins stay grey until you blend, so that everybody is painted into the finished scene.
 

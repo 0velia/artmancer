@@ -1420,14 +1420,43 @@ impl Studio {
         }
     }
 
-    fn tools(&mut self, ui: &mut egui::Ui, busy: bool) {
-        ui.spacing_mut().item_spacing.y = 6.0;
-        let ctx = ui.ctx().clone();
-        if tool(ui, &icons::LOAD, "Add image", "Pictures from your computer, each as a layer. You can also drop them on the window.", true).clicked() {
-            self.ask_for_files(&ctx);
+    /// Everything that a scene can be made of.
+    fn add_menu(&mut self, ctx: &Context, button: &egui::Response) {
+        let (mut image, mut figure, mut ground, mut new, mut pen) = (false, false, false, None, None);
+        #[cfg(debug_assertions)]
+        if std::env::var_os("APP_DEMO_ADD").is_some() {
+            Popup::open_id(ctx, Popup::default_response_id(button));
         }
-        if tool(ui, &icons::HUMAN, "Mannequin", "A figure that you can pose. In the image it becomes a person.", true).clicked() {
+        Popup::menu(button).align(egui::RectAlign::RIGHT_START).gap(8.0).show(|ui| {
+            ui.set_width(220.0);
+            image = action(ui, &icons::LOAD, "Image…", true).on_hover_text("Pictures from your computer, each as a layer. You can also drop them on the window.").clicked();
+            figure = action(ui, &icons::HUMAN, "Mannequin", true).on_hover_text("A figure that you can pose. In the image it becomes a person.").clicked();
+            ui.separator();
+            ui.label(theme::muted("Objects in 3D"));
+            ground = action(ui, &icons::GROUND, "Ground", true).on_hover_text("A floor up to the horizon. Mannequins stand on it.").clicked();
+            for form in Form::ALL {
+                if ui.button(form.name()).on_hover_text("Say what it is, and render it. Mannequins stand on the ground around it, and throw shadows.").clicked() {
+                    new = Some(form);
+                }
+            }
+            ui.separator();
+            for (form, name, hint) in [(Form::Area, "Draw on the ground…", "Click four corners, or more with Shift: a carpet, a path, a stage"), (Form::Panel, "Draw a wall…", "Click four corners, or more with Shift. The two lowest ones stand on the ground.")] {
+                if ui.button(name).on_hover_text(hint).clicked() {
+                    pen = Some(form);
+                }
+            }
+            if image || figure || ground || new.is_some() || pen.is_some() {
+                ui.close();
+            }
+        });
+        if image {
+            self.ask_for_files(ctx);
+        }
+        if figure || ground || new.is_some() || pen.is_some() {
+            // Whoever adds something wants to see the scene, not the last image.
             self.made = None;
+        }
+        if figure {
             let name = self.next_mannequin();
             let (pose, around) = figure::pose(0);
             let ground = self.scene.has_set();
@@ -1438,44 +1467,27 @@ impl Studio {
             }
             self.picked = Some(id);
         }
+        if ground {
+            self.picked = Some(self.scene.add_ground());
+        }
+        if let Some(form) = new {
+            self.picked = Some(self.scene.add_solid(Solid::new(form), None));
+        }
+        if let Some(form) = pen {
+            self.scene.add_ground();
+            (self.pen, self.picked) = (Some((form, Vec::new())), None);
+        }
+    }
+
+    fn tools(&mut self, ui: &mut egui::Ui, busy: bool) {
+        ui.spacing_mut().item_spacing.y = 6.0;
+        let ctx = ui.ctx().clone();
+        let add = tool(ui, &icons::PLUS, "Add", "Images, mannequins, walls and other objects", true);
+        opens(ui, &add, true);
+        self.add_menu(&ctx, &add);
         if tool(ui, &icons::CAMERA, "Camera", "Go around the scene, nearer or aside. Only the camera moves. The one that makes the image waits until you say so.", !self.scene.layers.is_empty()).clicked() {
             self.made = None;
             self.camera = if self.camera.is_some() { None } else { Some(self.start_camera()) };
-        }
-        let set = tool(ui, &icons::GROUND, "Add object", "Walls, a ground, boxes and other shapes in 3D. Say what each one is, and render it. Mannequins stand on them, and throw shadows.", true);
-        opens(ui, &set, true);
-        {
-            let (mut ground, mut new, mut pen) = (false, None, None);
-            Popup::menu(&set).align(egui::RectAlign::RIGHT_START).gap(8.0).show(|ui| {
-                ui.set_width(190.0);
-                ground = ui.button("Ground").on_hover_text("A floor up to the horizon. Mannequins can stand on it.").clicked();
-                ui.separator();
-                for form in Form::ALL {
-                    if ui.button(form.name()).clicked() {
-                        new = Some(form);
-                    }
-                }
-                ui.separator();
-                for (form, name, hint) in [(Form::Area, "Draw on the ground…", "Click four corners, or more with Shift: a carpet, a path, a stage"), (Form::Panel, "Draw a wall…", "Click four corners, or more with Shift. The two lowest ones stand on the ground.")] {
-                    if ui.button(name).on_hover_text(hint).clicked() {
-                        pen = Some(form);
-                    }
-                }
-            });
-            if ground || new.is_some() || pen.is_some() {
-                // Whoever adds something wants to see the scene, not the last image.
-                self.made = None;
-            }
-            if ground {
-                self.picked = Some(self.scene.add_ground());
-            }
-            if let Some(form) = new {
-                self.picked = Some(self.scene.add_solid(Solid::new(form), None));
-            }
-            if let Some(form) = pen {
-                self.scene.add_ground();
-                (self.pen, self.picked) = (Some((form, Vec::new())), None);
-            }
         }
         let ready = self.picked.is_some() && self.made.is_none();
         let picture = self.picked.and_then(|id| self.scene.layer(id)).is_some_and(Layer::is_picture);
@@ -1703,7 +1715,7 @@ impl Studio {
     fn list(&mut self, ui: &mut egui::Ui) {
         ui.spacing_mut().item_spacing.y = 0.0;
         if self.scene.layers.is_empty() {
-            ui.label(theme::muted("Nothing here yet. The first image becomes the background."));
+            ui.label(theme::muted("Nothing here yet. Add an image, a mannequin or an object. The first image becomes the background."));
             return;
         }
         let count = self.scene.layers.len();
