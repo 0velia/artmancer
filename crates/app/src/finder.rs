@@ -17,6 +17,7 @@ const FILE: &str = "segmentation/selfie_multiclass_256x256.tflite";
 const POSES: &str = "poses/pose_landmarker_heavy.task";
 const THINGS: &str = "segmentation/BiRefNet-general-bb_swin_v1_tiny-epoch_232.pth";
 const CLICKS: &str = "segmentation/mobile_sam.pt";
+const FILLS: &str = "segmentation/big-lama.pt";
 const FACES: &str = "faces/face_landmarker.task";
 
 /// A model that is one file at an address of its own.
@@ -45,6 +46,11 @@ fn clicks() -> Model {
     single(CLICKS, 40_728_226, "6dbb90523a35330fedd7f1d3dfc66f995213d81b29a5ca8108dbcdd4e37d6c2f", url)
 }
 
+fn fills() -> Model {
+    let url = "https://github.com/Sanster/models/releases/download/add_big_lama/big-lama.pt";
+    single(FILLS, 205_669_692, "344c77bbcb158f17dd143070d1e789f38a66c04202311ae3a258ef66667a9ea9", url)
+}
+
 fn faces() -> Model {
     let url = "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task";
     single(FACES, 3_758_596, "64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff", url)
@@ -63,6 +69,10 @@ pub fn poses_ready() -> bool {
 /// The same for the one that takes the background away.
 pub fn things_ready() -> bool {
     is_here(&things())
+}
+
+pub fn fills_ready() -> bool {
+    is_here(&fills())
 }
 
 pub fn clicks_ready() -> bool {
@@ -95,6 +105,7 @@ pub struct Finder<T> {
     step: Step<T>,
     all: usize,
     done: usize,
+    paints: bool,
 }
 
 enum Step<T> {
@@ -105,6 +116,8 @@ enum Step<T> {
 
 pub type Masks = Finder<Option<GrayImage>>;
 pub type Poses = Finder<Vec<Person>>;
+/// Whole pictures, with their holes painted over.
+pub type Fills = Finder<RgbImage>;
 pub type Faces = Finder<Option<Face>>;
 
 impl Masks {
@@ -127,6 +140,17 @@ impl Masks {
             Ok(Box::new(move |picture: &RgbImage| model.mask(picture).map_err(|e| e.to_string())))
         });
         Self::with(ctx, vec![picture], &things(), open)
+    }
+}
+
+impl Fills {
+    /// Paints the background where `hole` is white. It is as large as the picture.
+    pub fn close(ctx: &Context, picture: RgbImage, hole: GrayImage) -> Self {
+        let open: Open<_> = Arc::new(move || {
+            let (model, hole) = (cutout::Fill::open(&store::models().join(FILLS)).map_err(|e| e.to_string())?, hole.clone());
+            Ok(Box::new(move |picture: &RgbImage| model.paint(picture, &hole).map_err(|e| e.to_string())))
+        });
+        Self { paints: true, ..Self::with(ctx, vec![picture], &fills(), open) }
     }
 }
 
@@ -155,7 +179,7 @@ impl<T: Send + 'static> Finder<T> {
     fn with(ctx: &Context, pictures: Vec<RgbImage>, model: &Model, open: Open<T>) -> Self {
         let all = pictures.len();
         let step = if is_here(model) { look(ctx, pictures, open.clone()) } else { Step::Fetch(Download::start(model, store::models()), pictures) };
-        Self { open, step, all, done: 0 }
+        Self { open, step, all, done: 0, paints: false }
     }
 
     /// What it does right now.
@@ -165,6 +189,7 @@ impl<T: Send + 'static> Finder<T> {
                 let p = d.progress();
                 format!("Fetching the small model, {}%…", 100 * p.done / p.total.max(1))
             }
+            Step::Look(_) if self.paints => "Painting what was behind…".into(),
             Step::Look(_) if self.all > 1 => format!("Looking, {} of {}…", (self.done + 1).min(self.all), self.all),
             Step::Look(_) => "Looking…".into(),
         }

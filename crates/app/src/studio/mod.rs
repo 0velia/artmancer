@@ -24,7 +24,7 @@ use image::{GrayImage, RgbImage, RgbaImage};
 use serde::{Deserialize, Serialize};
 
 use crate::app::{action, choice_row, choices, dropdown, fit, icon_button, rail, shape_chip, size_row};
-use crate::finder::{self, Masks, Poses};
+use crate::finder::{self, Fills, Masks, Poses};
 use crate::gallery;
 use crate::icons::{self, Icon};
 use crate::costume::Whom;
@@ -210,9 +210,10 @@ fn size_of([w, h]: [f32; 2]) -> Size {
     crate::sizes::custom((w * k) as u32, (h * k) as u32)
 }
 
-const FILL: &str = "Something was taken out of <image_1>, and the flat grey shape is the hole it left. Paint only the background there, as if nothing had ever stood in front of it: the surface that lies right beside the hole on its left and right runs straight through it, with the same colour, brightness, pattern, sharpness and grain. The outline of the hole can't be made out any more. No object, no person, no island, no shadow and no reflection of what was there. No grey is left, and everything else stays as it is.";
+/// For a hole that is closed already, but not as sharp as the rest.
+const SHARPEN: &str = "In <image_1>, one part of the background was repaired and is a little blurry and patchy there. Paint that part again with the same surface as right beside it on its left and right, with the same colour, brightness, pattern, sharpness and grain, so that nobody can tell where it was. It stays empty background: no person, no figure, no new object, no shadow. Everything else stays as it is.";
 /// How far around a thing its background is made new, too: its shadow and the last of its edge.
-const HOLE: f32 = 0.012;
+const HOLE: f32 = 0.02;
 /// What a picture for the model has at most on its longer side.
 const SHOT: u32 = 1536;
 /// What the grey shapes are for.
@@ -612,6 +613,10 @@ pub struct Studio {
     reading: Vec<Receiver<Read>>,
     opening: Option<Receiver<Opened>>,
     finder: Option<(u64, Masks)>,
+    /// Paints what was behind something in the picture of a layer, and where.
+    closing: Option<(u64, GrayImage, Fills)>,
+    /// The last hole that was closed.
+    closed: Option<(u64, GrayImage)>,
     /// Looks for people in the picture of a layer, or in a photo for this mannequin.
     poses: Option<(u64, Poses)>,
     painter: Option<(u64, Painter, Why)>,
@@ -652,6 +657,12 @@ pub struct Studio {
 
 fn folder() -> PathBuf {
     store::home().join("user/scenes")
+}
+
+/// What is painted anew when this is taken out: a bit more than the thing itself.
+fn hole_for(mask: &GrayImage) -> GrayImage {
+    let far = (mask.width().max(mask.height()) as f32 * HOLE).ceil() as i64;
+    scene::grown(&GrayImage::from_fn(mask.width(), mask.height(), |x, y| image::Luma([if mask.get_pixel(x, y).0[0] > 60 { 255 } else { 0 }])), far)
 }
 
 /// The scene that was there when the app was closed.
@@ -872,7 +883,7 @@ impl Studio {
     }
 
     fn is_waiting(&self, id: u64) -> bool {
-        self.filling == Some(id) || self.dressing.as_ref().is_some_and(|d| d.0 == id) || self.waiting.contains(&id)
+        self.filling == Some(id) || self.dressing.as_ref().is_some_and(|d| d.0 == id) || self.waiting.contains(&id) || self.closing.as_ref().is_some_and(|c| c.0 == id)
     }
 
     /// The last image did not come.
@@ -883,28 +894,52 @@ impl Studio {
     }
 
     /// Takes the painted part out of the picture of a layer.
-    fn take_out(&mut self, id: u64, mask: GrayImage, lift: bool) {
+    fn take_out(&mut self, ctx: &Context, id: u64, mask: GrayImage, lift: bool) {
         let Some(l) = self.scene.layer(id) else { return };
         let (w, h) = l.picture.dimensions();
-        let far = (mask.width().max(mask.height()) as f32 * HOLE).ceil() as i64;
-        let hole = scene::grown(&GrayImage::from_fn(mask.width(), mask.height(), |x, y| image::Luma([if mask.get_pixel(x, y).0[0] > 60 { 255 } else { 0 }])), far);
-        let mut picture = rgb(&l.picture);
-        for (x, y, p) in picture.enumerate_pixels_mut() {
-            if hole.get_pixel(x * hole.width() / w, y * hole.height() / h).0[0] > 0 {
-                p.0 = [scene::BACK; 3];
+        let picture = rgb(&l.picture);
+        let mask = if mask.dimensions() == (w, h) { mask } else { image::imageops::resize(&mask, w, h, image::imageops::FilterType::Triangle) };
+        let hole = hole_for(&mask);
+        if lift {
+            self.picked = self.scene.lift(id, &mask).or(self.picked);
+        }
+        (self.problem, self.closed) = (None, None);
+        self.closing = Some((id, hole.clone(), Fills::close(ctx, picture, hole)));
+    }
+
+    /// What was behind something is there now.
+    fn tend_closing(&mut self, ctx: &Context) {
+        let Some((id, _, fills)) = &mut self.closing else { return };
+        let id = *id;
+        let (found, done) = fills.tend(ctx).unwrap_or_else(|e| {
+            self.problem = Some(e);
+            (Vec::new(), true)
+        });
+        let hole = if done { self.closing.take().map(|c| c.1) } else { None };
+        for (_, picture) in found {
+            match (picture, self.scene.layer_mut(id)) {
+                (Ok(picture), Some(l)) => {
+                    l.repaint(&picture);
+                    self.closed = hole.clone().map(|h| (id, h));
+                }
+                (Err(e), _) => self.problem = Some(format!("The background could not be painted: {e}")),
+                (_, None) => {}
             }
         }
+    }
+
+    /// The model of the scene goes over the last hole once more, for details.
+    fn sharpen(&mut self) {
+        let Some((id, hole)) = self.closed.take() else { return };
+        let Some(l) = self.scene.layer(id) else { return };
+        let (w, h) = l.picture.dimensions();
         let file = store::home().join("user/scene-hole.png");
-        let done = std::fs::create_dir_all(store::home().join("user")).map_err(|e| e.to_string()).and_then(|()| store::write_png(&file, &picture, w, h, "", "", "").map_err(|e| e.to_string()));
+        let done = std::fs::create_dir_all(store::home().join("user")).map_err(|e| e.to_string()).and_then(|()| store::write_png(&file, &rgb(&l.picture), w, h, "", "", "").map_err(|e| e.to_string()));
         if let Err(e) = done {
             self.problem = Some(format!("The image could not be written: {e}"));
             return;
         }
-        if lift {
-            let whole = if mask.dimensions() == (w, h) { mask } else { image::imageops::resize(&mask, w, h, image::imageops::FilterType::Triangle) };
-            self.picked = self.scene.lift(id, &whole).or(self.picked);
-        }
-        self.fill = Some(Fill { words: FILL.into(), picture: Some(file), painted: Some(Painted { mask: Mask(hole), soft: 5.0, close: true, alone: false }), size: None, family: None, new_seed: false });
+        self.fill = Some(Fill { words: SHARPEN.into(), picture: Some(file), painted: Some(Painted { mask: Mask(hole), soft: 5.0, close: true, alone: false }), size: None, family: None, new_seed: true });
         self.filling = Some(id);
     }
 
@@ -1002,7 +1037,7 @@ impl Studio {
         self.file = file;
         (self.before, self.after) = (Vec::new(), Vec::new());
         (self.picked, self.grab, self.naming, self.made, self.finder, self.poses, self.pen, self.camera) = (None, None, None, None, None, None, None, None);
-        (self.zoom, self.offset, self.last_made) = (None, Vec2::ZERO, None);
+        (self.zoom, self.offset, self.last_made, self.closing, self.closed) = (None, Vec2::ZERO, None, None, None);
         self.looks.clear();
     }
 
@@ -1057,13 +1092,14 @@ impl Studio {
         self.table.tend(ctx);
         self.tend_finder(ctx);
         self.tend_dressing(ctx);
+        self.tend_closing(ctx);
         self.tend_poses(ctx);
         if let Some((id, mut painter, why)) = self.painter.take() {
             if painter.show(ctx) {
                 self.painter = Some((id, painter, why));
             } else if let Why::Take { lift } = why {
                 if let Some(p) = painter.done().1 {
-                    self.take_out(id, p.mask.0, lift);
+                    self.take_out(ctx, id, p.mask.0, lift);
                 }
             } else {
                 let mask = painter.done().1.map(|p| p.mask.0);
@@ -1325,7 +1361,7 @@ impl Studio {
 
     fn choose_to_take(&mut self, ctx: &Context, lift: bool) {
         if let Some(l) = self.picked.and_then(|id| self.scene.layer(id)) {
-            let task = if lift { "Click on what gets a layer of its own. When you are done, the model paints what was behind it." } else { "Click on everybody and everything that should go. Brush over shadows and reflections, too. When you are done, the model paints what was behind." };
+            let task = if lift { "Click on what gets a layer of its own. When you are done, what was behind it is painted." } else { "Click on everybody and everything that should go. Brush over shadows, reflections and loose hair, too. When you are done, what was behind is painted." };
             self.painter = Some((l.id, Painter::choosing(ctx, rgb(&l.picture), None, task).clicking(), Why::Take { lift }));
         }
     }
@@ -1793,21 +1829,31 @@ impl Studio {
                 l.set_cut(None);
             }
         }
-        let take = tool(ui, &icons::ERASER, "Take out", "Removes people or things from the image, and paints what was behind them", ready && picture && !busy);
-        opens(ui, &take, ready && picture && !busy);
-        if ready && picture && !busy {
-            let mut how = None;
+        let can_take = ready && picture && self.closing.is_none();
+        let sharpens = self.closed.as_ref().is_some_and(|c| self.scene.layer(c.0).is_some());
+        let take = tool(ui, &icons::ERASER, "Take out", "Removes people or things from the image, and paints what was behind them", can_take);
+        opens(ui, &take, can_take);
+        if can_take {
+            let (mut how, mut sharpen) = (None, false);
+            let more = if finder::fills_ready() { "" } else { " The first time, it fetches a small model (LaMa, 206 MB), free for any use." };
             Popup::menu(&take).align(egui::RectAlign::RIGHT_START).gap(8.0).show(|ui| {
                 ui.set_width(190.0);
-                if ui.button("Remove it…").on_hover_text("Click on what should go, and the background closes behind it").clicked() {
+                if ui.button("Remove it…").on_hover_text(format!("Click on what should go, and the background closes behind it. Takes some seconds on the processor.{more}")).clicked() {
                     how = Some(false);
                 }
-                if ui.button("Give it its own layer…").on_hover_text("Then you can move it, and the background is whole behind it").clicked() {
+                if ui.button("Give it its own layer…").on_hover_text(format!("Then you can move it, and the background is whole behind it.{more}")).clicked() {
                     how = Some(true);
+                }
+                if sharpens {
+                    ui.separator();
+                    sharpen = ui.add_enabled(!busy, egui::Button::new("Sharpen what was painted")).on_hover_text("If it looks soft: the model that blends goes over the last place once more. Ctrl+Z brings this version back.").clicked();
                 }
             });
             if let Some(lift) = how {
                 self.choose_to_take(&ctx, lift);
+            }
+            if sharpen {
+                self.sharpen();
             }
         }
         if tool(ui, &icons::FLIP, "Flip", "Left becomes right", ready && !set).clicked() {
@@ -2388,7 +2434,7 @@ impl Studio {
             inside.rect_filled(canvas, 0.0, Color32::from_black_alpha(130));
             return making(&inside, canvas);
         }
-        let words = self.finder.as_ref().map(|f| f.1.words()).or(self.poses.as_ref().map(|f| f.1.words())).or((!self.reading.is_empty()).then(|| "Reading…".into())).or(self.opening.is_some().then(|| "Opening…".into())).or(self.over.map(|j| j.hint().into()));
+        let words = self.finder.as_ref().map(|f| f.1.words()).or(self.closing.as_ref().map(|c| c.2.words())).or(self.poses.as_ref().map(|f| f.1.words())).or((!self.reading.is_empty()).then(|| "Reading…".into())).or(self.opening.is_some().then(|| "Opening…".into())).or(self.over.map(|j| j.hint().into()));
         if let Some(text) = words {
             let text = p.layout_no_wrap(text, FontId::proportional(14.0), theme::TEXT);
             let around = Rect::from_min_size(canvas.min.max(area.min), text.size() + Vec2::new(20.0, 10.0));
@@ -3366,8 +3412,24 @@ mod tests {
         file.file_stem().unwrap_or_default().to_string_lossy().into_owned()
     }
 
-    /// What the model gets for taking things out: PICTURE, and AT with a click for each, as
-    /// "0.5 0.6;0.2 0.4". Writes PICTURE.hole.png and PICTURE.mask.png, and prints the words.
+    #[test]
+    fn the_last_hole_is_sharpened_without_a_person_in_it() {
+        let mut s = Studio::default();
+        let id = s.scene.add("P".into(), RgbaImage::from_pixel(400, 300, image::Rgba([90, 120, 40, 255])));
+        let mask = GrayImage::from_fn(400, 300, |x, y| image::Luma([if (100..150).contains(&x) && (100..200).contains(&y) { 255 } else { 0 }]));
+        let hole = hole_for(&mask);
+        // A bit more than the thing, and nothing far away.
+        assert!(hole.get_pixel(94, 150).0[0] > 0 && hole.get_pixel(80, 150).0[0] == 0);
+        s.closing = None;
+        s.closed = Some((id, hole));
+        s.sharpen();
+        assert!(s.is_waiting(id) && s.closed.is_none());
+        let fill = s.next_fill().expect("the last hole");
+        assert!(fill.words.contains("no person") && !fill.words.contains("grey") && fill.painted.is_some());
+    }
+
+    /// Takes things out: PICTURE, and AT with a click for each, as "0.5 0.6;0.2 0.4". CLICK and
+    /// LAMA are the models. Writes PICTURE.empty.png and PICTURE.mask.png.
     #[test]
     #[ignore]
     fn hole_of_a_picture() {
@@ -3382,14 +3444,10 @@ mod tests {
             let one = cutout::refined(&rgb(&picture), &click.mask(&seen, &[([p[0], p[1]], true)]).unwrap());
             mask.iter_mut().zip(one.iter()).for_each(|(m, o)| *m = (*m).max(*o));
         }
-        let mut s = Studio::default();
-        let id = s.scene.add("P".into(), picture);
-        s.take_out(id, mask, true);
-        let fill = s.next_fill().expect("a hole");
-        let (from, painted) = (fill.picture.expect("a picture with a hole"), fill.painted.expect("the hole"));
-        std::fs::copy(&from, format!("{file}.hole.png")).unwrap();
-        painted.mask.0.save(format!("{file}.mask.png")).unwrap();
-        println!("{}\nsoft {}, close {}, alone {}", fill.words, painted.soft, painted.close, painted.alone);
+        let hole = hole_for(&mask);
+        let picture = rgb(&picture);
+        cutout::Fill::open(Path::new(&env("LAMA"))).unwrap().paint(&picture, &hole).unwrap().save(format!("{file}.empty.png")).unwrap();
+        hole.save(format!("{file}.mask.png")).unwrap();
     }
 
     /// The words and pictures for a new scene: LAYERS as "a.jpg;b.jpg", and WORDS. With CUT, the

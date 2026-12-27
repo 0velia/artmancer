@@ -9,6 +9,7 @@
 mod click;
 mod face;
 mod file;
+mod fill;
 mod layers;
 mod mask;
 mod net;
@@ -20,6 +21,7 @@ use std::path::Path;
 use candle_core::{bail, Result};
 use layers::{Array, Layer};
 pub use click::{Click, Seen};
+pub use fill::Fill;
 pub use face::{Face, Faces, OVAL};
 pub use mask::{refined, Wanted};
 use net::Net;

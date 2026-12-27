@@ -383,7 +383,7 @@ Everything keeps its place, its size and its pose. **New scene**, beside Blend, 
 ### Pictures
 
 - **Cut out** keeps a part of a picture: a person, the face and hair, whatever stands out, what you click on, or what you paint.
-- **Take out** removes people or things, and paints what was behind them.
+- **Take out** removes people or things, and carries on the background behind them. Go over shadows and loose hair with the brush, too. If a large place looks soft, **Sharpen what was painted**, in the same menu, lets the image model go over it once more.
 - The list at the right says what is in front of what. Drag a layer up or down.
 
 ### Mannequins
