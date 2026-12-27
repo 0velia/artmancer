@@ -15,6 +15,8 @@ pub enum Wanted {
     Face,
     Hair,
     Clothes,
+    /// All that isn't worn: face, hair and skin.
+    Skin,
     /// Everybody who is there, with all they wear and hold.
     People,
 }
@@ -26,6 +28,7 @@ impl Wanted {
             Wanted::Face => &[Part::Face],
             Wanted::Hair => &[Part::Hair],
             Wanted::Clothes => &[Part::Clothes],
+            Wanted::Skin => &[Part::Hair, Part::Face, Part::Body],
             Wanted::People => &PERSON,
         }
     }
@@ -36,7 +39,7 @@ impl Wanted {
         match self {
             Wanted::Head | Wanted::Face => 1.0,
             // Between an arm and the body, one can see through.
-            Wanted::Hair | Wanted::People => 0.01,
+            Wanted::Hair | Wanted::Skin | Wanted::People => 0.01,
             Wanted::Clothes => 0.03,
         }
     }
@@ -46,6 +49,8 @@ impl Wanted {
         match self {
             Wanted::Head | Wanted::Face | Wanted::Hair => 0.25,
             Wanted::Clothes | Wanted::People => 0.05,
+            // Hands and feet are small.
+            Wanted::Skin => 0.01,
         }
     }
 }
@@ -68,7 +73,7 @@ impl Cutout {
         for _ in 0..LOOKS {
             let found = self.look(picture, area)?;
             let mut sure = found.sure_of(wanted.parts());
-            if matches!(wanted, Wanted::Head | Wanted::Face) {
+            if matches!(wanted, Wanted::Head | Wanted::Face | Wanted::Skin) {
                 with_glasses(&mut sure, &found.sure_of(&[Part::Other]));
             }
             if wanted == Wanted::Face {

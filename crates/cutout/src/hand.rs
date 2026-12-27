@@ -38,6 +38,11 @@ pub struct Hand {
 }
 
 impl Hand {
+    /// `side`: that of a square around the body.
+    pub(crate) fn is_same(&self, other: &Self, side: f32) -> bool {
+        self.points.iter().zip(&other.points).map(|(a, b)| far(*a, *b)).sum::<f32>() / (POINTS as f32) < 0.03 * side
+    }
+
     /// As it is seen in the picture, with only the depth from the model's idea of it.
     pub fn shape(&self) -> [[f32; 3]; POINTS] {
         let middle = |f: &dyn Fn(usize) -> f32| (0..POINTS).map(f).sum::<f32>() / POINTS as f32;
@@ -123,6 +128,25 @@ impl Hands {
             }
         }
         Ok(None)
+    }
+
+    /// All hands in this square, each once, with the surest first about which hand it is.
+    pub(crate) fn all(&self, picture: &RgbImage, middle: [f32; 2], side: f32) -> Result<Vec<Hand>> {
+        let mut all: Vec<Hand> = Vec::new();
+        // Small ones are missed in one look at everything, so it's nine that overlap.
+        for i in 0..9 {
+            let [dx, dy] = [i % 3, i / 3].map(|v| (v as f32 - 1.0) * side / 4.0);
+            for (_, square) in self.palms(picture, Square { middle: [middle[0] + dx, middle[1] + dy], side: side / 2.0, turn: 0.0 })? {
+                let Some(first) = self.look(picture, square)? else { continue };
+                let hand = self.look(picture, first.square())?.unwrap_or(first);
+                if !all.iter().any(|h| h.is_same(&hand, side)) {
+                    all.push(hand);
+                }
+            }
+        }
+        let sure = |h: &Hand| (h.left - 0.5).abs();
+        all.sort_by(|a, b| sure(b).total_cmp(&sure(a)));
+        Ok(all)
     }
 
     /// Where each palm begins, and the square around the whole hand.

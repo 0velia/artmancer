@@ -134,6 +134,32 @@ pub struct Figure {
     /// How far away the viewer is. The figure stays as large, but what is near grows.
     #[serde(default = "usual")]
     pub far: f32,
+    #[serde(default, skip_serializing_if = "Sizes::are_usual")]
+    pub sizes: Sizes,
+}
+
+/// How wide and how long parts of a body are against those of its shape, build and age. The
+/// trunk's height is always 1. Of two, the left one is first.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Sizes {
+    pub shoulders: f32,
+    pub hips: f32,
+    pub head: f32,
+    /// Upper and lower part.
+    pub arms: [[f32; 2]; 2],
+    pub legs: [[f32; 2]; 2],
+}
+
+impl Default for Sizes {
+    fn default() -> Self {
+        Self { shoulders: 1.0, hips: 1.0, head: 1.0, arms: [[1.0; 2]; 2], legs: [[1.0; 2]; 2] }
+    }
+}
+
+impl Sizes {
+    pub fn are_usual(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// What can be pulled. The number is the side.
@@ -200,8 +226,8 @@ struct Bones {
     front: f32,
     head: f32,
     shoulders: f32,
-    arm: [f32; 2],
-    leg: [f32; 2],
+    arms: [[f32; 2]; 2],
+    legs: [[f32; 2]; 2],
     /// From the ankle down to the toes, and on to them.
     sole: f32,
     foot: f32,
@@ -246,11 +272,26 @@ impl Camera {
         let scale = WIDE / self.far / SIDE as f32 * far;
         add(self.eye, add(mul(self.to, far), add(mul(self.right, (x - half) * scale), mul(self.up, (half - y) * scale))))
     }
+
+    /// The way from `from` to the pixel for something of this length. What is longer than it
+    /// looks points towards the viewer or away, as it did before.
+    fn aim(&self, from: V, long: f32, old: V, to: [f32; 2]) -> V {
+        let mut far = self.see(add(from, mul(old, long))).1;
+        let mut way = old;
+        for _ in 0..4 {
+            let flat = beside(sub(self.at(to, far), from), self.to);
+            let r = len(flat);
+            let deep = (long * long - r * r).max(0.0).sqrt() * if dot(old, self.to) > 0.02 { 1.0 } else { -1.0 };
+            way = unit(add(flat, mul(self.to, deep)));
+            far = self.see(add(from, mul(way, long))).1;
+        }
+        way
+    }
 }
 
 impl Figure {
     pub fn new(pose: Pose) -> Self {
-        Self { pose, shape: 0.4, build: 0.4, age: 1.0, muscles: 0.5, around: 20.0, above: 0.0, far: FAR }
+        Self { pose, shape: 0.4, build: 0.4, age: 1.0, muscles: 0.5, around: 20.0, above: 0.0, far: FAR, sizes: Sizes::default() }
     }
 
     fn bones(&self) -> Bones {
@@ -262,8 +303,8 @@ impl Figure {
             front: r.head[2] - r.neck()[2],
             head: r.size,
             shoulders: r.shoulder(0)[0],
-            arm: [far(r.shoulder(0), r.elbow(0)), far(r.elbow(0), r.wrist(0))],
-            leg: [far(r.hip(0), r.knee(0)), far(r.knee(0), r.ankle(0))],
+            arms: [0, 1].map(|i| [far(r.shoulder(i), r.elbow(i)), far(r.elbow(i), r.wrist(i))]),
+            legs: [0, 1].map(|i| [far(r.hip(i), r.knee(i)), far(r.knee(i), r.ankle(i))]),
             sole: r.ankle(0)[1] - r.toes(0)[1],
             foot: r.toes(0)[2] - r.ankle(0)[2],
         }
@@ -276,11 +317,11 @@ impl Figure {
         let head = add(add(neck, mul(p.head, b.neck)), mul(self.gaze(), b.front));
         let shoulders = [0, 1].map(|i| add(neck, Self::turned(high, sub(r.shoulder(i), r.neck()))));
         let hip = [0, 1].map(|i| add(p.hips, Self::turned(low, sub(r.hip(i), r.hips))));
-        let on = |from: [V; 2], all: &[[V; 2]; 2], part: usize, long: f32| [0, 1].map(|i| add(from[i], mul(all[i][part], long)));
-        let elbows = on(shoulders, &p.arms, 0, b.arm[0]);
-        let hands = on(elbows, &p.arms, 1, b.arm[1]);
-        let knees = on(hip, &p.legs, 0, b.leg[0]);
-        let feet = on(knees, &p.legs, 1, b.leg[1]);
+        let on = |from: [V; 2], all: &[[V; 2]; 2], part: usize, long: [[f32; 2]; 2]| [0, 1].map(|i| add(from[i], mul(all[i][part], long[i][part])));
+        let elbows = on(shoulders, &p.arms, 0, b.arms);
+        let hands = on(elbows, &p.arms, 1, b.arms);
+        let knees = on(hip, &p.legs, 0, b.legs);
+        let feet = on(knees, &p.legs, 1, b.legs);
         let toes = [0, 1].map(|i| add(add(feet[i], mul(p.legs[i][1], b.sole)), mul(p.feet[i], b.foot)));
         let face = add(add(head, mul(p.head, 0.01)), mul(self.gaze(), 0.12 * b.head));
         Points { hips: p.hips, neck, head, face, shoulders, elbows, hands, hip, knees, feet, toes }
@@ -347,20 +388,7 @@ impl Figure {
         let p = self.points();
         let far = camera.see(self.place(j)).1;
         let target = camera.at(to, far);
-        // The way from `from` to the pixel for something of this length. What is too short to
-        // reach it points towards the viewer or away, as it did before.
-        let aim = |from: V, long: f32, old: V| {
-            let mut far = far;
-            let mut way = old;
-            for _ in 0..4 {
-                let flat = beside(sub(camera.at(to, far), from), camera.to);
-                let r = len(flat);
-                let deep = (long * long - r * r).max(0.0).sqrt() * if dot(old, camera.to) > 0.02 { 1.0 } else { -1.0 };
-                way = unit(add(flat, mul(camera.to, deep)));
-                far = camera.see(add(from, mul(way, long))).1;
-            }
-            way
-        };
+        let aim = |from: V, long: f32, old: V| camera.aim(from, long, old, to);
         let gaze = self.gaze();
         let pose = &mut self.pose;
         match j {
@@ -369,7 +397,7 @@ impl Figure {
                 pose.hips = [limit(target[0], 0.0), limit(target[1], 0.75), limit(target[2], 0.0)];
                 let now = self.points();
                 for i in 0..2 {
-                    self.pose.legs[i] = bend(now.hip[i], p.feet[i], b.leg, self.pose.legs[i][0], self.pose.hips_to);
+                    self.pose.legs[i] = bend(now.hip[i], p.feet[i], b.legs[i], self.pose.legs[i][0], self.pose.hips_to);
                 }
             }
             Joint::Neck => {
@@ -403,17 +431,17 @@ impl Figure {
                     *v = unit(carry(*v, unit(beside(before, pose.back)), to));
                 }
             }
-            Joint::Elbow(i) => pose.arms[i][0] = aim(p.shoulders[i], b.arm[0], pose.arms[i][0]),
-            Joint::Hand(i) => pose.arms[i] = bend(p.shoulders[i], target, b.arm, pose.arms[i][0], mul(pose.chest_to, -1.0)),
+            Joint::Elbow(i) => pose.arms[i][0] = aim(p.shoulders[i], b.arms[i][0], pose.arms[i][0]),
+            Joint::Hand(i) => pose.arms[i] = bend(p.shoulders[i], target, b.arms[i], pose.arms[i][0], mul(pose.chest_to, -1.0)),
             Joint::Palm(i) => {
                 let (old, long) = self.hand(i);
                 let to = aim(p.hands[i], long, old);
                 self.point(i, to);
             }
-            Joint::Knee(i) => pose.legs[i][0] = aim(p.hip[i], b.leg[0], pose.legs[i][0]),
+            Joint::Knee(i) => pose.legs[i][0] = aim(p.hip[i], b.legs[i][0], pose.legs[i][0]),
             Joint::Foot(i) => {
                 let old = pose.legs[i][1];
-                pose.legs[i] = bend(p.hip[i], target, b.leg, pose.legs[i][0], pose.hips_to);
+                pose.legs[i] = bend(p.hip[i], target, b.legs[i], pose.legs[i][0], pose.hips_to);
                 pose.feet[i] = unit(carry(pose.feet[i], old, pose.legs[i][1]));
             }
             Joint::Toes(i) => pose.feet[i] = aim(add(p.feet[i], mul(pose.legs[i][1], b.sole)), b.foot, pose.feet[i]),
@@ -654,7 +682,7 @@ pub fn pose(n: usize) -> (Pose, f32) {
 ///
 /// `hands` are the left and the right one, if they were found: 21 points each in the order of
 /// Google's Hand Landmarker, in the same directions.
-pub fn copied(points: &[V; 33], seen: &[f32; 33], hands: [Option<[V; 21]>; 2]) -> Pose {
+pub fn copied(base: &Figure, points: &[V; 33], picture: &[[f32; 2]; 33], seen: &[f32; 33], hands: [Option<[V; 21]>; 2]) -> Figure {
     let at = |i: usize| {
         let [x, y, z] = points[i];
         [x, -y, -z]
@@ -689,8 +717,11 @@ pub fn copied(points: &[V; 33], seen: &[f32; 33], hands: [Option<[V; 21]>; 2]) -
             feet[i] = unit(add(hips_to, mul(side, 0.25)));
         }
     }
-    let mut pose = Pose { hips: [0.0; 3], hips_to, chest_to: across(11, 12, back), back, head, face, arms, legs, feet, hands: [Grip::default(); 2], palms: [0.0; 2], wrists: [[0.0; 2]; 2], fingers: [None; 2] };
-    let mut f = Figure::new(pose);
+    let pose = Pose { hips: [0.0; 3], hips_to, chest_to: across(11, 12, back), back, head, face, arms, legs, feet, hands: [Grip::default(); 2], palms: [0.0; 2], wrists: [[0.0; 2]; 2], fingers: [None; 2] };
+    let mut f = Figure { pose, around: 0.0, above: 0.0, sizes: Sizes::default(), ..*base };
+    f.sizes = f.sizes_of(&at, seen);
+    f.centre();
+    f.lie_over(picture, seen);
     for (i, hand) in hands.iter().enumerate() {
         if let Some(hand) = hand {
             let (fingers, to, thumb) = body::held(&f, i, &hand.map(|[x, y, z]| [x, -y, -z]));
@@ -706,15 +737,109 @@ pub fn copied(points: &[V; 33], seen: &[f32; 33], hands: [Option<[V; 21]>; 2]) -
             }
         }
     }
-    pose = f.pose;
-    // Its middle comes to the middle of the picture.
-    let p = f.points();
-    let all: Vec<V> = [p.head, p.hips].into_iter().chain([p.hands, p.elbows, p.knees, p.feet, p.toes].into_iter().flatten()).collect();
-    for (i, v) in pose.hips.iter_mut().enumerate() {
-        let ends = all.iter().fold((f32::MAX, f32::MIN), |(a, b), q| (a.min(q[i]), b.max(q[i])));
-        *v = MIDDLE[i] - (ends.0 + ends.1) / 2.0;
+    f.centre();
+    f
+}
+
+/// From how sure on a point of the body is taken as seen, and not as guessed.
+const SEEN: f32 = 0.5;
+
+impl Figure {
+    /// Its middle comes to the middle of the picture.
+    fn centre(&mut self) {
+        let p = self.points();
+        let all: Vec<V> = [p.head, p.hips].into_iter().chain([p.hands, p.elbows, p.knees, p.feet, p.toes].into_iter().flatten()).collect();
+        for (i, middle) in MIDDLE.iter().enumerate() {
+            let ends = all.iter().fold((f32::MAX, f32::MIN), |(a, b), q| (a.min(q[i]), b.max(q[i])));
+            self.pose.hips[i] += middle - (ends.0 + ends.1) / 2.0;
+        }
     }
-    pose
+
+    /// How wide and long the parts of somebody are against this figure's own, by the trunk.
+    fn sizes_of(&self, at: &dyn Fn(usize) -> V, seen: &[f32; 33]) -> Sizes {
+        let b = self.bones();
+        let far = |a: usize, b: usize| len(sub(at(a), at(b)));
+        let middle = |a: usize, b: usize| mul(add(at(a), at(b)), 0.5);
+        let trunk = len(sub(middle(11, 12), middle(23, 24)));
+        if trunk < 0.1 {
+            return Sizes::default();
+        }
+        let r = Rest::of(self);
+        let own = mul(sub(add(r.shoulder(0), r.shoulder(1)), add(r.hip(0), r.hip(1))), 0.5);
+        let k = len(own) / trunk;
+        let hips = 2.0 * r.hip(0)[0];
+        let sure = |a: usize, b: usize| seen[a].min(seen[b]) > SEEN;
+        // Limbs are never longer than they look, but the model often takes them for shorter when
+        // they point at the viewer. So the parts of a body stay near to what is common to all.
+        let limb = |from: usize, own: &[[f32; 2]; 2]| [0, 1].map(|i| [0, 1].map(|part| (sure(from + i + 2 * part, from + i + 2 * part + 2)).then(|| k * far(from + i + 2 * part, from + i + 2 * part + 2) / own[i][part])));
+        let (arms, legs) = (limb(11, &b.arms), limb(23, &b.legs));
+        let (shoulders, hips) = (k * far(11, 12) / (2.0 * b.shoulders), k * far(23, 24) / hips);
+        let mut all: Vec<f32> = arms.iter().chain(&legs).flatten().flatten().copied().chain([shoulders, hips]).collect();
+        all.sort_by(f32::total_cmp);
+        let common = all[all.len() / 2].clamp(0.75, 1.2);
+        let near = |v: f32, much: f32| v.clamp(common * (1.0 - much), common * (1.0 + much));
+        // The longer side is the one that is seen better.
+        let both = |v: [[Option<f32>; 2]; 2]| {
+            [[0, 1].map(|part| {
+                let long = v[0][part].unwrap_or(0.0).max(v[1][part].unwrap_or(0.0));
+                near(if long > 0.0 { long } else { common }, 0.1)
+            }); 2]
+        };
+        Sizes { shoulders: near(shoulders, 0.15), hips: near(hips, 0.15), head: (1.0 + common) / 2.0, arms: both(arms), legs: both(legs) }
+    }
+
+    /// Turns the limbs until what can be seen of them lies where the picture has it.
+    fn lie_over(&mut self, picture: &[[f32; 2]; 33], seen: &[f32; 33]) {
+        type Side = fn(usize) -> Joint;
+        type Pair = ([f32; 2], [f32; 2]);
+        const LIMBS: [(Side, usize); 5] = [(Joint::Shoulder, 11), (Joint::Elbow, 13), (Joint::Hand, 15), (Joint::Knee, 25), (Joint::Foot, 27)];
+        let (usual, guess) = (Figure { sizes: Sizes::default(), ..*self }.bones(), *self);
+        for _ in 0..4 {
+            // What size and place bring the picture nearest to the figure.
+            let hips = [0, 1].map(|k| (picture[23][k] + picture[24][k]) / 2.0);
+            let pairs: Vec<Pair> = LIMBS.iter().flat_map(|(j, n)| [0, 1].map(|i| (j(i), n + i))).filter(|(_, n)| *n < 13 || seen[*n] > SEEN).map(|(j, n)| (picture[n], self.joint(j))).chain([(hips, self.joint(Joint::Hips))]).collect();
+            let n = pairs.len() as f32;
+            let mean = |f: fn(&Pair) -> [f32; 2]| pairs.iter().map(f).fold([0.0; 2], |a, p| [a[0] + p[0] / n, a[1] + p[1] / n]);
+            let (from, to) = (mean(|p| p.0), mean(|p| p.1));
+            let (mut both, mut own) = (0.0, 0.0);
+            for (a, b) in &pairs {
+                for i in 0..2 {
+                    both += (a[i] - from[i]) * (b[i] - to[i]);
+                    own += (a[i] - from[i]).powi(2);
+                }
+            }
+            if both <= 0.0 || own <= 1.0 {
+                return;
+            }
+            let place = |n: usize| [0, 1].map(|c| to[c] + (picture[n][c] - from[c]) * both / own);
+            for i in 0..2 {
+                for (n, arm, part) in [(13, true, 0), (15, true, 1), (25, false, 0), (27, false, 1)] {
+                    // Legs that are only guessed keep the way that the model gave them.
+                    if !arm && (seen[n + i] <= SEEN || part == 1 && seen[n + i - 2] <= SEEN) {
+                        continue;
+                    }
+                    let (p, b) = (self.points(), self.bones());
+                    let (from, now) = if arm { ([p.shoulders, p.elbows][part][i], b.arms[i][part]) } else { ([p.hip, p.knees][part][i], b.legs[i][part]) };
+                    let of = |f: &Figure| if arm { (f.pose.arms[i][part], f.sizes.arms[i][part]) } else { (f.pose.legs[i][part], f.sizes.legs[i][part]) };
+                    let ((first, size), (old, _)) = (of(&guess), of(self));
+                    let long = if arm { usual.arms[i][part] } else { usual.legs[i][part] };
+                    // As long as it looks, if the model is right about how far it points towards
+                    // the viewer. If that's too short or too long for this body, it isn't.
+                    let camera = self.camera();
+                    let far = camera.see(add(from, mul(old, now))).1;
+                    let flat = len(beside(sub(camera.at(place(n + i), far), from), camera.to));
+                    let looks = flat / (1.0 - dot(first, camera.to).powi(2)).max(0.01).sqrt() / long;
+                    let size = looks.clamp(size * 0.9, size * 1.1);
+                    let new = camera.aim(from, size * long, first, place(n + i));
+                    if arm {
+                        (self.pose.arms[i][part], self.sizes.arms[i][part]) = (new, size);
+                    } else {
+                        (self.pose.legs[i][part], self.sizes.legs[i][part]) = (new, size);
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -802,11 +927,38 @@ mod tests {
         all.map(|[x, y, z]| [x, -y, -z])
     }
 
+    fn copy(old: &Figure, seen: f32, hands: [Option<[V; 21]>; 2]) -> Figure {
+        let points = seen_from_the_front(old);
+        let camera = Figure { around: 0.0, above: 0.0, ..*old }.camera();
+        copied(old, &points, &points.map(|[x, y, z]| camera.see([x, -y, -z]).0), &[seen; 33], hands)
+    }
+
+    #[test]
+    fn somebody_else_is_copied_with_their_own_proportions() {
+        let own = Sizes { shoulders: 0.85, hips: 0.85, head: 0.95, arms: [[0.95, 0.9]; 2], legs: [[0.9, 0.95]; 2] };
+        for n in [0, 3] {
+            let slim = Figure { sizes: own, around: 0.0, ..figure(n) };
+            // The figure starts with the usual body.
+            let points = seen_from_the_front(&slim);
+            let camera = slim.camera();
+            let new = copied(&figure(n), &points, &points.map(|[x, y, z]| camera.see([x, -y, -z]).0), &[1.0; 33], [None; 2]);
+            assert!((new.sizes.shoulders - 0.85).abs() < 0.04 && (new.sizes.hips - 0.85).abs() < 0.04, "{:?}", new.sizes);
+            for j in [Joint::Elbow(0), Joint::Elbow(1), Joint::Hand(0), Joint::Hand(1), Joint::Knee(0), Joint::Foot(1)] {
+                let off = |f: &Figure| [0, 1].map(|k| f.joint(j)[k] - f.joint(Joint::Hips)[k]);
+                let (a, b) = (off(&slim), off(&new));
+                assert!((a[0] - b[0]).hypot(a[1] - b[1]) < 20.0, "{n} {j:?} {a:?} {b:?}");
+            }
+        }
+        // The body is drawn with them, and nothing of it is torn: longer legs end lower.
+        let low = |s: Sizes| body::body(&Figure { sizes: s, ..figure(0) }).at.iter().map(|p| p[1]).fold(f32::MAX, f32::min);
+        assert!(low(Sizes { legs: [[1.1, 1.1]; 2], ..Sizes::default() }) < low(Sizes::default()) - 0.05);
+    }
+
     #[test]
     fn a_pose_can_be_copied() {
         for n in 0..poses().len() {
             let old = figure(n);
-            let new = copied(&seen_from_the_front(&old), &[1.0; 33], [None; 2]);
+            let new = copy(&old, 1.0, [None; 2]).pose;
             let list = |p: &Pose| -> Vec<V> { [p.back, p.head, p.chest_to, p.hips_to].into_iter().chain(p.arms.into_iter().chain(p.legs).flatten()).chain(p.feet).collect() };
             for (i, (a, b)) in list(&old.pose).into_iter().zip(list(&new)).enumerate() {
                 // Chest and hips count only across the back.
@@ -814,7 +966,7 @@ mod tests {
                 assert!(dot(a, b) > 0.96, "{}, direction {i}: {a:?} became {b:?}", poses()[n]);
             }
         }
-        let unseen = copied(&seen_from_the_front(&figure(3)), &[0.0; 33], [None; 2]);
+        let unseen = copy(&figure(3), 0.0, [None; 2]).pose;
         assert!(unseen.legs.iter().flatten().all(|v| v[1] < -0.95));
     }
 
@@ -831,7 +983,7 @@ mod tests {
         let open = Fingers { bent: [[-5.0, 5.0, 10.0]; 5], aside: [-10.0, 8.0, 2.0, -4.0, -9.0], thumb: -10.0 };
         old.pose.fingers = [Some(fist), Some(open)];
         let hands = [0, 1].map(|i| Some(body::seen_hand(&old, i).map(|[x, y, z]| [x, -y, -z])));
-        let new = copied(&seen_from_the_front(&old), &[1.0; 33], hands);
+        let new = copy(&old, 1.0, hands).pose;
         assert!(new.is_pointing(0) && !new.is_pointing(1));
         for i in 0..2 {
             let ((a, _), (b, _)) = (old.hand(i), Figure::new(new).hand(i));

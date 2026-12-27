@@ -1,7 +1,7 @@
 //! The body: a net of corners that follows the bones. Its shapes, its skeleton and which bone
 //! moves which corner are MakeHuman's, given to everybody (CC0), and packed by make/body.py.
 
-use super::{Figure, V, add, beside, cross, dot, len, mul, sub, unit};
+use super::{Figure, Sizes, V, add, beside, cross, dot, len, mul, sub, unit};
 use std::sync::OnceLock;
 
 const FILE: &[u8] = include_bytes!("body.bin");
@@ -93,6 +93,81 @@ fn blended(f: &Figure, range: std::ops::Range<usize>) -> Vec<V> {
     out
 }
 
+/// Makes parts of the resting body longer or wider, as the figure's sizes say.
+struct Sized<'a> {
+    rest: Rest,
+    of: &'a Sizes,
+}
+
+/// How much a place belongs to each arm, to each leg and to the head. The rest is the trunk.
+#[derive(Default)]
+struct Parts {
+    arms: [f32; 2],
+    legs: [f32; 2],
+    head: f32,
+}
+
+impl Parts {
+    fn of(bones: &[u8; 4], much: &[u8; 4]) -> Self {
+        let mut all = Self::default();
+        for (b, w) in bones.iter().zip(much).filter(|(_, w)| **w > 0) {
+            let w = *w as f32 / 255.0;
+            match *b as usize {
+                HEAD => all.head += w,
+                // The neck grows from its lower end on.
+                b if b < HEAD => all.head += w * b.saturating_sub(5) as f32 / 4.0,
+                b => match ((b - side(0)) / 25, (b - side(0)) % 25) {
+                    (_, SHOULDER) => {}
+                    (i, LEG..=FOOT) => all.legs[i] += w,
+                    (i, _) => all.arms[i] += w,
+                },
+            }
+        }
+        all
+    }
+
+    fn of_mark(n: usize) -> Self {
+        let mut all = Self::default();
+        match n {
+            0..=5 => {}
+            6..=8 => all.head = (n - 5) as f32 / 4.0,
+            9..=52 => match ((n - 9) / 22, (n - 9) % 22) {
+                (_, 0 | 3) => {}
+                (i, 4..=6) => all.legs[i] = 1.0,
+                (i, _) => all.arms[i] = 1.0,
+            },
+            _ => all.head = 1.0,
+        }
+        all
+    }
+}
+
+impl Sized<'_> {
+    fn place(&self, p: V, parts: &Parts) -> V {
+        let (r, s) = (&self.rest, self.of);
+        // How far along a bone, and that much further.
+        let along = |from: V, to: V, k: f32| {
+            let way = sub(to, from);
+            mul(way, (dot(sub(p, from), way) / dot(way, way)).clamp(0.0, 1.0) * (k - 1.0))
+        };
+        let (shoulder, hip) = (r.shoulder(0), r.hip(0));
+        let wide = [(s.hips - 1.0) * hip[0], (s.shoulders - 1.0) * shoulder[0]];
+        let high = ((p[1] - hip[1]) / (shoulder[1] - hip[1])).clamp(0.0, 1.0);
+        let half = hip[0] + (shoulder[0] - hip[0]) * high;
+        let trunk = [(p[0] / half).clamp(-1.0, 1.0) * (wide[0] + (wide[1] - wide[0]) * high), 0.0, 0.0];
+        let rest = 1.0 - parts.arms[0] - parts.arms[1] - parts.legs[0] - parts.legs[1] - parts.head;
+        let mut by = add(mul(trunk, rest), mul(sub(p, r.neck()), parts.head * (s.head - 1.0)));
+        for (i, side) in [1.0, -1.0].into_iter().enumerate() {
+            for (part, wide, [a, b, c], k) in [(parts.arms[i], wide[1], [r.shoulder(i), r.elbow(i), r.wrist(i)], s.arms[i]), (parts.legs[i], wide[0], [r.hip(i), r.knee(i), r.ankle(i)], s.legs[i])] {
+                if part > 0.0 {
+                    by = add(by, mul(add([side * wide, 0.0, 0.0], add(along(a, b, k[0]), along(b, c, k[1]))), part));
+                }
+            }
+        }
+        add(p, by)
+    }
+}
+
 /// Where the joints are while the body stands with its arms aside.
 pub struct Rest {
     marks: Vec<V>,
@@ -106,6 +181,14 @@ impl Rest {
     pub fn of(f: &Figure) -> Self {
         let n = file().bones.len();
         let marks = blended(f, n..n + file().marks);
+        if f.sizes.are_usual() {
+            return Self::with(marks);
+        }
+        let usual = Sized { rest: Self::with(marks.clone()), of: &f.sizes };
+        Self::with(marks.into_iter().enumerate().map(|(n, p)| usual.place(p, &Parts::of_mark(n))).collect())
+    }
+
+    fn with(marks: Vec<V>) -> Self {
         let eyes = mul(add(marks[53], marks[54]), 0.5);
         let size = len(sub(marks[53], marks[54])) / 0.057;
         let hips = add(mul(add(marks[9 + 3], marks[31 + 3]), 0.5), [0.0, 0.04, 0.0]);
@@ -549,7 +632,11 @@ pub fn faces() -> &'static [[u16; 3]] {
 pub fn body(f: &Figure) -> Body {
     let file = file();
     let moves = moves(f);
-    let still = blended(f, 0..file.bones.len());
+    let mut still = blended(f, 0..file.bones.len());
+    if !f.sizes.are_usual() {
+        let usual = Sized { rest: Rest::of(&Figure { sizes: Sizes::default(), ..*f }), of: &f.sizes };
+        still.iter_mut().zip(file.bones.iter().zip(&file.much)).for_each(|(p, (b, w))| *p = usual.place(*p, &Parts::of(b, w)));
+    }
     // Where each upper arm begins and goes, how long it is, and how far it has left its place in
     // the resting body: 1 from a right angle on.
     let (rest, points, chest) = (Rest::of(f), f.points(), f.trunk().1);

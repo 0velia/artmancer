@@ -389,12 +389,13 @@ A **style** comes last: the scene is put together first, everybody becomes who t
 ### Pictures
 
 - **Cut out** keeps a part of a picture: a person, the face and hair, whatever stands out, what you click on, or what you paint.
+- **RefMod** and **LoRA**, on a person you cut out: they become one of your characters, and keep their pose, their clothes and whatever they hold. Only the face, the hair and the skin are painted anew. No mannequin needed. If one of the two is a real person, ask them first.
 - **Take out** removes people or things, and carries on the background behind them. Go over shadows and loose hair with the brush, too. If a large place looks soft, **Sharpen what was painted**, in the same menu, lets the image model go over it once more.
 - The list at the right says what is in front of what. Drag a layer up or down.
 
 ### Mannequins
 
-- **Pose** has cards with poses. Keep your own there, or take a pose from a photo. **Turn its people into mannequins**, on a picture, puts one over each person. The hands come along: how the wrist is bent and what each finger does. Hands that can't be seen well stay relaxed. The look on the face comes along as words in the **Face** line, which you can change or empty.
+- **Pose** has cards with poses. Keep your own there, or take a pose from a photo. **Turn its people into mannequins**, on a picture, puts one over each person. It gets their proportions, too: how wide the shoulders are and how long the arms and legs. The hands come along: how the wrist is bent and what each finger does. Hands that can't be seen well stay relaxed. The look on the face comes along as words in the **Face** line, which you can change or empty.
 - **Left hand** and **Right hand** set the fingers and turn the palm. To bend a wrist, pull the dot at the knuckles.
 - **RefMod**, **Wears** and **LoRA** make it one of your own characters. That takes one more step after the blend. FLUX.2 Klein keeps the pose best.
 

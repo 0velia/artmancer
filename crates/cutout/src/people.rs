@@ -98,6 +98,69 @@ impl Person {
         faces.mien(&face).map(Some)
     }
 
+    /// A hand that isn't where the body's model guessed it, like one that comes out behind the
+    /// back and holds the other arm. Then the arm goes there.
+    fn search_hands(&mut self, picture: &RgbImage, hands: &Hands) -> Result<()> {
+        if self.hands.iter().all(Option::is_some) {
+            return Ok(());
+        }
+        let metre = self.metre();
+        let far = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+        let middle = [0, 1].map(|k| (self.points[23][k] + self.points[24][k]) / 2.0);
+        let side = 1.4 * metre;
+        if !side.is_finite() || side < 100.0 {
+            return Ok(());
+        }
+        for hand in hands.all(picture, middle, side)? {
+            let i = (hand.left < 0.5) as usize;
+            let own = |h: &Hand| if i == 0 { h.left } else { 1.0 - h.left };
+            // Upper arm and forearm together.
+            let reach = 0.62 * metre;
+            if self.hands[i].is_some() || own(&hand) < 0.9 || far(self.points[11 + i], hand.points[0]) > reach {
+                continue;
+            }
+            let other = 1 - i;
+            if self.hands[other].as_ref().is_some_and(|h| h.is_same(&hand, side)) {
+                self.hands[other] = None;
+            }
+            // The body's model took it for the other hand, whose arm just goes on then.
+            if self.hands[other].is_none() && far(self.points[15 + other], hand.points[0]) < 0.12 * metre {
+                for k in 0..2 {
+                    let on = 0.85 * (self.points[13 + other][k] - self.points[11 + other][k]);
+                    let by = self.points[13 + other][k] + on - self.points[15 + other][k];
+                    [15, 17, 19, 21].iter().for_each(|j| self.points[j + other][k] += by);
+                }
+                self.world[15 + other][2] = self.world[13 + other][2];
+                [15, 17, 19, 21].iter().for_each(|j| self.seen[j + other] = 0.0);
+            }
+            for (j, at) in [(15, 0), (17, 17), (19, 5), (21, 4)] {
+                self.points[j + i] = hand.points[at];
+            }
+            self.hands[i] = Some(hand);
+        }
+        Ok(())
+    }
+
+    /// A forearm that nobody can see although it should be before the trunk is behind it. The
+    /// model often thinks that it's in front.
+    fn tuck(&mut self) {
+        let p = &self.points;
+        let ends = |of: [usize; 4], k: usize| of.iter().map(|i| p[*i][k]).fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(v), b.max(v)));
+        let ((l, r), (t, b)) = (ends([11, 12, 23, 24], 0), ends([11, 12, 23, 24], 1));
+        let back = (self.world[23][2] + self.world[24][2]) / 2.0 + 0.16;
+        for i in 0..2 {
+            let [elbow, wrist] = [p[13 + i], p[15 + i]];
+            let half = [0, 1].map(|k| (elbow[k] + wrist[k]) / 2.0);
+            let before = |q: [f32; 2]| (l..=r).contains(&q[0]) && (t..=b + 0.3 * (b - t)).contains(&q[1]);
+            // If the hand was found, the arm must have gone behind the body on its way.
+            let hidden = if self.hands[i].is_some() { self.seen[15 + i] < 0.3 && before(half) } else { self.seen[15 + i] < 0.4 && before(wrist) };
+            if hidden {
+                self.world[15 + i][2] = self.world[15 + i][2].max(back);
+                self.world[13 + i][2] = self.world[13 + i][2].max(back - 0.1);
+            }
+        }
+    }
+
     fn with_hands(&self, picture: &RgbImage, hands: &Hands) -> Result<[Option<Hand>; 2]> {
         let (p, metre) = (&self.points, self.metre());
         let mut found = [None, None];
@@ -238,7 +301,14 @@ impl People {
         }
         let mut all: Vec<Person> = Vec::new();
         for square in squares {
-            let Some(new) = self.look(picture, square)? else { continue };
+            let Some((first, around)) = self.look(picture, square)? else { continue };
+            // Once more, now that it's known where exactly the body is. Google's runner does so
+            // from one image of a video to the next.
+            let sum = |p: &Person| p.seen[11..29].iter().sum::<f32>();
+            let new = match self.look(picture, around)? {
+                Some((second, _)) if sum(&second) > sum(&first) => second,
+                _ => first,
+            };
             // Two squares can show the same person.
             let size = |p: &Person| (0..2).map(|i| p.points.iter().map(|q| q[i]).fold(f32::MIN, f32::max) - p.points.iter().map(|q| q[i]).fold(f32::MAX, f32::min)).fold(0.0, f32::max);
             let same = |old: &Person| {
@@ -252,8 +322,10 @@ impl People {
         if let Some(hands) = &self.hands {
             for p in &mut all {
                 p.hands = p.with_hands(picture, hands)?;
+                p.search_hands(picture, hands)?;
             }
         }
+        all.iter_mut().for_each(Person::tuck);
         if let Some(faces) = &self.faces {
             for p in &mut all {
                 p.mien = p.with_face(picture, faces)?;
@@ -300,7 +372,8 @@ impl People {
         Ok(squares)
     }
 
-    fn look(&self, picture: &RgbImage, square: Square) -> Result<Option<Person>> {
+    /// Also the square that this person would have.
+    fn look(&self, picture: &RgbImage, square: Square) -> Result<Option<(Person, Square)>> {
         if !square.side.is_finite() || square.side < 8.0 {
             return Ok(None);
         }
@@ -314,7 +387,11 @@ impl People {
             return Ok(None);
         }
         let (sin, cos) = square.turn.sin_cos();
-        Ok(Some(Person {
+        // Behind the 33 points are the middle of the hips and the circle around the body.
+        let [hips, top] = [33, 34].map(|i| square.out([flat.data[i * 5], flat.data[i * 5 + 1]].map(|v| v / ONE as f32)));
+        let (x, y) = (top[0] - hips[0], top[1] - hips[1]);
+        let around = Square { middle: hips, side: 2.5 * x.hypot(y), turn: x.atan2(-y) };
+        let person = Person {
             points: std::array::from_fn(|i| square.out(nearer([flat.data[i * 5], flat.data[i * 5 + 1]].map(|v| v / ONE as f32), i, &heat.data))),
             world: std::array::from_fn(|i| {
                 let [x, y, z] = [0, 1, 2].map(|k| world.data[i * 3 + k]);
@@ -323,7 +400,8 @@ impl People {
             seen: std::array::from_fn(|i| sure(flat.data[i * 5 + 3])),
             hands: [None, None],
             mien: None,
-        }))
+        };
+        Ok(Some((person, around)))
     }
 }
 

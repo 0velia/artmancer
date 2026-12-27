@@ -416,6 +416,13 @@ fn mannequins(scene: &Scene) -> Vec<(&Layer, Figure)> {
     all
 }
 
+/// The same, and people in pictures who become somebody else. Those have no figure.
+fn cast(scene: &Scene) -> Vec<(&Layer, Option<Figure>)> {
+    let mut all: Vec<_> = scene.layers.iter().filter(|l| l.shown && l.opacity > 0.0 && (l.figure.is_some() || l.is_recast())).map(|l| (l, l.figure)).collect();
+    all.sort_by(|a, b| a.0.place.at[0].total_cmp(&b.0.place.at[0]));
+    all
+}
+
 fn of_file<'a>(file: &Option<String>, refmods: &'a [RefMod]) -> Option<&'a RefMod> {
     refmods.iter().find(|r| Some(refmods::file_name(&r.file)) == *file)
 }
@@ -829,6 +836,10 @@ pub struct Studio {
     reading: Vec<Receiver<Read>>,
     opening: Option<Receiver<Opened>>,
     finder: Option<(u64, Masks)>,
+    /// Looks for the face, the hair and the skin in a picture whose person becomes another.
+    barer: Option<(u64, Masks)>,
+    /// Pictures in which nobody was found.
+    nobody: Vec<u64>,
     /// Paints what was behind something in the picture of a layer, and where.
     closing: Option<(u64, GrayImage, Fills)>,
     /// The last hole that was closed.
@@ -950,13 +961,19 @@ impl Studio {
     /// What is changed afterwards, one after the other.
     pub fn roles(&self, refmods: &[RefMod], loras: &[Lora]) -> Result<Vec<Role>, String> {
         let mut all = Vec::new();
-        for (i, (l, figure)) in mannequins(&self.scene).into_iter().enumerate() {
+        for (i, (l, figure)) in cast(&self.scene).into_iter().enumerate() {
             let (cast, wears) = (of_file(&l.cast, refmods), of_file(&l.wears, refmods));
             let get = |r: Option<&RefMod>, most, name: &str| r.map_or(Ok((Vec::new(), true)), |r| views(r, most, &format!("{i}-{name}")));
             let ((mut pictures, whole), (clothes, _)) = (get(cast, VIEWS, "who")?, get(wears, 1, "wears")?);
             let lora = l.lora.as_ref().and_then(|(file, strength)| Some((loras.iter().find(|o| o.file() == *file)?, *strength as f64)));
             if pictures.is_empty() && clothes.is_empty() && lora.is_none() {
                 continue;
+            }
+            if figure.is_none() && l.bare.is_none() && l.wears.is_none() {
+                return Err(match &self.barer {
+                    Some((_, f)) => format!("The person in {} is still being looked for: {}", l.name, f.words()),
+                    None => format!("No face, hair or skin was found in {}. Take its RefMod and LoRA away to blend it as it is.", l.name),
+                });
             }
             let own = l.who.trim().trim_end_matches('.');
             // Its trigger words are what a LoRA listens to.
@@ -967,6 +984,13 @@ impl Studio {
                 (f, _) if f.is_empty() => f,
                 (f, true) => f,
                 (f, false) => f + " It is this one, and not that of the other images.",
+            };
+            let Some(figure) = figure else {
+                let kept = if clothes.is_empty() { " The clothes stay exactly those of <image_1>, with the same folds, and the hands keep holding what they hold." } else { "" };
+                let look = if l.mien.trim().is_empty() { " The new face has the same expression and looks the same way as the face in <image_1>." } else { "" };
+                pictures.extend(clothes);
+                all.push(Role { words: words + kept + look + &face + front, pictures, lora: lora.map(|(l, strength)| (l.path.clone(), strength)), painted: Painted { mask: Mask(self.scene.around(l)), soft: 6.0, close: true, alone: true } });
+                continue;
             };
             let edge = cut_at(&self.scene, l, &figure).map_or(String::new(), |at| format!(" The lower edge of the image cuts this person off {at}, and that stays so: the feet and shoes can't be seen."));
             let words = words + &face + &edge + &behind(l, &figure, "The person") + front;
@@ -1363,6 +1387,7 @@ impl Studio {
         }
         self.table.tend(ctx);
         self.tend_finder(ctx);
+        self.tend_bare(ctx);
         self.tend_dressing(ctx);
         self.tend_closing(ctx);
         self.tend_poses(ctx);
@@ -1448,6 +1473,43 @@ impl Studio {
         }
     }
 
+    fn tend_bare(&mut self, ctx: &Context) {
+        if self.barer.is_none() {
+            let nobody = &self.nobody;
+            if let Some(l) = self.scene.layers.iter().find(|l| l.shown && l.is_recast() && l.bare.is_none() && !nobody.contains(&l.id)) {
+                self.barer = Some((l.id, Masks::start(ctx, vec![rgb(&l.picture)], Wanted::Skin, false)));
+            }
+        }
+        let Some((id, finder)) = &mut self.barer else { return };
+        let id = *id;
+        let (found, done) = finder.tend(ctx).unwrap_or_else(|e| {
+            self.problem = Some(e);
+            self.nobody.push(id);
+            (Vec::new(), true)
+        });
+        if done {
+            self.barer = None;
+        }
+        for (_, mask) in found {
+            match mask {
+                Ok(Some(mask)) => {
+                    // The mask fits only the picture that was looked at.
+                    if let Some(l) = self.scene.layer_mut(id).filter(|l| l.picture.dimensions() == mask.dimensions()) {
+                        l.bare = Some(Arc::new(mask));
+                    }
+                }
+                Ok(None) => {
+                    self.nobody.push(id);
+                    self.problem = Some("No face, hair or skin was found in this image, so nobody in it can become somebody else.".into());
+                }
+                Err(e) => {
+                    self.nobody.push(id);
+                    self.problem = Some(e);
+                }
+            }
+        }
+    }
+
     fn tend_poses(&mut self, ctx: &Context) {
         let Some((id, finder)) = &mut self.poses else { return };
         let id = *id;
@@ -1474,11 +1536,11 @@ impl Studio {
             if let Some(mien) = &people[0].mien {
                 l.mien = mien.words();
             }
-            return l.set_figure(Figure { pose: posed(&people[0]), around: 0.0, above: 0.0, ..old }, true);
+            return l.set_figure(posed(&old, &people[0]), true);
         }
         // The largest is in front.
         for p in people.iter().rev() {
-            let f = Figure { around: 0.0, ..Figure::new(posed(p)) };
+            let f = posed(&Figure::new(figure::pose(0).0), p);
             let name = self.next_mannequin();
             let new = self.scene.cover(id, name, f, &same_places(&f, p));
             if let (Some(l), Some(mien)) = (new.and_then(|id| self.scene.layer_mut(id)), &p.mien) {
@@ -2267,12 +2329,17 @@ impl Studio {
         let aside = self.scene.shot.is_some();
         let fits = self.scene.layer(l_id).is_some_and(|l| self.scene.is_finished(l));
         let grey = self.grey();
+        let (fresh, above) = (self.fresh, self.scene.layers.first().is_some_and(|l| l.id != l_id));
         let Some(l) = self.scene.layer_mut(l_id) else { return };
         let (mut render, mut renders) = (None, self.renders);
         egui::ScrollArea::vertical().id_salt("choices for a layer").auto_shrink([false, true]).show(ui, |ui| {
             (rough, photo) = figure_choices(ui, l, by, &mut self.cards, &mut self.problem);
             if l.figure.is_none() {
                 description(ui, l);
+            }
+            // Only for somebody on their own. In a new scene, the model puts everybody anew.
+            if l.is_picture() && !fresh && (l.cut.is_some() || above || l.is_recast()) {
+                becomes(ui, l, by);
             }
             if l.backdrop.is_some() {
                 places(ui, &mut l.who);
@@ -3179,6 +3246,9 @@ impl Studio {
             l.place.at = [w as f32 * 0.33, h as f32 - l.sides()[1] * l.place.scale / 2.0];
             self.cut_out(ctx, Wanted::People);
         }
+        if let (Some(l), "studio-recast") = (self.picked.and_then(|id| self.scene.layer_mut(id)), mode) {
+            l.cast = refmods::Shelf::new(store::home().join("user/refmods")).all.first().map(|r| refmods::file_name(&r.file));
+        }
         if mode == "studio-things" {
             // Something lies in front of a mannequin.
             let (pose, around) = figure::pose(0);
@@ -3514,6 +3584,26 @@ fn layer_choices(ui: &mut egui::Ui, l: &mut Layer) {
     slide(ui, "Soft edge", egui::Slider::new(&mut l.soft, 0.0..=100.0).max_decimals(0), "Lets its edge fade into what is below");
 }
 
+/// Whom a mannequin or somebody in a picture becomes.
+fn becomes(ui: &mut egui::Ui, l: &mut Layer, by: &Blend) {
+    let (refmods, picture) = (&by.refmods, l.is_picture());
+    let hint = if picture { "One of your characters, whom the person in this image becomes. Pose, clothes and hands stay as they are. That takes one more step after the blend. If either is a real person, ask them first." } else { "One of your characters, whom it becomes. That takes one more step after the blend. FLUX.2 Klein keeps the pose best, Qwen Image likes to turn the face to the viewer." };
+    refmod_choice(ui, "RefMod", Kind::Character, &mut l.cast, refmods, hint);
+    if l.wears.is_some() || refmods.iter().any(|r| r.kind == Kind::Clothing) {
+        refmod_choice(ui, "Wears", Kind::Clothing, &mut l.wears, refmods, if picture { "Other clothes, from one of your RefMods. None keeps those in the image." } else { "Clothes from one of your RefMods" });
+    }
+    let mut lora = l.lora.as_ref().map(|l| l.0.clone());
+    let all: Vec<_> = by.loras.iter().map(|l| (l.file(), l.name.as_str())).collect();
+    let hint = if picture { "A LoRA of a character, only for the person in this image. Its trigger words from Canvas come along, and pose and clothes stay. If either is a real person, ask them first." } else { "A LoRA of a character, only for this mannequin. Its trigger words from Canvas come along. That takes one more step after the blend." };
+    one_of(ui, "LoRA", &mut lora, &all, "LoRAs for the model you blend with appear here", hint);
+    if lora != l.lora.as_ref().map(|l| l.0.clone()) {
+        l.lora = lora.map(|file| (file, 1.0));
+    }
+    if let Some((_, strength)) = &mut l.lora {
+        slide(ui, "Strength", egui::Slider::new(strength, 0.0..=2.0).step_by(0.05).fixed_decimals(2).clamping(egui::SliderClamping::Never), "How strong the LoRA is. 1 is the usual strength.");
+    }
+}
+
 /// Who a mannequin is and what it does. Says whether it was drawn again, quickly.
 /// One of these, by the file it is kept in, or none.
 fn one_of(ui: &mut egui::Ui, name: &str, now: &mut Option<String>, all: &[(String, &str)], none: &str, hint: &str) {
@@ -3552,7 +3642,6 @@ fn refmod_choice(ui: &mut egui::Ui, name: &str, kind: Kind, now: &mut Option<Str
 /// Who a mannequin is and what it does. Says whether it was drawn again, quickly, and whether a
 /// photo was asked for.
 fn figure_choices(ui: &mut egui::Ui, l: &mut Layer, by: &Blend, cards: &mut Cards, problem: &mut Option<String>) -> (bool, bool) {
-    let refmods = &by.refmods;
     let Some(old) = l.figure else { return (false, false) };
     let mut f = old;
     let mut photo = false;
@@ -3572,19 +3661,7 @@ fn figure_choices(ui: &mut egui::Ui, l: &mut Layer, by: &Blend, cards: &mut Card
         let edit = egui::TextEdit::singleline(&mut l.mien).hint_text("smiling, eyes closed").desired_width(f32::INFINITY).margin(egui::Margin::symmetric(8, 6));
         ui.add(edit).on_hover_text("The expression. A pose from a photo fills this in, and you can change it. Empty leaves it to the model. The mannequin itself stays calm.");
     });
-    refmod_choice(ui, "RefMod", Kind::Character, &mut l.cast, refmods, "One of your characters, whom it becomes. That takes one more step after the blend. FLUX.2 Klein keeps the pose best, Qwen Image likes to turn the face to the viewer.");
-    if l.wears.is_some() || refmods.iter().any(|r| r.kind == Kind::Clothing) {
-        refmod_choice(ui, "Wears", Kind::Clothing, &mut l.wears, refmods, "Clothes from one of your RefMods");
-    }
-    let mut lora = l.lora.as_ref().map(|l| l.0.clone());
-    let all: Vec<_> = by.loras.iter().map(|l| (l.file(), l.name.as_str())).collect();
-    one_of(ui, "LoRA", &mut lora, &all, "LoRAs for the model you blend with appear here", "A LoRA of a character, only for this mannequin. Its trigger words from Canvas come along. That takes one more step after the blend.");
-    if lora != l.lora.as_ref().map(|l| l.0.clone()) {
-        l.lora = lora.map(|file| (file, 1.0));
-    }
-    if let Some((_, strength)) = &mut l.lora {
-        slide(ui, "Strength", egui::Slider::new(strength, 0.0..=2.0).step_by(0.05).fixed_decimals(2).clamping(egui::SliderClamping::Never), "How strong the LoRA is. 1 is the usual strength.");
-    }
+    becomes(ui, l, by);
     choice(ui, "Pose", |ui| {
         let name = cards.called(&f).unwrap_or("Your own").to_string();
         let button = dropdown(ui, &name, theme::TEXT).on_hover_text("Pose cards: choose one, or save this pose as one");
@@ -3639,8 +3716,9 @@ fn figure_choices(ui: &mut egui::Ui, l: &mut Layer, by: &Blend, cards: &mut Card
 }
 
 /// The pose of somebody in a picture, with their hands.
-fn posed(p: &Person) -> figure::Pose {
-    figure::copied(&p.body(), &p.seen, std::array::from_fn(|i| p.hands[i].as_ref().map(cutout::Hand::shape)))
+/// A figure that stands like this person, and has their proportions.
+fn posed(base: &Figure, p: &Person) -> Figure {
+    figure::copied(base, &p.body(), &p.points, &p.seen, std::array::from_fn(|i| p.hands[i].as_ref().map(cutout::Hand::shape)))
 }
 
 /// Places of the body that both have, on the figure and in the picture. Only what can be seen.
@@ -3891,6 +3969,28 @@ mod tests {
         assert!(feet > high, "{feet} {high}");
         let text = people(&s.scene, &[]);
         assert!(text.contains("cuts them off") && !text.contains("and shoes instead"), "{text}");
+    }
+
+    #[test]
+    fn people_in_pictures_become_somebody_else() {
+        let mut s = Studio::default();
+        let lora = Lora { path: "Old Knight.safetensors".into(), name: "Old Knight".into(), triggers: vec!["oldknight".into()] };
+        let id = s.scene.add("Ann".into(), RgbaImage::from_pixel(600, 900, image::Rgba([90, 120, 200, 255])));
+        assert!(s.roles(&[], std::slice::from_ref(&lora)).unwrap().is_empty());
+        s.scene.layer_mut(id).unwrap().lora = Some(("Old Knight.safetensors".into(), 0.8));
+        // It isn't known yet where the face is.
+        assert!(s.roles(&[], std::slice::from_ref(&lora)).is_err());
+        s.scene.layer_mut(id).unwrap().bare = Some(Arc::new(GrayImage::from_fn(600, 900, |_, y| image::Luma([if y < 400 { 255 } else { 0 }]))));
+        let roles = s.roles(&[], std::slice::from_ref(&lora)).unwrap();
+        assert!(roles.len() == 1 && roles[0].words.contains("oldknight") && roles[0].words.contains("The clothes stay exactly those of <image_1>"), "{}", roles[0].words);
+        // Only the upper part is painted.
+        let mask = &roles[0].painted.mask.0;
+        let at = |p: [f32; 2]| {
+            let [x, y] = s.scene.layer(id).unwrap().of_picture(p);
+            let k = mask.width() as f32 / s.scene.size.w as f32;
+            mask.get_pixel((x * k) as u32, (y * k) as u32).0[0]
+        };
+        assert_eq!((at([300.0, 350.0]), at([300.0, 550.0])), (255, 0));
     }
 
     #[test]
@@ -4334,7 +4434,8 @@ mod tests {
         for file in std::env::var("PHOTOS").unwrap().split(',') {
             let mut img = image::open(file).unwrap().into_rgb8();
             for (n, p) in people.find(&img).unwrap().iter().enumerate() {
-                let pose = posed(p);
+                let f = posed(&Figure::new(figure::pose(0).0), p);
+                let pose = f.pose;
                 println!("{file} {n}: {:?}", p.mien.as_ref().map(cutout::Mien::words));
                 println!("palms {:?}, wrists {:?}, left {:?}", pose.palms, pose.wrists, p.hands.each_ref().map(|h| h.as_ref().map(|h| h.left)));
                 let ends = |k: usize| p.points.iter().map(|q| q[k]).fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(v), b.max(v)));
@@ -4351,11 +4452,111 @@ mod tests {
                 let one = image::imageops::thumbnail(&one, (one.width() as f32 * k) as u32, (one.height() as f32 * k) as u32);
                 let mut out = image::RgbImage::from_pixel(2000, 1000, image::Rgb([60, 60, 66]));
                 image::imageops::replace(&mut out, &one, 0, 0);
-                let f = Figure { around: 0.0, ..Figure::new(pose) }.draw(true);
+                let f = f.draw(true);
                 for (x, y, c) in image::imageops::thumbnail(&f, 1000, 1000).enumerate_pixels().filter(|(_, _, c)| c.0[3] > 127) {
                     out.put_pixel(1000 + x, y, image::Rgb([c.0[0], c.0[1], c.0[2]]));
                 }
                 out.save(format!("/tmp/hands/{}-{n}.png", std::path::Path::new(file).file_stem().unwrap().to_string_lossy())).unwrap();
+            }
+        }
+    }
+
+    /// `MODELS=dir PHOTOS=a.jpg,b.jpg OUT=dir`: what of each person is painted anew, in red.
+    #[test]
+    #[ignore = "needs models and photos"]
+    fn what_becomes_somebody_else() {
+        let get = |n: &str| std::path::PathBuf::from(std::env::var(n).unwrap());
+        let model = cutout::Cutout::open(&get("MODELS").join("selfie.tflite")).unwrap();
+        for file in std::env::var("PHOTOS").unwrap().split(',') {
+            let photo = scene::at_most(image::open(file).unwrap().into_rgba8(), 1400);
+            let mut s = Studio::default();
+            (s.scene.size.w, s.scene.size.h) = photo.dimensions();
+            let id = s.scene.add("P".into(), photo.clone());
+            let bare = model.mask(&rgb(&photo), Wanted::Skin).unwrap().expect("somebody");
+            s.scene.layer_mut(id).unwrap().bare = Some(Arc::new(bare));
+            let mask = s.scene.around(s.scene.layer(id).unwrap());
+            let mut out = s.scene.flat();
+            let k = mask.width() as f32 / out.width() as f32;
+            for (x, y, p) in out.enumerate_pixels_mut() {
+                if mask.get_pixel(((x as f32 * k) as u32).min(mask.width() - 1), ((y as f32 * k) as u32).min(mask.height() - 1)).0[0] > 127 {
+                    p.0[0] = 255;
+                }
+            }
+            out.save(get("OUT").join(format!("{}-bare.png", std::path::Path::new(file).file_stem().unwrap().to_string_lossy()))).unwrap();
+        }
+    }
+
+    /// `MODELS=dir PHOTOS=a.jpg,b.jpg OUT=dir`: each photo whole and cut out in several ways, with
+    /// its mannequins over it, and how far their joints are from those that were found.
+    #[test]
+    #[ignore = "needs models and photos"]
+    fn mannequins_lie_over_photos() {
+        let models = std::path::PathBuf::from(std::env::var("MODELS").unwrap());
+        let out = std::path::PathBuf::from(std::env::var("OUT").unwrap());
+        let open = |f: &str| models.join(f);
+        let people = cutout::People::open(&open("pose_landmarker_heavy.task")).unwrap().with(cutout::Hands::open(&open("hand_landmarker.task")).unwrap(), cutout::Faces::open(&open("face_landmarker.task")).unwrap());
+        let things = std::env::var("CUT").ok().map(|f| cutout::Things::open(Path::new(&f)).unwrap());
+        for file in std::env::var("PHOTOS").unwrap().split(',') {
+            let photo = scene::at_most(image::open(file).unwrap().into_rgba8(), 1400);
+            let mut ways = vec![("whole", photo.clone())];
+            if let Some(things) = &things {
+                let mask = things.mask(&rgb(&photo)).unwrap().unwrap();
+                let clear = RgbaImage::from_fn(photo.width(), photo.height(), |x, y| {
+                    let [r, g, b, a] = photo.get_pixel(x, y).0;
+                    image::Rgba([r, g, b, (a as u32 * mask.get_pixel(x, y).0[0] as u32 / 255) as u8])
+                });
+                let on: Vec<_> = clear.enumerate_pixels().filter(|p| p.2.0[3] > 127).map(|p| (p.0, p.1)).collect();
+                let (l, r) = (on.iter().map(|p| p.0).min().unwrap(), on.iter().map(|p| p.0).max().unwrap());
+                let (t, b) = (on.iter().map(|p| p.1).min().unwrap(), on.iter().map(|p| p.1).max().unwrap());
+                let tight = image::imageops::crop_imm(&clear, l, t, r - l + 1, b - t + 1).to_image();
+                ways.extend([("clear", clear), ("tight", tight)]);
+            }
+            let name = std::path::Path::new(file).file_stem().unwrap().to_string_lossy().into_owned();
+            let mut first: Option<figure::Pose> = None;
+            for (way, img) in &ways {
+                let mut s = Studio::default();
+                (s.scene.size.w, s.scene.size.h) = img.dimensions();
+                let id = s.scene.add("P".into(), img.clone());
+                let found = people.find(&rgb(img)).unwrap();
+                if found.is_empty() {
+                    println!("{name} {way}: nobody");
+                    continue;
+                }
+                s.take_poses(id, &found);
+                let l = s.scene.layers.iter().rfind(|l| l.figure.is_some()).unwrap();
+                let (f, p) = (l.figure.unwrap(), &found[0]);
+                let photo_layer = s.scene.layer(id).unwrap();
+                let high = p.points.iter().map(|q| q[1]).fold(f32::MIN, f32::max) - p.points.iter().map(|q| q[1]).fold(f32::MAX, f32::min);
+                let high = high * photo_layer.place.scale;
+                let all = [("sh", Joint::Shoulder as fn(usize) -> Joint, 11), ("el", Joint::Elbow, 13), ("ha", Joint::Hand, 15), ("kn", Joint::Knee, 25), ("fo", Joint::Foot, 27)];
+                let off: Vec<String> = all.iter().flat_map(|(n, j, k)| [0, 1].map(|i| {
+                    let (a, b) = (l.of_picture(f.joint(j(i))), photo_layer.of_picture(p.points[k + i]));
+                    format!("{n}{i} {:.0}{}", 100.0 * (a[0] - b[0]).hypot(a[1] - b[1]) / high, if p.seen[k + i] > 0.5 { "" } else { "?" })
+                })).collect();
+                let turned = first.as_ref().map(|o| {
+                    let angle = |a: [f32; 3], b: [f32; 3]| (0..3).map(|k| a[k] * b[k]).sum::<f32>().clamp(-1.0, 1.0).acos().to_degrees().round();
+                    let (a, b) = (&f.pose, o);
+                    format!("{:?} legs {:?} chest {} face {}", [0, 1].map(|i| [0, 1].map(|k| angle(a.arms[i][k], b.arms[i][k]))), [0, 1].map(|i| [0, 1].map(|k| angle(a.legs[i][k], b.legs[i][k]))), angle(a.chest_to, b.chest_to), angle(a.face, b.face))
+                });
+                println!("{name} {way}: {} people, % of height off: {}; against whole, degrees: {turned:?}", found.len(), off.join(" "));
+                first = first.or(Some(f.pose));
+                // At the left what was found, at the right the mannequin over it.
+                let mut left = rgb(img);
+                for (i, q) in p.points.iter().enumerate().skip(11) {
+                    dot_at(&mut left, *q, img.height() as f32 / if p.seen[i] > 0.5 { 160.0 } else { 400.0 }, if i % 2 == 1 { [255, 60, 60] } else { [60, 160, 255] });
+                }
+                for q in p.hands.iter().flatten().flat_map(|h| h.points) {
+                    dot_at(&mut left, q, img.height() as f32 / 500.0, [60, 255, 60]);
+                }
+                let right = s.scene.flat();
+                let left = image::imageops::thumbnail(&left, 900 * left.width() / left.height(), 900);
+                let right = image::imageops::thumbnail(&right, 900 * right.width() / right.height(), 900);
+                let mut both = image::RgbImage::new(left.width() + right.width(), 900);
+                image::imageops::replace(&mut both, &left, 0, 0);
+                image::imageops::replace(&mut both, &right, left.width() as i64, 0);
+                both.save(out.join(format!("{name}-{way}.png"))).unwrap();
+                println!("  {:.2?}", f.sizes);
+                println!("  seen {:?}, hands {:?}", [11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28].map(|i| (p.seen[i] * 100.0) as i32), p.hands.each_ref().map(|h| h.is_some()));
             }
         }
     }

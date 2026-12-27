@@ -57,6 +57,8 @@ pub struct Layer {
     pub wears: Option<String>,
     /// The file of a LoRA that knows this character, and how strong it is.
     pub lora: Option<(String, f32)>,
+    /// Where the face, the hair and the skin of somebody in a picture are, once it was looked for.
+    pub bare: Option<Arc<GrayImage>>,
     pub shown: bool,
     /// Nothing on the canvas moves, turns, poses or deletes it, and clicks go through it.
     pub locked: bool,
@@ -151,6 +153,11 @@ impl Layer {
         self.paint.is_some() && self.ground.is_none_or(|g| g == Ground::Solid)
     }
 
+    /// Whether somebody in a picture becomes somebody else.
+    pub fn is_recast(&self) -> bool {
+        self.is_picture() && !self.is_blank() && (self.cast.is_some() || self.wears.is_some() || self.lora.is_some())
+    }
+
     /// Whether it's a picture of the user's, and not something drawn from numbers.
     pub fn is_picture(&self) -> bool {
         self.figure.is_none() && self.solid.is_none() && self.ground.is_none()
@@ -174,13 +181,22 @@ impl Layer {
 
     /// Whether something of it can be seen here.
     pub fn is_at(&self, point: [f32; 2]) -> bool {
+        self.pixel_at(point).is_some()
+    }
+
+    /// Whether the face, the hair or the skin of the one in this picture is here.
+    fn is_bare_at(&self, point: [f32; 2]) -> bool {
+        self.pixel_at(point).zip(self.bare.as_ref()).is_some_and(|((x, y), b)| b.get_pixel(x, y).0[0] > 100)
+    }
+
+    fn pixel_at(&self, point: [f32; 2]) -> Option<(u32, u32)> {
         let ([x, y], [w, h]) = (self.place.back(point), self.sides());
         let (x, y) = (x + w / 2.0, y + h / 2.0);
         if x < 0.0 || y < 0.0 || x >= w || y >= h {
-            return false;
+            return None;
         }
         let (x, y) = (x as u32 + self.frame[0], y as u32 + self.frame[1]);
-        self.picture.get_pixel(x, y).0[3] > 40 && self.cut.as_ref().is_none_or(|c| c.get_pixel(x, y).0[0] > 40)
+        (self.picture.get_pixel(x, y).0[3] > 40 && self.cut.as_ref().is_none_or(|c| c.get_pixel(x, y).0[0] > 40)).then_some((x, y))
     }
 
     pub fn resize(&mut self, scale: f32) {
@@ -260,6 +276,7 @@ impl Layer {
             p.0[..3].copy_from_slice(&n.0);
         }
         self.picture = Arc::new(picture);
+        self.bare = None;
     }
 
     /// For a model to look at: only what can be seen. Behind it is this small picture, so large
@@ -435,7 +452,7 @@ impl Scene {
             mien: String::new(),
             cast: None,
             wears: None,
-            lora: None,
+            lora: None, bare: None,
             shown: true,
             locked: false,
             opacity: 1.0,
@@ -875,11 +892,14 @@ impl Scene {
     /// White where this layer is, and a little around it: room for hair and a coat.
     /// What lies in front of it stays as it is.
     pub fn around(&self, l: &Layer) -> GrayImage {
+        // What somebody in a picture wears stays, if nothing else was chosen.
+        let bare = l.is_picture() && l.bare.is_some() && l.wears.is_none();
         let mut mask = Mask::new(self.size).0;
         let w = mask.width();
         let step = self.size.w as f32 / w as f32;
         for (x, y, p) in mask.enumerate_pixels_mut() {
-            if l.is_at([(x as f32 + 0.5) * step, (y as f32 + 0.5) * step]) {
+            let at = [(x as f32 + 0.5) * step, (y as f32 + 0.5) * step];
+            if if bare { l.is_bare_at(at) } else { l.is_at(at) } {
                 p.0 = [255];
             }
         }
@@ -887,10 +907,15 @@ impl Scene {
         let long = across.max(down) * l.place.scale / step;
         // Between the legs and below the arms, too, or a long coat would have a bite in its hem.
         let gap = (long * 0.06).round() as i64;
-        let mut out = grown(&mask, (long * 0.055).round() as i64 + gap);
-        image::imageops::invert(&mut out);
-        out = grown(&out, gap);
-        image::imageops::invert(&mut out);
+        let mut out = if bare {
+            grown(&mask, (long * 0.02).round() as i64)
+        } else {
+            let mut out = grown(&mask, (long * 0.055).round() as i64 + gap);
+            image::imageops::invert(&mut out);
+            out = grown(&out, gap);
+            image::imageops::invert(&mut out);
+            out
+        };
         let above: Vec<&Layer> = self.layers.iter().skip_while(|o| o.id != l.id).skip(1).filter(|o| o.shown && o.opacity > 0.5).collect();
         if !above.is_empty() {
             let front = GrayImage::from_fn(w, mask.height(), |x, y| {
@@ -1114,7 +1139,7 @@ impl Scene {
             }
             let id = scene.new_id();
             let (opacity, soft) = (l.opacity.clamp(0.0, 1.0), l.soft.clamp(0.0, 100.0));
-            scene.layers.push(Layer { id, name: l.name, picture: Arc::new(picture), cut: cut.map(Arc::new), frame, place: l.place, figure: l.figure, stand: l.stand, solid: l.solid, ground: l.ground, paint, skin, made: None, leans: l.leans, backdrop: l.backdrop, who: l.who, mien: l.mien, cast: l.cast, wears: l.wears, lora: l.lora.filter(|l| l.1.is_finite()), shown: l.shown, locked: l.locked, opacity, soft });
+            scene.layers.push(Layer { id, name: l.name, picture: Arc::new(picture), cut: cut.map(Arc::new), frame, place: l.place, figure: l.figure, stand: l.stand, solid: l.solid, ground: l.ground, paint, skin, made: None, leans: l.leans, backdrop: l.backdrop, who: l.who, mien: l.mien, cast: l.cast, wears: l.wears, lora: l.lora.filter(|l| l.1.is_finite()), bare: None, shown: l.shown, locked: l.locked, opacity, soft });
         }
         scene.arrange(true);
         Ok(scene)
