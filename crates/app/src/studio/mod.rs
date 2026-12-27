@@ -401,6 +401,8 @@ pub struct Studio {
     grab: Option<Grab>,
     /// The corners that were clicked so far, for a piece of ground or a wall.
     pen: Option<(Form, Vec<[f32; 2]>)>,
+    /// The pointer moves the camera, around this place.
+    camera: Option<[f32; 3]>,
     /// The joint under the pointer.
     over: Option<Joint>,
     /// This mannequin was only drawn quickly while it moved.
@@ -679,7 +681,7 @@ impl Studio {
         self.settled = scene;
         self.file = file;
         (self.before, self.after) = (Vec::new(), Vec::new());
-        (self.picked, self.grab, self.naming, self.made, self.finder, self.poses, self.pen) = (None, None, None, None, None, None, None);
+        (self.picked, self.grab, self.naming, self.made, self.finder, self.poses, self.pen, self.camera) = (None, None, None, None, None, None, None, None);
         (self.zoom, self.offset) = (None, Vec2::ZERO);
         self.looks.clear();
     }
@@ -819,8 +821,8 @@ impl Studio {
             }
         }
         self.scene.arrange(!ctx.input(|i| i.pointer.any_down()));
-        if !ctx.input(|i| i.pointer.any_down()) && self.naming.is_none() && !self.scene.same(&self.settled) {
-            self.before.push(std::mem::replace(&mut self.settled, self.scene.clone()));
+        if !ctx.input(|i| i.pointer.any_down()) && self.naming.is_none() && !self.scene.as_shot().same(&self.settled) {
+            self.before.push(std::mem::replace(&mut self.settled, self.scene.as_shot()));
             if self.before.len() > BACK {
                 self.before.remove(0);
             }
@@ -852,18 +854,26 @@ impl Studio {
     fn undo(&mut self, forth: bool) {
         let (from, to) = if forth { (&mut self.after, &mut self.before) } else { (&mut self.before, &mut self.after) };
         if let Some(s) = from.pop() {
+            // Whoever looks around goes on doing so.
+            let view = self.scene.back_to_shot();
             to.push(std::mem::replace(&mut self.scene, s));
             // No id may be used again.
             self.scene.follow(&self.settled);
             self.settled = self.scene.clone();
+            if let Some(view) = view {
+                self.scene.look(view);
+            }
             self.changed = Some(Instant::now());
             self.made = None;
         }
     }
 
     fn with_words(&self) -> Scene {
-        let mut scene = self.scene.clone();
+        let mut scene = self.scene.as_shot();
         scene.words = self.words.clone();
+        if self.scene.shot.is_some() {
+            scene.arrange(false);
+        }
         scene
     }
 
@@ -1144,6 +1154,9 @@ impl Studio {
             }
             return;
         }
+        if self.camera.is_some() && pressed(Modifiers::NONE, Key::Escape) {
+            self.camera = None;
+        }
         let Some(id) = self.picked else { return };
         if pressed(Modifiers::COMMAND, Key::D) {
             self.picked = self.scene.copy(id);
@@ -1180,6 +1193,9 @@ impl Studio {
                 self.scene.put_new_on_ground(id, count);
             }
             self.picked = Some(id);
+        }
+        if tool(ui, &icons::CAMERA, "Camera", "Go around the scene, nearer or aside. Only the camera moves. The one that makes the image waits until you say so.", self.made.is_none() && !self.scene.layers.is_empty()).clicked() {
+            self.camera = if self.camera.is_some() { None } else { Some(self.start_camera()) };
         }
         let set = tool(ui, &icons::GROUND, "Ground", "A ground, walls and shapes in 3D. Mannequins stand on them, and throw shadows.", self.made.is_none());
         if self.made.is_none() {
@@ -1487,6 +1503,99 @@ impl Studio {
         }
     }
 
+    /// What the camera goes around. Without a ground there is nothing to go around yet.
+    fn start_camera(&mut self) -> [f32; 3] {
+        if !self.scene.has_set() {
+            let floating: Vec<u64> = self.scene.layers.iter().filter(|l| l.figure.is_some()).map(|l| l.id).collect();
+            self.scene.add_ground();
+            for id in floating {
+                self.scene.put_on_ground(id);
+            }
+        }
+        (self.pen, self.grab) = (None, None);
+        let stand = self.picked.and_then(|id| self.scene.layer(id)).and_then(|l| l.stand);
+        stand.map_or(self.scene.center().0, |s| [s.at[0], 0.9, -s.at[1]])
+    }
+
+    /// The pointer moves the camera.
+    fn move_camera(&mut self, ui: &egui::Ui, r: &egui::Response, point: [f32; 2], zoom: f32) {
+        let Some(place) = &mut self.camera else { return };
+        ui.set_cursor_icon(if r.dragged() { CursorIcon::Grabbing } else { CursorIcon::Grab });
+        let (by, shift) = (r.drag_delta(), ui.input(|i| i.modifiers.shift));
+        let eye = self.scene.eye;
+        let mut new = eye;
+        if by != Vec2::ZERO {
+            if shift || !r.dragged_by(PointerButton::Primary) {
+                let (moved, far) = eye.aside([by.x / zoom, by.y / zoom], *place);
+                new = moved;
+                *place = [place[0] + far[0], place[1] + far[1], place[2] + far[2]];
+            } else {
+                new = eye.orbit(*place, by.x * 0.35, by.y * 0.25);
+            }
+        }
+        if r.contains_pointer() {
+            let turned = ui.input(|i| i.smooth_scroll_delta().y / 300.0 + i.zoom_delta().ln());
+            if turned != 0.0 {
+                new = new.nearer(*place, turned.exp());
+            }
+        }
+        if new != eye {
+            self.scene.look(new);
+        } else if r.clicked() {
+            // From now on around this.
+            self.picked = self.scene.at(point);
+            if let Some(s) = self.picked.and_then(|id| self.scene.layer(id)).and_then(|l| l.stand) {
+                *place = [s.at[0], 0.9, -s.at[1]];
+            }
+        }
+    }
+
+    /// The buttons of the camera, over the lower edge of the stage.
+    fn camera_bar(&mut self, ui: &mut egui::Ui, area: Rect) {
+        let looks = self.scene.shot.is_some();
+        if self.camera.is_none() && !looks {
+            return;
+        }
+        let size = Vec2::new(if looks { 452.0 } else { 190.0 }, 42.0);
+        let bar = Rect::from_center_size(Pos2::new(area.center().x, area.bottom() - 34.0), size);
+        ui.painter().rect_filled(bar, 0.0, Color32::from_black_alpha(215));
+        let (mut view, mut keep, mut back) = (None, false, false);
+        ui.scope_builder(UiBuilder::new().id_salt("camera").max_rect(bar.shrink(6.0)).layout(Layout::left_to_right(Align::Center)), |ui| {
+            for (name, hint, turn, tilt) in [("Front", "From the front, as a new scene is seen", 0.0, 0.0), ("Side", "From the right side", 90.0, 0.0), ("Top", "From above: the best view to put things in their places", 0.0, 89.9)] {
+                if ui.button(name).on_hover_text(hint).clicked() {
+                    view = Some((turn, tilt));
+                }
+            }
+            if looks {
+                ui.separator();
+                keep = ui.button("Use this view").on_hover_text("The image is made from here. A background photo keeps the angle it was taken from, so hide it or use New scene.").clicked();
+                back = ui.button("Back to the shot").on_hover_text("To the camera that makes the image, as you left it").clicked();
+            }
+        });
+        if let Some((turn, tilt)) = view {
+            let (middle, wide) = self.scene.center();
+            let (w, h) = (self.scene.size.w as f32, self.scene.size.h as f32);
+            let far = (2.3 * wide * self.scene.eye.lens / w.min(h)).max(3.0);
+            self.scene.look(self.scene.eye.looking(middle, far, turn, tilt, [w, h]));
+            if self.camera.is_some() {
+                self.camera = Some(middle);
+            }
+        }
+        if keep {
+            (self.scene.shot, self.camera) = (None, None);
+        }
+        if back {
+            self.shot();
+        }
+    }
+
+    /// Sees the scene as the image will be.
+    pub fn shot(&mut self) {
+        self.scene.back_to_shot();
+        self.scene.arrange(true);
+        self.camera = None;
+    }
+
     fn stage(&mut self, ui: &mut egui::Ui, area: Rect, making: Making) {
         self.follow_looks(&ui.ctx().clone());
         ui.painter().rect_filled(area, 0.0, Color32::from_black_alpha(150));
@@ -1494,7 +1603,7 @@ impl Studio {
         let whole = fit(size, area.shrink(18.0));
         let least = whole.width() / size.x;
         let r = ui.interact(area, egui::Id::unique("stage"), Sense::click_and_drag());
-        if let Some(at) = r.hover_pos().filter(|_| making.is_none()) {
+        if let Some(at) = r.hover_pos().filter(|_| making.is_none() && self.camera.is_none()) {
             let turned = ui.input(|i| i.smooth_scroll_delta().y / 300.0 + i.zoom_delta().ln());
             if turned != 0.0 {
                 let old = self.zoom.unwrap_or(least);
@@ -1508,7 +1617,7 @@ impl Studio {
         if self.zoom.is_none() {
             self.offset = Vec2::ZERO;
         }
-        if r.dragged_by(PointerButton::Middle) || r.dragged_by(PointerButton::Secondary) {
+        if self.camera.is_none() && (r.dragged_by(PointerButton::Middle) || r.dragged_by(PointerButton::Secondary)) {
             self.offset += r.drag_delta();
         }
         let zoom = self.zoom.unwrap_or(least);
@@ -1541,7 +1650,9 @@ impl Studio {
             inside.rect_filled(canvas, 0.0, Color32::from_gray(scene::BACK));
         }
         for l in self.scene.layers.iter().filter(|l| l.shown) {
-            draw(&inside, l, 1.0);
+            // What is flat has only one side.
+            let flat = self.scene.shot.is_some() && l.stand.is_none() && l.ground.is_none();
+            draw(&inside, l, if flat { 0.07 } else { 1.0 });
         }
         if let Some(making) = making {
             inside.rect_filled(canvas, 0.0, Color32::from_black_alpha(130));
@@ -1555,6 +1666,17 @@ impl Studio {
             p.galley(around.min + Vec2::new(10.0, 5.0), text, theme::TEXT);
         }
 
+        if self.camera.is_some() {
+            if let Some(at) = ui.ctx().pointer_latest_pos() {
+                self.move_camera(ui, &r, to_scene(at), zoom);
+            }
+            let text = p.layout_no_wrap("Drag to go around. Shift and drag to go aside, wheel to go nearer. Click on something to go around it.".into(), FontId::proportional(14.0), theme::TEXT);
+            let around = Rect::from_min_size(canvas.min.max(area.min), text.size() + Vec2::new(20.0, 10.0));
+            p.rect_filled(around, 0.0, Color32::from_black_alpha(200));
+            p.galley(around.min + Vec2::new(10.0, 5.0), text, theme::TEXT);
+            return self.camera_bar(ui, canvas.intersect(area));
+        }
+        self.camera_bar(ui, canvas.intersect(area));
         if let Some((form, _)) = &self.pen {
             let text = format!("Click four corners of {}. Hold Shift for more, then click the first one again. Esc stops.", if *form == Form::Area { "it on the ground" } else { "the wall" });
             let text = p.layout_no_wrap(text, FontId::proportional(14.0), theme::TEXT);
@@ -1566,7 +1688,7 @@ impl Studio {
         self.hold(ui, &r, to_scene, zoom);
         if self.picked.and_then(|id| self.scene.layer(id)).is_some_and(|l| l.ground.is_some()) {
             // Its horizon can be dragged.
-            let y = to_screen([0.0, self.scene.eye.horizon]).y;
+            let y = to_screen([0.0, self.scene.eye.skyline()]).y;
             p.line_segment([Pos2::new(canvas.left(), y), Pos2::new(canvas.right(), y)], Stroke::new(1.5, theme::YELLOW));
             let spot = Rect::from_center_size(Pos2::new(canvas.center().x, y), Vec2::splat(11.0));
             p.rect_filled(spot, 0.0, theme::INK);
@@ -1671,7 +1793,7 @@ impl Studio {
                 if let Some(n) = vertex {
                     Some(Part::Vertex(n))
                 } else if l.ground.is_some() {
-                    ((self.scene.eye.horizon - point[1]).abs() * zoom < NEAR).then_some(Part::Horizon)
+                    ((self.scene.eye.skyline() - point[1]).abs() * zoom < NEAR).then_some(Part::Horizon)
                 } else if let Some((_, j)) = joint {
                     Some(Part::Joint(j))
                 } else if near([handle.x, handle.y]) {
@@ -1713,7 +1835,8 @@ impl Studio {
             Part::Horizon => {
                 if far {
                     let high = self.scene.size.h as f32;
-                    self.scene.eye.horizon = point[1].clamp(-high, high * 0.99);
+                    let eye = &mut self.scene.eye;
+                    eye.horizon += point[1].clamp(-high, high * 0.99) - eye.skyline();
                 }
                 return;
             }
@@ -1898,7 +2021,7 @@ impl Studio {
                 painter.demo_click(ctx, [0.5, 0.6]);
             }
         }
-        if mode == "studio-set" || mode == "studio-styles" || mode == "studio-ground" || mode == "studio-pen" {
+        if mode.starts_with("studio-set") || mode == "studio-styles" || mode == "studio-ground" || mode == "studio-pen" {
             let name = |s: &mut Scene, id: u64, who: &str| {
                 if let Some(l) = s.layer_mut(id) {
                     l.who = who.into();
@@ -1922,6 +2045,18 @@ impl Studio {
             match mode {
                 "studio-ground" => self.picked = Some(ground),
                 "studio-pen" => self.pen = Some((Form::Panel, vec![[200.0, 420.0], [620.0, 560.0], [620.0, 860.0]])),
+                _ => {}
+            }
+            let (middle, wide) = self.scene.center();
+            match mode {
+                "studio-set-around" => {
+                    self.camera = Some(middle);
+                    self.scene.look(self.scene.eye.orbit(middle, 55.0, 22.0));
+                }
+                "studio-set-top" => {
+                    self.camera = Some(middle);
+                    self.scene.look(self.scene.eye.looking(middle, 2.3 * wide * self.scene.eye.lens / h, 0.0, 89.9, [self.scene.size.w as f32, h]));
+                }
                 _ => {}
             }
             self.scene.arrange(true);
@@ -2020,13 +2155,18 @@ fn solid_choices(ui: &mut egui::Ui, l: &mut Layer, eye: &mut Eye) {
     if size != solid.size {
         solid.resize(size);
     }
-    slide(ui, "Turn", egui::Slider::new(&mut solid.turn, -180.0..=180.0).suffix("°").max_decimals(0), "Turns it on the ground");
+    // The slider alone would round it, even when nobody touches it.
+    let mut turn = solid.turn.round();
+    slide(ui, "Turn", egui::Slider::new(&mut turn, -180.0..=180.0).suffix("°").max_decimals(0), "Turns it on the ground");
+    if turn != solid.turn.round() {
+        solid.turn = turn;
+    }
     slide(ui, "Lift", egui::Slider::new(&mut stand.up, 0.0..=5.0).suffix(" m").max_decimals(2), "How high it hangs above the ground");
     if solid.form == Form::Area && solid.outline.is_some_and(|o| o.corners().len() == 4) {
         ui.add_space(6.0);
         let block = Block { solid: *solid, at: stand.at, up: 0.0 };
         let pixels = block.corners(eye);
-        let new = eye.of_rectangle(&pixels);
+        let new = eye.of_rectangle(&pixels).filter(|_| eye.is_level());
         let hint = "Is it a rectangle in real life, like a tile, a carpet or a door mat? Then this finds the horizon and the lens of your picture.";
         if ui.add_enabled(new.is_some(), egui::Button::new("Fit the ground to it")).on_hover_text(hint).on_disabled_hover_text("No level camera sees a rectangle like that").clicked() {
             if let Some(new) = new {
@@ -2168,7 +2308,12 @@ fn figure_choices(ui: &mut egui::Ui, l: &mut Layer, by: &Blend, cards: &mut Card
             });
         });
     }
-    slide(ui, "Turn", egui::Slider::new(&mut f.around, -180.0..=180.0).suffix("°").max_decimals(0), "Turns the figure around");
+    // The slider alone would round it, even when nobody touches it.
+    let mut turn = f.around.round();
+    slide(ui, "Turn", egui::Slider::new(&mut turn, -180.0..=180.0).suffix("°").max_decimals(0), "Turns the figure around");
+    if turn != f.around.round() {
+        f.around = turn;
+    }
     // On the ground, that follows from where it stands.
     if l.stand.is_none() {
         slide(ui, "Above", egui::Slider::new(&mut f.above, -80.0..=80.0).suffix("°").max_decimals(0), "Seen from above, or from below");
@@ -2532,5 +2677,24 @@ mod tests {
         assert!((now[0] - to[0]).hypot(now[1] - to[1]) < 8.0, "{now:?} is not {to:?}");
         assert!((still[0] - hips[0]).hypot(still[1] - hips[1]) < 1.0);
         assert_eq!((s.before.len(), s.rough), (steps + 1, None));
+        // The camera goes around it, which is no step to go back, and the shot stays.
+        s.camera = Some(s.start_camera());
+        frame(&mut s, vec![]);
+        let (eye, steps, stand) = (s.scene.eye, s.before.len(), s.scene.layer(who).unwrap().stand);
+        assert!(stand.is_some());
+        drag(&mut s, [300.0, 300.0], [700.0, 420.0]);
+        assert!(s.scene.shot == Some(eye) && s.scene.eye != eye && s.scene.eye.tilt > 1.0);
+        assert_eq!((s.before.len(), s.scene.layer(who).unwrap().stand), (steps, stand));
+        // From there it can still be put elsewhere, and that is a step.
+        s.camera = None;
+        let hips = place(&s, Joint::Hips);
+        let l = s.scene.layer(who).unwrap().clone();
+        s.scene.move_by(&l, [hips[0] - 700.0, 60.0]);
+        frame(&mut s, vec![]);
+        assert!(s.before.len() == steps + 1 && s.scene.layer(who).unwrap().stand != stand);
+        s.undo(false);
+        assert!(s.scene.shot.is_some() && s.scene.layer(who).unwrap().stand == stand);
+        s.shot();
+        assert!(s.scene.shot.is_none() && s.scene.eye == eye);
     }
 }

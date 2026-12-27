@@ -5,7 +5,7 @@ use super::{Figure, V, add, body, cross, dot, draw::Lamp, len, mix, mul, sub, un
 use image::RgbaImage;
 use serde::{Deserialize, Serialize};
 
-/// From where a scene is seen: straight ahead, so that whatever is upright stays upright.
+/// From where a scene is seen. Usually straight ahead, so that whatever is upright stays upright.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Eye {
     /// In pixels of the picture: what is straight ahead, and as high as the eye.
@@ -15,6 +15,14 @@ pub struct Eye {
     pub lens: f32,
     /// How high the eye is above the ground, in metres.
     pub high: f32,
+    /// Where it stands: to the right, and further into the scene, in metres.
+    #[serde(default)]
+    pub at: [f32; 2],
+    /// Turned to the left, and looking down, in degrees.
+    #[serde(default)]
+    pub turn: f32,
+    #[serde(default)]
+    pub tilt: f32,
 }
 
 /// Nobody stands nearer or further away than this.
@@ -24,24 +32,101 @@ const LAST: f32 = 60.0;
 impl Eye {
     /// Where a place in the world is seen.
     pub fn see(&self, p: V) -> [f32; 2] {
-        let k = self.lens / (-p[2]).max(0.05);
-        [self.middle + p[0] * k, self.horizon + (self.high - p[1]) * k]
+        let q = self.inside(sub(p, self.at()));
+        let k = self.lens / (-q[2]).max(0.05);
+        [self.middle + q[0] * k, self.horizon - q[1] * k]
     }
 
-    fn at(&self) -> V {
-        [0.0, self.high, 0.0]
+    pub fn at(&self) -> V {
+        [self.at[0], self.high, -self.at[1]]
+    }
+
+    /// A direction as the eye has it, and back into the world.
+    fn inside(&self, v: V) -> V {
+        let v = round(v, -self.turn);
+        let (s, c) = self.tilt.to_radians().sin_cos();
+        [v[0], v[1] * c - v[2] * s, v[2] * c + v[1] * s]
+    }
+    fn outside(&self, v: V) -> V {
+        let (s, c) = self.tilt.to_radians().sin_cos();
+        round([v[0], v[1] * c + v[2] * s, v[2] * c - v[1] * s], self.turn)
+    }
+
+    /// How far in front of the eye a place is.
+    fn far(&self, p: V) -> f32 {
+        -self.inside(sub(p, self.at()))[2]
+    }
+
+    /// Whether it looks straight ahead, as for a photo with a ground.
+    pub fn is_level(&self) -> bool {
+        self.tilt.abs() < 0.01
+    }
+
+    /// Where the ground ends in the picture.
+    pub fn skyline(&self) -> f32 {
+        self.horizon - self.lens * self.tilt.clamp(-89.0, 89.0).to_radians().tan()
+    }
+
+    /// Goes around a place, which stays where it is in the picture.
+    pub fn orbit(&self, around: V, turn: f32, tilt: f32) -> Self {
+        let from = self.inside(sub(around, self.at()));
+        let new = Self { turn: (self.turn + turn + 540.0).rem_euclid(360.0) - 180.0, tilt: (self.tilt + tilt).clamp(-30.0, 89.9), ..*self };
+        let new = new.placed(sub(around, new.outside(from)));
+        // Not from below the ground.
+        if new.high < 0.1 && new.high < self.high { Self { turn: new.turn, ..*self }.placed(sub(around, Self { turn: new.turn, ..*self }.outside(from))) } else { new }
+    }
+
+    /// Goes nearer to a place, or away from it.
+    pub fn nearer(&self, to: V, times: f32) -> Self {
+        let from = sub(to, self.at());
+        let far = len(from).max(0.01);
+        let new = self.placed(sub(to, mul(from, (far / times).clamp(0.7, 80.0) / far)));
+        if new.high < 0.1 { *self } else { new }
+    }
+
+    /// Goes aside, by so many pixels at the distance of a place. Then how far that was.
+    pub fn aside(&self, [x, y]: [f32; 2], place: V) -> (Self, V) {
+        let k = self.far(place).max(0.5) / self.lens;
+        let mut by = self.outside([-x * k, y * k, 0.0]);
+        by[1] = by[1].max(0.1 - self.high);
+        (self.placed(add(self.at(), by)), by)
+    }
+
+    fn placed(&self, at: V) -> Self {
+        Self { at: [at[0], -at[2]], high: at[1], ..*self }
+    }
+
+    /// Looks at this place from so far away, with the place in the middle of a picture this large.
+    pub fn looking(&self, to: V, far: f32, turn: f32, tilt: f32, [w, h]: [f32; 2]) -> Self {
+        let new = Self { turn, tilt, ..*self };
+        let from = [(w / 2.0 - self.middle) / self.lens * far, (self.horizon - h / 2.0) / self.lens * far, -far];
+        let at = sub(to, new.outside(from));
+        new.placed([at[0], at[1].max(0.1), at[2]])
+    }
+
+    /// The way from the eye to a place on the ground plan, as an angle.
+    pub fn bearing(&self, at: [f32; 2]) -> f32 {
+        let (x, far) = (at[0] - self.at[0], at[1] - self.at[1]);
+        if x.hypot(far) < 1e-3 { self.turn } else { (-x).atan2(far).to_degrees() }
     }
 
     /// The way from the eye through a pixel. One step of it is one metre further away.
     fn way(&self, [x, y]: [f32; 2]) -> V {
-        [(x - self.middle) / self.lens, (self.horizon - y) / self.lens, -1.0]
+        self.outside([(x - self.middle) / self.lens, (self.horizon - y) / self.lens, -1.0])
     }
 
     /// The place at this height that is seen here, to the right and further away, in metres.
-    pub fn floor(&self, [x, y]: [f32; 2], up: f32) -> [f32; 2] {
-        let down = (y - self.horizon) / (self.high - up);
-        let far = if down > 0.0 { (self.lens / down).clamp(NEAR, LAST) } else { LAST };
-        [(x - self.middle) * far / self.lens, far]
+    pub fn floor(&self, pixel: [f32; 2], up: f32) -> [f32; 2] {
+        let way = self.way(pixel);
+        let down = -way[1] / (self.high - up);
+        let far = if down > 0.0 { (1.0 / down).clamp(NEAR, LAST) } else { LAST };
+        // Where it sees no ground at all, not the way up into the sky.
+        let far = far.min(LAST / way[0].hypot(way[2]).max(1e-3));
+        self.plan(add(self.at(), mul(way, far)))
+    }
+
+    fn plan(&self, p: V) -> [f32; 2] {
+        [p[0], -p[2]]
     }
 }
 
@@ -319,7 +404,7 @@ impl Block {
         let corners = (0..8).map(|i| add(round([if i & 1 > 0 { x } else { -x } / 2.0, if i & 2 > 0 { y } else { 0.0 }, if i & 4 > 0 { z } else { -z } / 2.0], self.solid.turn), self.middle()));
         let mut all = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
         for c in corners {
-            if c[2] > -0.1 {
+            if eye.far(c) < 0.1 {
                 return [0, 0, w, h];
             }
             let [x, y] = eye.see(c);
@@ -350,7 +435,7 @@ impl Block {
         let mut low: Vec<[f32; 2]> = pixels.to_vec();
         low.sort_by(|a, b| b[1].total_cmp(&a[1]));
         let [mut a, mut b] = [0, 1].map(|i| eye.floor(low[i], 0.0));
-        if a[0] > b[0] {
+        if low[0][0] > low[1][0] {
             (a, b) = (b, a);
         }
         // The upright plane through these two.
@@ -429,7 +514,7 @@ pub fn floor(eye: &Eye, blocks: &[Block], pixel: [f32; 2]) -> [f32; 2] {
     let way = eye.way(pixel);
     let first = blocks.iter().filter_map(|b| b.hit(eye.at(), way)).min_by(|a, b| a.0.total_cmp(&b.0));
     match first {
-        Some((t, n)) if n[1] > 0.5 && (NEAR..LAST).contains(&t) => [way[0] * t, t],
+        Some((t, n)) if n[1] > 0.5 && (NEAR..LAST).contains(&t) => eye.plan(add(eye.at(), mul(way, t))),
         _ => eye.floor(pixel, 0.0),
     }
 }
@@ -470,10 +555,11 @@ impl Placed {
         let [x, far] = stand.at;
         let up = top(blocks, stand.at) + stand.up;
         let middle = up + (super::MIDDLE[1] - low) * stand.tall;
-        figure.above = ((eye.high - middle) / x.hypot(far)).atan().to_degrees().clamp(-80.0, 80.0);
-        figure.far = (len([x, eye.high - middle, far]) / stand.tall).clamp(1.2, 100.0);
+        let flat = (x - eye.at[0]).hypot(far - eye.at[1]);
+        figure.above = (eye.high - middle).atan2(flat).to_degrees().clamp(-89.0, 89.9);
+        figure.far = (flat.hypot(eye.high - middle) / stand.tall).clamp(1.2, 100.0);
         // The side that the eye sees stays the same wherever it stands.
-        Self { figure, touches, at: [x, up, -far], tall: stand.tall, round: (-x).atan2(far).to_degrees() + figure.around }
+        Self { figure, touches, at: [x, up, -far], tall: stand.tall, round: eye.bearing(stand.at) + figure.around }
     }
 
     fn out(&self, p: V) -> V {
@@ -486,12 +572,31 @@ impl Placed {
     /// The place where it touches the ground: in pixels of its own picture, and of the scene.
     /// Then how many pixels of the scene one of the picture has.
     pub fn touch(&self, eye: &Eye) -> ([f32; 2], [f32; 2], f32) {
-        (self.figure.camera().see(self.touches).0, eye.see(self.at), self.tall * eye.lens / -self.at[2] * super::WIDE / super::SIDE as f32)
+        let far = eye.far(if eye.is_level() { self.at } else { self.middle() }).max(0.3);
+        (self.figure.camera().see(self.touches).0, eye.see(self.at), self.tall * eye.lens / far * super::WIDE / super::SIDE as f32)
+    }
+
+    /// How far it leans in the picture, in degrees: an eye that looks down sees what is upright
+    /// lean to the sides.
+    pub fn leans(&self, eye: &Eye) -> f32 {
+        if eye.is_level() {
+            return 0.0;
+        }
+        let m = self.middle();
+        // What is up in the figure's own picture.
+        let camera = self.figure.camera();
+        let up = if self.figure.above.abs() < 80.0 { [0.0, 1.0, 0.0] } else { round(camera.up, self.round) };
+        let (a, b) = (eye.see(m), eye.see(add(m, mul(up, 0.05))));
+        (b[0] - a[0]).atan2(a[1] - b[1]).to_degrees()
+    }
+
+    fn middle(&self) -> V {
+        self.out(super::MIDDLE)
     }
 
     /// Without what stands in front of it.
     pub fn draw(&self, fine: bool, eye: &Eye, blocks: &[Block]) -> RgbaImage {
-        self.figure.draw_behind(fine, &|p| {
+        self.figure.draw_behind(fine, Some(round(sun(), -self.round)), &|p| {
             let p = self.out(p);
             blocks.iter().any(|b| b.hit(eye.at(), sub(p, eye.at())).is_some_and(|(t, _)| t < 0.995))
         })
@@ -663,11 +768,20 @@ pub fn draw_ground(how: Ground, blocks: &[Block], shades: &[Shade], eye: &Eye, s
             return Some((mix(grey(lit, open, N), 0.62, (t / 80.0).min(0.6)), 1.0));
         }
         let dark = (0.62 * (1.0 - lit * (0.35 + 0.65 * open))).clamp(0.0, 0.62);
-        // One line for each metre, as wide as a pixel or two.
-        let wide = t / eye.lens;
-        let tall = wide * t / eye.high;
-        let line = |v: f32, wide: f32| (1.0 - (v - v.round()).abs() / (wide * 0.9).max(0.004)).clamp(0.0, 1.0);
-        let lines = if how == Ground::Lines { line(p[0], wide).max(line(p[2], tall)) * (1.0 - tall * 1.6).clamp(0.0, 1.0) * 0.55 } else { 0.0 };
+        // One line for each metre, as wide as a pixel or two: how far the next pixels are on it.
+        let lines = if how == Ground::Lines {
+            let next = |o: [f32; 2]| {
+                let way = eye.way([pixel[0] + o[0], pixel[1] + o[1]]);
+                let q = mul(way, eye.high / (-way[1]).max(1e-4));
+                sub(add(eye.at(), q), p)
+            };
+            let (a, b) = (next([1.0, 0.0]), next([0.0, 1.0]));
+            let (x, z) = (a[0].abs().max(b[0].abs()), a[2].abs().max(b[2].abs()));
+            let line = |v: f32, wide: f32| (1.0 - (v - v.round()).abs() / (wide * 0.9).max(0.004)).clamp(0.0, 1.0);
+            line(p[0], x).max(line(p[2], z)) * (1.0 - x.max(z) * 1.6).clamp(0.0, 1.0) * 0.55
+        } else {
+            0.0
+        };
         let solid = 1.0 - (1.0 - dark) * (1.0 - lines);
         (solid > 0.004).then(|| (lines / solid, solid))
     };
@@ -684,7 +798,7 @@ pub fn draw_ground(how: Ground, blocks: &[Block], shades: &[Shade], eye: &Eye, s
 mod tests {
     use super::*;
 
-    const EYE: Eye = Eye { middle: 832.0, horizon: 500.0, lens: 1500.0, high: 1.5 };
+    const EYE: Eye = Eye { middle: 832.0, horizon: 500.0, lens: 1500.0, high: 1.5, at: [0.0; 2], turn: 0.0, tilt: 0.0 };
 
     #[test]
     fn a_pixel_on_the_ground_is_seen_where_it_is() {
@@ -694,6 +808,31 @@ mod tests {
             assert!((u - pixel[0]).abs() < 0.1 && (v - pixel[1]).abs() < 0.1);
         }
         assert_eq!(EYE.floor([832.0, 300.0], 0.0)[1], LAST);
+    }
+
+    #[test]
+    fn the_eye_moves_and_nothing_else() {
+        let place = [0.5, 0.9, -5.0];
+        let seen = EYE.see(place);
+        for (turn, tilt) in [(40.0, 0.0), (-120.0, 35.0), (180.0, 80.0), (10.0, -5.0)] {
+            let eye = EYE.orbit(place, turn, tilt);
+            let now = eye.see(place);
+            assert!((now[0] - seen[0]).abs() < 0.2 && (now[1] - seen[1]).abs() < 0.2, "{now:?}");
+            assert!((len(sub(place, eye.at())) - len(sub(place, EYE.at()))).abs() < 1e-3);
+            // What is seen on the ground is there.
+            let at = eye.floor([900.0, 900.0], 0.0);
+            let back = eye.see([at[0], 0.0, -at[1]]);
+            assert!((back[0] - 900.0).abs() < 0.5 && (back[1] - 900.0).abs() < 0.5, "{turn} {tilt} {back:?}");
+        }
+        // And back again.
+        let there = EYE.orbit(place, 70.0, 20.0).orbit(place, -70.0, -20.0);
+        assert!((there.high - 1.5).abs() < 1e-3 && there.at.iter().all(|v| v.abs() < 1e-3), "{there:?}");
+        assert!(EYE.orbit(place, 0.0, -30.0).high > 0.09);
+        // Straight above, it's in the middle.
+        let top = EYE.looking(place, 9.0, 0.0, 89.9, [1664.0, 1248.0]);
+        assert!((top.see(place)[0] - 832.0).abs() < 0.1 && (top.see(place)[1] - 624.0).abs() < 0.1);
+        let (aside, by) = EYE.aside([30.0, -20.0], place);
+        assert!((aside.see(place)[0] - seen[0] - 30.0).abs() < 0.1 && (aside.see(place)[1] - seen[1] + 20.0).abs() < 0.1, "{by:?}");
     }
 
     #[test]

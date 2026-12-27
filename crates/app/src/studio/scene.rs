@@ -39,6 +39,8 @@ pub struct Layer {
     pub solid: Option<Solid>,
     pub ground: Option<Ground>,
     made: Option<Drawn>,
+    /// How much of its turn comes from a camera that looks down on it.
+    leans: f32,
     /// Who it stands for, or what a shape is.
     pub who: String,
     /// The files of the RefMods that show who it becomes, and what it wears.
@@ -219,8 +221,16 @@ impl Layer {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
             (a, b) => a.is_none() && b.is_none(),
         };
-        let rest = |l: &Self| (l.id, l.frame, l.place, l.figure, l.shown, l.opacity, l.soft);
-        cut && (self.stand, self.solid, self.ground) == (other.stand, other.solid, other.ground) && Arc::ptr_eq(&self.picture, &other.picture) && rest(self) == rest(other) && self.name == other.name && (&self.who, &self.cast, &self.wears, &self.lora) == (&other.who, &other.cast, &other.wears, &other.lora)
+        // Where something of the 3D set is in the picture, and how it is seen, follows from the
+        // rest.
+        let set = |l: &Self| l.stand.is_some() || l.ground.is_some();
+        let figure = |l: &Self| l.figure.map(|f| if set(l) { Figure { around: 0.0, above: 0.0, far: 0.0, ..f } } else { f });
+        // Going around and back loses the last digits.
+        let around = |l: &Self| l.figure.map_or(0.0, |f| f.around);
+        let turned = (around(self) - around(other) + 540.0).rem_euclid(360.0) - 180.0;
+        let place = |l: &Self| if set(l) { (None, l.place.flip) } else { (Some((l.frame, l.place)), l.place.flip) };
+        let rest = |l: &Self| (l.id, place(l), figure(l), l.shown, l.opacity, l.soft);
+        turned.abs() < 0.05 && cut && (self.stand, self.solid, self.ground) == (other.stand, other.solid, other.ground) && (set(self) || Arc::ptr_eq(&self.picture, &other.picture)) && rest(self) == rest(other) && self.name == other.name && (&self.who, &self.cast, &self.wears, &self.lora) == (&other.who, &other.cast, &other.wears, &other.lora)
     }
 
     /// As it is drawn: cut out, with its soft edge, and each colour times how solid it is.
@@ -273,6 +283,8 @@ pub struct Scene {
     pub layers: Vec<Layer>,
     /// From where the ground and all that stands on it are seen.
     pub eye: Eye,
+    /// The one that makes the image, while somebody looks around with another.
+    pub shot: Option<Eye>,
     /// What the user says about all of it. Kept with a scene, but not with a step of undo.
     pub words: String,
     next: u64,
@@ -280,13 +292,13 @@ pub struct Scene {
 
 fn usual_eye(size: Size) -> Eye {
     let (w, h) = (size.w as f32, size.h as f32);
-    Eye { middle: w / 2.0, horizon: h * 0.42, lens: h * 1.2, high: 1.5 }
+    Eye { middle: w / 2.0, horizon: h * 0.42, lens: h * 1.2, high: 1.5, at: [0.0; 2], turn: 0.0, tilt: 0.0 }
 }
 
 impl Default for Scene {
     fn default() -> Self {
         let size = Size { w: 1664, h: 1248 };
-        Self { name: String::new(), size, layers: Vec::new(), eye: usual_eye(size), words: String::new(), next: 1 }
+        Self { name: String::new(), size, layers: Vec::new(), eye: usual_eye(size), shot: None, words: String::new(), next: 1 }
     }
 }
 
@@ -344,6 +356,7 @@ impl Scene {
             solid: None,
             ground: None,
             made: None,
+            leans: 0.0,
             who: String::new(),
             cast: None,
             wears: None,
@@ -405,7 +418,10 @@ impl Scene {
         self.add_ground();
         let (w, h) = (self.size.w as f32, self.size.h as f32);
         let high = if solid.form == Form::Wall { 0.3 } else { 0.6 };
-        let pixel = [w / 2.0, self.eye.horizon + (h - self.eye.horizon).max(h * 0.2) * high];
+        let far = self.eye.skyline().max(-h * 0.5);
+        let pixel = [w / 2.0, far + (h - far).max(h * 0.2) * high];
+        // It faces whoever looks.
+        let solid = if at.is_none() { Solid { turn: (solid.turn + self.eye.turn + 180.0).rem_euclid(360.0) - 180.0, ..solid } } else { solid };
         let at = at.unwrap_or_else(|| self.eye.floor(pixel, 0.0));
         let count = self.layers.iter().filter(|l| l.solid.is_some_and(|s| s.form.name() == solid.form.name())).count();
         let name = if count == 0 { solid.form.name().to_string() } else { format!("{} {}", solid.form.name(), count + 1) };
@@ -434,12 +450,14 @@ impl Scene {
         let Some(f) = l.figure else { return };
         let mut feet = l.of_picture(set::feet(&f));
         // Not at the end of the world.
-        feet[1] = feet[1].max(self.eye.horizon + self.eye.lens * self.eye.high / 25.0);
+        if self.eye.is_level() {
+            feet[1] = feet[1].max(self.eye.horizon + self.eye.lens * self.eye.high / 25.0);
+        }
         let blocks: Vec<Block> = self.blocks(None).into_iter().map(|b| b.1).collect();
         let at = set::floor(&self.eye, &blocks, feet);
         if let Some(l) = self.layer_mut(id) {
             l.stand = Some(Stand::new(at));
-            l.place.turn = 0.0;
+            (l.place.turn, l.leans) = (0.0, 0.0);
         }
     }
 
@@ -447,7 +465,8 @@ impl Scene {
     pub fn put_new_on_ground(&mut self, id: u64, count: usize) {
         let (w, h) = (self.size.w as f32, self.size.h as f32);
         let aside = [0.5, 0.3, 0.7, 0.4, 0.6][count % 5];
-        let low = (self.eye.horizon + (h - self.eye.horizon) * 0.75).max(self.eye.horizon + 20.0);
+        let far = self.eye.skyline().max(-h);
+        let low = (far + (h - far) * 0.75).max(far + 20.0);
         let blocks: Vec<Block> = self.blocks(None).into_iter().map(|b| b.1).collect();
         let at = set::floor(&self.eye, &blocks, [w * aside, low]);
         if let Some(l) = self.layer_mut(id) {
@@ -520,6 +539,8 @@ impl Scene {
                 l.picture = Arc::new(placed.draw(fine, &eye, &blocks));
                 let (from, to, scale) = placed.touch(&eye);
                 l.place.scale = scale;
+                let leans = placed.leans(&eye).to_radians();
+                l.place.turn += leans - std::mem::replace(&mut l.leans, leans);
                 l.trim();
                 let now = l.of_picture(from);
                 l.place.at = [l.place.at[0] + to[0] - now[0], l.place.at[1] + to[1] - now[1]];
@@ -609,6 +630,51 @@ impl Scene {
         (&self.name, self.size, self.eye, self.layers.len()) == (&other.name, other.size, other.eye, other.layers.len()) && self.layers.iter().zip(&other.layers).all(|(a, b)| a.same(b))
     }
 
+    /// Sees the set with another eye. Nothing in it moves: a mannequin that turns its back to
+    /// the new one still faces the same wall.
+    fn turn_to(&mut self, new: Eye) {
+        for l in &mut self.layers {
+            if let (Some(f), Some(stand)) = (&mut l.figure, l.stand) {
+                let by = self.eye.bearing(stand.at) - new.bearing(stand.at);
+                f.around = (f.around + if l.place.flip { -by } else { by } + 540.0).rem_euclid(360.0) - 180.0;
+            }
+        }
+        self.eye = new;
+    }
+
+    /// Looks around. The camera that makes the image stays where it is.
+    pub fn look(&mut self, new: Eye) {
+        self.shot.get_or_insert(self.eye);
+        self.turn_to(new);
+    }
+
+    /// Back to the camera that makes the image. The camera that looked around, if there was one.
+    pub fn back_to_shot(&mut self) -> Option<Eye> {
+        let shot = self.shot.take()?;
+        let now = self.eye;
+        self.turn_to(shot);
+        Some(now)
+    }
+
+    /// As the image will be made, whoever looks at it from elsewhere now.
+    pub fn as_shot(&self) -> Self {
+        let mut new = self.clone();
+        new.back_to_shot();
+        new
+    }
+
+    /// What to go around: the middle of all that stands here, and how far it reaches.
+    pub fn center(&self) -> ([f32; 3], f32) {
+        let all: Vec<([f32; 2], f32)> = self.layers.iter().filter(|l| l.shown).filter_map(|l| Some((l.stand?.at, l.solid.map_or(1.0, |s| s.size[0].hypot(s.size[2]) / 2.0)))).collect();
+        if all.is_empty() {
+            let [x, y] = self.eye.floor([self.size.w as f32 / 2.0, self.size.h as f32 * 0.8], 0.0);
+            return ([x, 0.9, -y], 2.0);
+        }
+        let ends = |i: usize| all.iter().fold((f32::MAX, f32::MIN), |(a, b), (at, wide)| (a.min(at[i] - wide), b.max(at[i] + wide)));
+        let (x, y) = (ends(0), ends(1));
+        ([(x.0 + x.1) / 2.0, 0.9, -(y.0 + y.1) / 2.0], ((x.1 - x.0).hypot(y.1 - y.0) / 2.0).max(1.2))
+    }
+
     /// Puts a layer at another place in the order.
     pub fn put(&mut self, id: u64, to: usize) {
         if let Some(i) = self.layers.iter().position(|l| l.id == id) {
@@ -633,10 +699,11 @@ impl Scene {
                 new.h as f32 / 2.0 + (l.place.at[1] - old.h as f32 / 2.0) * grow,
             ];
         }
-        let e = &mut self.eye;
-        e.middle = new.w as f32 / 2.0 + (e.middle - old.w as f32 / 2.0) * grow;
-        e.horizon = new.h as f32 / 2.0 + (e.horizon - old.h as f32 / 2.0) * grow;
-        e.lens *= grow;
+        for e in std::iter::once(&mut self.eye).chain(&mut self.shot) {
+            e.middle = new.w as f32 / 2.0 + (e.middle - old.w as f32 / 2.0) * grow;
+            e.horizon = new.h as f32 / 2.0 + (e.horizon - old.h as f32 / 2.0) * grow;
+            e.lens *= grow;
+        }
         self.size = new;
     }
 
@@ -765,7 +832,7 @@ impl Scene {
             words: self.words.clone(),
             size: [self.size.w, self.size.h],
             eye: Some(self.eye),
-            layers: self.layers.iter().map(|l| LayerNote { name: l.name.clone(), frame: l.frame, place: l.place, figure: l.figure, stand: l.stand, solid: l.solid, ground: l.ground, who: l.who.clone(), cast: l.cast.clone(), wears: l.wears.clone(), lora: l.lora.clone(), shown: l.shown, opacity: l.opacity, soft: l.soft, cut: l.cut.is_some() }).collect(),
+            layers: self.layers.iter().map(|l| LayerNote { name: l.name.clone(), frame: l.frame, place: l.place, figure: l.figure, stand: l.stand, solid: l.solid, ground: l.ground, leans: l.leans, who: l.who.clone(), cast: l.cast.clone(), wears: l.wears.clone(), lora: l.lora.clone(), shown: l.shown, opacity: l.opacity, soft: l.soft, cut: l.cut.is_some() }).collect(),
         }
     }
 
@@ -841,7 +908,7 @@ impl Scene {
         }
         let [w, h] = note.size;
         let size = crate::sizes::custom(w, h);
-        let fine = |e: &Eye| [e.middle, e.horizon].iter().all(|v| v.abs() < 1e5) && (1.0..1e6).contains(&e.lens) && (0.01..100.0).contains(&e.high);
+        let fine = |e: &Eye| [e.middle, e.horizon].iter().all(|v| v.abs() < 1e5) && (1.0..1e6).contains(&e.lens) && (0.01..200.0).contains(&e.high) && [e.at[0], e.at[1], e.turn, e.tilt].iter().all(|v| v.abs() < 1e4);
         let mut scene = Scene { name: note.name, words: note.words, size, eye: note.eye.filter(fine).unwrap_or(usual_eye(size)), ..Default::default() };
         for (i, l) in note.layers.into_iter().enumerate() {
             let open = |bytes: Vec<u8>| image::load_from_memory_with_format(&bytes, ImageFormat::Png).map_err(|e| format!("Layer {} can't be read: {e}", i + 1));
@@ -858,13 +925,13 @@ impl Scene {
                 frame = [0, 0, picture.width(), picture.height()];
             }
             let cut = if l.cut { get(&format!("cut-{i}.png")).ok().map(open).transpose()?.map(|c| c.into_luma8()) } else { None };
-            let numbers = [l.place.at[0], l.place.at[1], l.place.scale, l.place.turn, l.opacity, l.soft];
-            if picture.width() * picture.height() == 0 || cut.as_ref().is_some_and(|c| c.dimensions() != picture.dimensions()) || numbers.iter().any(|n| !n.is_finite()) || l.solid.is_some_and(|s| !s.is_fine()) || l.stand.is_some_and(|s| ![s.at[0], s.at[1], s.up, s.tall].iter().all(|v| v.abs() < 1e4) || s.at[1] < 0.1 || s.tall < 0.01) || l.place.scale <= 0.0 || frame[0] >= frame[2] || frame[1] >= frame[3] || frame[2] > picture.width() || frame[3] > picture.height() {
+            let numbers = [l.place.at[0], l.place.at[1], l.place.scale, l.place.turn, l.opacity, l.soft, l.leans];
+            if picture.width() * picture.height() == 0 || cut.as_ref().is_some_and(|c| c.dimensions() != picture.dimensions()) || numbers.iter().any(|n| !n.is_finite()) || l.solid.is_some_and(|s| !s.is_fine()) || l.stand.is_some_and(|s| ![s.at[0], s.at[1], s.up, s.tall].iter().all(|v| v.abs() < 1e4) || s.tall < 0.01) || l.place.scale <= 0.0 || frame[0] >= frame[2] || frame[1] >= frame[3] || frame[2] > picture.width() || frame[3] > picture.height() {
                 return Err(format!("Layer {} is damaged.", i + 1));
             }
             let id = scene.new_id();
             let (opacity, soft) = (l.opacity.clamp(0.0, 1.0), l.soft.clamp(0.0, 100.0));
-            scene.layers.push(Layer { id, name: l.name, picture: Arc::new(picture), cut: cut.map(Arc::new), frame, place: l.place, figure: l.figure, stand: l.stand, solid: l.solid, ground: l.ground, made: None, who: l.who, cast: l.cast, wears: l.wears, lora: l.lora.filter(|l| l.1.is_finite()), shown: l.shown, opacity, soft });
+            scene.layers.push(Layer { id, name: l.name, picture: Arc::new(picture), cut: cut.map(Arc::new), frame, place: l.place, figure: l.figure, stand: l.stand, solid: l.solid, ground: l.ground, made: None, leans: l.leans, who: l.who, cast: l.cast, wears: l.wears, lora: l.lora.filter(|l| l.1.is_finite()), shown: l.shown, opacity, soft });
         }
         scene.arrange(true);
         Ok(scene)
@@ -914,6 +981,8 @@ struct LayerNote {
     solid: Option<Solid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ground: Option<Ground>,
+    #[serde(default)]
+    leans: f32,
     #[serde(default)]
     who: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1129,6 +1198,28 @@ mod tests {
         std::fs::remove_dir_all(folder.join("A chase images")).unwrap();
         assert_eq!(Scene::open(&file).unwrap().layers[0].picture.get_pixel(3, 3).0, [BACK, BACK, BACK, 255]);
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn the_camera_moves_nothing_else() {
+        let mut s = Scene::default();
+        let man = s.add_figure("M".into(), Figure::new(figure::pose(3).0));
+        s.put_on_ground(man);
+        s.add_solid(Solid::new(Form::Box), None);
+        s.arrange(true);
+        let (before, flat) = (s.clone(), s.flat());
+        let (middle, _) = s.center();
+        for i in 0..8 {
+            s.look(s.eye.orbit(middle, 33.0, if i < 4 { 12.0 } else { -4.0 }));
+            s.arrange(false);
+        }
+        let now = s.layer(man).unwrap();
+        assert!(now.stand == before.layer(man).unwrap().stand && now.place.turn != 0.0);
+        assert!(s.flat() != flat && s.as_shot().same(&before) && !s.same(&before));
+        assert!(s.back_to_shot().is_some());
+        s.arrange(true);
+        let off = s.flat().pixels().zip(flat.pixels()).filter(|(a, b)| a.0[0].abs_diff(b.0[0]) > 8).count();
+        assert!(s.same(&before) && off < 300, "{off}");
     }
 
     #[test]

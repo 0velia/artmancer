@@ -1201,6 +1201,8 @@ impl App {
 
     /// Makes one image of the scene in Studio, or of a new scene with what is in it.
     fn blend(&mut self) {
+        // The image is made by its own camera, wherever somebody looks from.
+        self.studio.shot();
         let with = self.blend_with();
         let Some(mut order) = self.studio_order(&with) else { return };
         let done = if self.studio.fresh {
