@@ -3683,7 +3683,7 @@ impl App {
         let row = (ui.fonts_mut(|f| f.row_height(&FontId::proportional(16.0))) * dots).round() / dots;
         let text = ((ui.available_height() - buttons - if second { 6.0 } else { 8.0 }) / row).floor() * row + 2.0;
         let whole = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), text));
-        let room = (whole.width() - 34.0 - 4.0).max(40.0);
+        let room = (whole.width() - 64.0 - 4.0).max(40.0);
         let pills = pack_pills(ui, &triggers, room);
         let pills_height = if pills.is_empty() { 0.0 } else { pills.len() as f32 * (PILL + PILL_GAP) + 6.0 };
         if !pills.is_empty() {
@@ -3699,7 +3699,7 @@ impl App {
             .desired_width(f32::INFINITY)
             .margin(Margin::symmetric(2, 2))
             .frame(egui::Frame::NONE);
-        let area = Rect::from_min_max(Pos2::new(whole.min.x, whole.min.y + pills_height), Pos2::new(whole.right() - 34.0, whole.max.y));
+        let area = Rect::from_min_max(Pos2::new(whole.min.x, whole.min.y + pills_height), Pos2::new(whole.right() - 64.0, whole.max.y));
         let size = Vec2::new((area.width() - 12.0).max(24.0), (area.height() - 2.0).max(row));
         let typing = ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
@@ -3715,7 +3715,7 @@ impl App {
         self.list_menu(ui.ctx(), typing.inner, tab && !writing);
         // The icons are smaller than their buttons: they end where the block ends, on the first
         // line. A child of its own, so that the block does not grow with them.
-        let corner = Rect::from_min_size(whole.right_top() + Vec2::new(-27.0, row / 2.0 - 14.0), Vec2::new(30.0, 120.0));
+        let corner = Rect::from_min_size(whole.right_top() + Vec2::new(-27.0, row / 2.0 - 14.0), Vec2::new(30.0, 90.0));
         let mut side = ui.new_child(UiBuilder::new().max_rect(corner));
         side.spacing_mut().item_spacing.y = 0.0;
         side.add_enabled_ui(!full.is_empty(), |ui| copy_button(ui, "Copy the prompt", &full));
@@ -3738,8 +3738,11 @@ impl App {
                 self.write_in_prompt(ui.ctx(), format!("__{name}__"));
             }
         }
-        let keys = side.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::E));
-        if icon_button(&mut side, "Large prompt editor (Ctrl+E)", &icons::FULL).clicked() || keys {
+        // Beside the others: under them it would reach the lines below the prompt.
+        let beside = Rect::from_min_size(corner.min - Vec2::new(30.0, 0.0), Vec2::splat(30.0));
+        let mut beside = ui.new_child(UiBuilder::new().max_rect(beside));
+        let keys = beside.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::E));
+        if icon_button(&mut beside, "Large prompt editor (Ctrl+E)", &icons::FULL).clicked() || keys {
             self.big_prompt = true;
         }
         ui.spacing_mut().item_spacing.y = 0.0;
