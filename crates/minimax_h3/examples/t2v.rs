@@ -1,108 +1,44 @@
-﻿//! Text-to-video with MiniMax-H3, as PNG frames (silent until the audio VAE is ported).
+﻿//! Text-to-video with MiniMax-H3: writes `clip.mp4` (silent until the audio VAE is
+//! ported) and `first.png` into the output folder.
 //!
 //!   cargo run --release --features cuda -p minimax_h3 --example t2v -- "<prompt>" <out-dir>
 //!
 //! Env: H3_ROOT (the downloaded `h3` folder, default `models/h3`), H3_W, H3_H (multiples
-//! of 32), H3_FRAMES (pixel frames, snapped to 17k+5), H3_STEPS (default 20), H3_SEED
-//! (default 1234), H3_RESIDENT (DiT blocks on the GPU at once, default 8).
+//! of 32), H3_FRAMES, H3_STEPS (default 20), H3_SEED (default 1234), H3_RESIDENT (DiT
+//! blocks on the GPU at once, default 8).
 
 use std::path::PathBuf;
 
-use candle_core::{DType, Tensor};
-use minimax_h3::dit::{Dit, ForwardInput, SIGMA_SHIFT_VIDEO};
-use minimax_h3::sampling::{carried_audio_out, euler_step, own_audio, schedule};
-use minimax_h3::text::Text;
-use minimax_h3::vae_video::VideoVaeDecoder;
-
-fn temporal_shape(length: usize) -> (usize, usize, usize) {
-    let mut frames = length;
-    while frames % 17 != 5 {
-        frames += 1;
-    }
-    let latent_t = if frames <= 5 { 2 } else { ((frames - 5) / 17) * 5 + 2 };
-    let audio_t = ((frames as f64 / 24.0) * 40.0).round() as usize;
-    (frames, latent_t, audio_t)
-}
+use minimax_h3::pipeline::{clip_frames, Engine, Phase, Request, STEPS};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let root = std::env::var("H3_ROOT").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("models").join("h3"));
     let prompt = std::env::args().nth(1).unwrap_or_else(|| "A red fox runs across fresh snow at dusk, cinematic, 35mm film".into());
     let out = std::env::args().nth(2).map(PathBuf::from).unwrap_or_else(|| std::env::temp_dir().join("h3-t2v"));
     let env_num = |k: &str, d: usize| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
-    let (width, height) = (env_num("H3_W", 384), env_num("H3_H", 256));
-    let (frames, latent_t, audio_t) = temporal_shape(env_num("H3_FRAMES", 5));
-    let steps = env_num("H3_STEPS", 20);
-    let seed = env_num("H3_SEED", 1234) as u64;
-    let resident = env_num("H3_RESIDENT", 8);
-    let (lat_h, lat_w) = (height / 16, width / 16);
+    let request = Request {
+        prompt: &prompt,
+        width: env_num("H3_W", 384),
+        height: env_num("H3_H", 256),
+        frames: env_num("H3_FRAMES", 5),
+        steps: env_num("H3_STEPS", STEPS),
+        seed: env_num("H3_SEED", 1234) as u64,
+    };
     std::fs::create_dir_all(&out)?;
-    eprintln!("T2V {width}x{height}, {frames} frames (latent_t {latent_t}, audio_t {audio_t}), {steps} steps, seed {seed}");
+    eprintln!("T2V {}x{}, {} frames, {} steps, seed {}", request.width, request.height, clip_frames(request.frames), request.steps, request.seed);
 
     let device = krea2::gpu::open()?;
-
-    // 1. text encoder (27 GB streamed from RAM), then drop it before the DiT loads
-    let t0 = std::time::Instant::now();
-    let tok = std::fs::read(root.join("tokenizer").join("tokenizer.json"))?;
-    let text = Text::load(&root.join("text_encoders").join("qwen3vl_32b_minimax_h3_int8_convrot.safetensors"), &tok, &device)?;
-    let cond = text.encode(&prompt, &[])?;
-    eprintln!("text encoded in {:.1} s: states {:?}", t0.elapsed().as_secs_f32(), cond.states.dims());
-    drop(text);
-    device.synchronize()?;
-
-    // 2. DiT
-    let t1 = std::time::Instant::now();
-    let dit_path = root.join("diffusion_models").join("minimax_h3_fl2va_pruned_int8_convrot.safetensors");
-    let mut dit = Dit::load(&[dit_path], resident, &device, |_| {})?;
-    dit.wake()?;
-    eprintln!("DiT loaded in {:.1} s", t1.elapsed().as_secs_f32());
-
-    // 3. noise: one PyTorch CPU generator stream over video then audio, as ComfyUI does
-    let v_shape = (1usize, 24usize, latent_t, lat_h, lat_w);
-    let a_shape = (1usize, 32usize, 2usize, audio_t);
-    let v_count: usize = v_shape.0 * v_shape.1 * v_shape.2 * v_shape.3 * v_shape.4;
-    let a_count: usize = a_shape.0 * a_shape.1 * a_shape.2 * a_shape.3;
-    let all = krea2::noise::torch_randn(seed, v_count + a_count);
-    let mut x_v = Tensor::from_vec(all[..v_count].to_vec(), v_shape, &device)?;
-    let mut x_a = Tensor::from_vec(all[v_count..].to_vec(), a_shape, &device)?;
-
-    // 4. sample
-    let sigmas = schedule(steps, SIGMA_SHIFT_VIDEO);
-    for k in 0..steps {
-        let t = std::time::Instant::now();
-        let (sigma, sigma_next) = (sigmas[k], sigmas[k + 1]);
-        let own = own_audio(&x_a, sigma)?;
-        let input = ForwardInput {
-            video: &x_v,
-            audio: Some(&own),
-            text: &cond.states,
-            text_tags: Some(&cond.tags),
-            sigma,
-            keyframes: &[],
-            frame_count: Some(frames),
-            seed,
-            visual_cond_noise_aug: 0.999,
-        };
-        let out_v = dit.forward(&input)?;
-        let out_a = carried_audio_out(out_v.audio.as_ref().expect("audio out"), &own, sigma)?;
-        x_v = euler_step(&x_v, &out_v.video, sigma, sigma_next)?;
-        x_a = euler_step(&x_a, &out_a, sigma, sigma_next)?;
-        eprintln!("step {}/{steps} sigma {sigma:.3} -> {sigma_next:.3} in {:.2} s", k + 1, t.elapsed().as_secs_f32());
-    }
-    let x_v = x_v.to_dtype(DType::F32)?;
-    eprintln!("sampled; video latent {:?}", x_v.dims());
-    drop(dit);
-    device.synchronize()?;
-
-    // 5. video VAE decode
-    let t2 = std::time::Instant::now();
-    let vae = VideoVaeDecoder::load(&root.join("vae").join("minimax_h3_video_vae_fp16.safetensors"), &device)?;
-    eprintln!("VAE loaded in {:.1} s", t2.elapsed().as_secs_f32());
-    let t3 = std::time::Instant::now();
-    let decoded = vae.decode(&x_v)?;
-    eprintln!("decoded {} frames {}x{} in {:.1} s", decoded.frames.len(), decoded.width, decoded.height, t3.elapsed().as_secs_f32());
-    for (i, rgb) in decoded.frames.iter().enumerate() {
-        image::save_buffer(out.join(format!("frame_{i:04}.png")), rgb, decoded.width as u32, decoded.height as u32, image::ColorType::Rgb8)?;
-    }
-    println!("wrote {} frames to {}", decoded.frames.len(), out.display());
+    let mut engine = Engine::new(&root, &device, env_num("H3_RESIDENT", 8));
+    let t = std::time::Instant::now();
+    let clip = engine.generate(&request, |phase| match phase {
+        Phase::Text => eprintln!("text"),
+        Phase::Dit => eprintln!("dit"),
+        Phase::Step { done, of } => eprintln!("step {done}/{of} at {:.1} s", t.elapsed().as_secs_f32()),
+        Phase::Decode => eprintln!("decode"),
+    })?;
+    eprintln!("{} frames in {:.1} s", clip.frames.len(), t.elapsed().as_secs_f32());
+    minimax_h3::mp4::write(&out.join("clip.mp4"), clip.width, clip.height, &clip.frames)?;
+    image::save_buffer(out.join("first.png"), &clip.frames[0], clip.width as u32, clip.height as u32, image::ColorType::Rgb8)?;
+    println!("wrote {} to {}", clip.frames.len(), out.display());
     Ok(())
 }
