@@ -42,7 +42,7 @@ const FLUX1_VAE: (Part, &str, u64, &str) = (Part::ZImageDecoder, "split_files/va
 fn page_of(part: Part) -> Option<(&'static str, &'static str)> {
     match part {
         Part::MossDecoder => Some(MOSS),
-        Part::ZImageText => Some(Z_IMAGE),
+        Part::ZImageText | Part::ZImageDecoder => Some(Z_IMAGE),
         _ => None,
     }
 }
@@ -348,6 +348,14 @@ mod tests {
                 assert!(path.ends_with(".safetensors") && !path.starts_with('/') && !path.contains(".."), "{path}");
             }
         }
+    }
+
+    #[test]
+    fn the_flux_vae_comes_from_the_z_image_page() {
+        // Kandinsky ImageSR 2.0 uses the FLUX.1 VAE, but its own page does not carry it.
+        let vae = remote(&FLUX1_VAE);
+        assert_eq!(vae.elsewhere, Some((Z_IMAGE.0.to_string(), Z_IMAGE.1.to_string())));
+        assert!(SETS.iter().any(|s| s.name == "Kandinsky ImageSR 2.0" && s.files.iter().any(|f| f.0 == Part::ZImageDecoder)));
     }
 
     /// From the real pages: the smallest file whole, and the start of all others.
