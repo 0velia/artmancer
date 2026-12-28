@@ -3,13 +3,17 @@
 //! encoder and VAEs are wired in.
 //!
 //!   cargo run --release --features cuda -p minimax_h3 --example dit_smoke -- <dit.safetensors>
+//! Without an argument it reads the DiT from `H3_ROOT` (default `models/h3`).
+
+use std::path::PathBuf;
 
 use candle_core::{DType, Device, Tensor};
 use minimax_h3::dit::{Dit, ForwardInput};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let path = std::env::args().nth(1).unwrap_or_else(|| {
-        r"E:\artmancer\target\release\models\h3\diffusion_models\minimax_h3_fl2va_pruned_int8_convrot.safetensors".to_string()
+    let path = std::env::args().nth(1).map(PathBuf::from).unwrap_or_else(|| {
+        let root = std::env::var("H3_ROOT").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("models").join("h3"));
+        root.join("diffusion_models").join("minimax_h3_fl2va_pruned_int8_convrot.safetensors")
     });
     let resident: usize = std::env::var("H3_RESIDENT").ok().and_then(|s| s.parse().ok()).unwrap_or(8);
     let device = krea2::gpu::open()?;

@@ -470,36 +470,14 @@ impl TextEncoder {
             } else {
                 stored
             };
-            let probe = |tag: &str, t: &Tensor| -> Result<()> {
-                if std::env::var("H3_DEBUG_TEXT").is_ok_and(|v| v == "all" || v == i.to_string()) {
-                    let flat = t.to_dtype(DType::F32)?.to_device(&Device::Cpu)?.flatten_all()?.to_vec1::<f32>()?;
-                    let bad = flat.iter().filter(|v| !v.is_finite()).count();
-                    let mean = flat.iter().filter(|v| v.is_finite()).sum::<f32>() / flat.len() as f32;
-                    let rms = (flat.iter().filter(|v| v.is_finite()).map(|v| v * v).sum::<f32>() / flat.len() as f32).sqrt();
-                    let most = flat.iter().filter(|v| v.is_finite()).fold(0f32, |a, v| a.max(v.abs()));
-                    eprintln!("  [{i}] {tag}: mean {mean:.4} rms {rms:.4} max {most:.3} bad {bad}");
-                }
-                Ok(())
-            };
             let y = l.norm1.forward(&x)?;
-            probe("norm1", &y)?;
             let split = |t: Tensor, heads| t.reshape((1, n, heads, cfg.head_dim))?.transpose(1, 2);
             let q_raw = l.q.forward(&y)?;
             let k_raw = l.k.forward(&y)?;
             let v_raw = l.v.forward(&y)?;
-            probe("q_raw", &q_raw)?;
-            probe("k_raw", &k_raw)?;
-            probe("v_raw", &v_raw)?;
             let q = turn(&l.q_norm.forward(&split(q_raw, cfg.heads)?)?)?;
             let mut k = turn(&l.k_norm.forward(&split(k_raw, cfg.kv_heads)?)?)?;
             let mut v = split(v_raw, cfg.kv_heads)?;
-            probe("k", &k)?;
-            probe("v", &v)?;
-            if i == 1 {
-                let yc = y.to_dtype(DType::F32)?.to_device(&Device::Cpu)?.to_dtype(DType::BF16)?;
-                let v_cpu = stored.v.forward(&yc)?;
-                probe("v_cpu", &v_cpu)?;
-            }
             if let Some(m) = &mut memory {
                 if let Some((old_k, old_v)) = m.0.get(i) {
                     (k, v) = (Tensor::cat(&[old_k, &k], 2)?, Tensor::cat(&[old_v, &v], 2)?);
@@ -509,18 +487,12 @@ impl TextEncoder {
                 }
             }
             let out = attend(&q, &k, &v, &mask, cfg.max_scores)?;
-            probe("attn_out", &out)?;
             let o = l.o.forward(&out)?;
-            probe("o_proj", &o)?;
             x = (x + o)?;
             let y = l.norm2.forward(&x)?;
-            probe("norm2", &y)?;
             let gate = l.gate.forward(&y)?;
-            probe("gate", &gate)?;
             let up = l.up.forward(&y)?;
-            probe("up", &up)?;
             let down = l.down.forward(&(gate.silu()? * up)?)?;
-            probe("down", &down)?;
             x = (&x + down)?;
             for &(sight, start) in pictures.iter().filter(|(s, _)| i < s.deep.len()) {
                 let more = &sight.deep[i];
@@ -531,13 +503,6 @@ impl TextEncoder {
             if n > 1 {
                 // What a layer no longer needs is free only once the GPU has caught up.
                 self.device.synchronize()?;
-            }
-            if std::env::var_os("H3_DEBUG_TEXT").is_some() {
-                let flat = x.to_dtype(DType::F32)?.to_device(&Device::Cpu)?.flatten_all()?.to_vec1::<f32>()?;
-                let bad = flat.iter().filter(|v| !v.is_finite()).count();
-                let mean = flat.iter().filter(|v| v.is_finite()).sum::<f32>() / flat.len() as f32;
-                let norm = (flat.iter().filter(|v| v.is_finite()).map(|v| v * v).sum::<f32>() / flat.len() as f32).sqrt();
-                eprintln!("text layer {i}: mean {mean:.4} rms {norm:.4} bad {bad}");
             }
         }
         Ok(x)

@@ -151,8 +151,8 @@ impl Rope {
         let mut cos = Vec::with_capacity(n * 48);
         let mut sin = Vec::with_capacity(n * 48);
         for p in positions {
-            for axis in 0..3 {
-                let pos = p[axis] as f32;
+            for &axis_pos in p {
+                let pos = axis_pos as f32;
                 for &f in &inv {
                     let a = pos * f;
                     cos.push(a.cos());
@@ -225,7 +225,7 @@ impl Attention {
         let qkv = self.qkv.forward(x)?;
         let parts = qkv.chunk(3, D::Minus1)?;
         let split = |t: &Tensor| -> Result<Tensor> {
-            Ok(t.reshape((1, s, self.heads, HEAD_DIM))?.transpose(1, 2)?.contiguous()?)
+            t.reshape((1, s, self.heads, HEAD_DIM))?.transpose(1, 2)?.contiguous()
         };
         let mut q = rms_on(split(&parts[0])?, &self.q_norm, EPS)?;
         let mut k = rms_on(split(&parts[1])?, &self.k_norm, EPS)?;
@@ -585,8 +585,8 @@ impl Layout {
                 let n = vt * frame_rows;
                 segments.push(Segment { start: row, stop: row + n, kind: SegKind::Cond });
                 let tgrid = video_t_grid(vt, 0.0);
-                for f in 0..vt {
-                    let t = cond_t + tgrid[f];
+                for &g in &tgrid {
+                    let t = cond_t + g;
                     for p in &frame {
                         positions.push([t, p[0], p[1]]);
                     }
@@ -812,7 +812,6 @@ impl Dit {
             }
         }
         let h = Tensor::cat(&pieces, 1)?;
-        let _ = h;
 
         // --- time embedding ---
         let t_emb = self.ends.curve.embed(&unique, &self.device)?;
