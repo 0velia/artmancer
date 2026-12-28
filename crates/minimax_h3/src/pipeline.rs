@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 
 use candle_core::{Device, Tensor};
 
-use crate::dit::{Dit, ForwardInput, SIGMA_SHIFT_VIDEO};
-use crate::sampling::{carried_audio_out, euler_step, own_audio, schedule};
+use crate::dit::{Dit, ForwardInput};
+use crate::sampling::{audio_sigma, euler_step, schedule};
 use crate::text::Text;
 use crate::vae_video::VideoVaeDecoder;
 
@@ -101,27 +101,23 @@ impl Engine {
         let mut x_v = Tensor::from_vec(all[..v_count].to_vec(), v_shape, &self.device)?;
         let mut x_a = Tensor::from_vec(all[v_count..].to_vec(), (1usize, 32usize, 2usize, audio_t), &self.device)?;
 
-        // 4. sample on the video schedule, the audio carried along with it
-        let sigmas = schedule(req.steps, SIGMA_SHIFT_VIDEO);
+        // 4. sample on one base schedule: video shifted by 12, audio by 3
+        let sigmas = schedule(req.steps);
         for k in 0..req.steps {
             tell(Phase::Step { done: k, of: req.steps });
             let (sigma, sigma_next) = (sigmas[k], sigmas[k + 1]);
-            let own = own_audio(&x_a, sigma)?;
+            let (sigma_a, sigma_a_next) = (audio_sigma(sigma), audio_sigma(sigma_next));
             let input = ForwardInput {
                 video: &x_v,
-                audio: Some(&own),
+                audio: &x_a,
                 text: &cond.states,
                 text_tags: Some(&cond.tags),
-                sigma,
-                keyframes: &[],
-                frame_count: Some(frames),
-                seed: req.seed,
-                visual_cond_noise_aug: 0.999,
+                sigma_video: sigma,
+                sigma_audio: sigma_a,
             };
             let out = dit.forward(&input)?;
-            let out_a = carried_audio_out(out.audio.as_ref().expect("audio out"), &own, sigma)?;
             x_v = euler_step(&x_v, &out.video, sigma, sigma_next)?;
-            x_a = euler_step(&x_a, &out_a, sigma, sigma_next)?;
+            x_a = euler_step(&x_a, &out.audio, sigma_a, sigma_a_next)?;
         }
         tell(Phase::Step { done: req.steps, of: req.steps });
         dit.sleep()?;

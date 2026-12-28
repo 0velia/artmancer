@@ -1,9 +1,10 @@
-﻿//! MiniMax-H3 video VAE decoder, ported from ComfyUI's `comfy/ldm/minimax/vae.py`.
+﻿//! MiniMax-H3 video VAE decoder.
 //!
-//! Decodes normalised 24-channel video latents to RGB frames through the 36-layer
-//! ViT3D decoder. The causal 3D CNN encoder (used for I2V keyframes) is a separate
-//! module to come. Temporal chunking follows the reference exactly: 17-frame clips,
-//! 5 tokens per chunk, 2 overlap tokens, 3 frame pre-padding.
+//! Follows the decoder of diffusers' `AutoencoderKLMiniMaxH3` (Apache-2.0, Copyright 2026 The
+//! MiniMax and HuggingFace Teams): a 36-layer ViT over one token per latent voxel with 3-D
+//! rotary positions, spatial tiling (256 px tiles, 64 px minimum overlap, blended) and the
+//! temporal chunking that turns `5k + 2` latent frames into `17k + 5` pixel frames. The weights
+//! are read by their checkpoint names.
 
 use std::path::Path;
 
@@ -31,6 +32,10 @@ const TOKENS_CHUNK: usize = 5; // ceil(17 / 4)
 const FRAME_PRE_PADDING: usize = 3; // (-17) % 4
 const TOKEN_OVERLAP: usize = 2; // (-3) % 5
 const FRAME_OVERLAP: usize = 5; // 2 * 4 - 3
+
+/// Spatial tile size and minimum overlap between tiles, in pixels.
+const TILE: usize = 256;
+const TILE_OVERLAP: usize = 64;
 
 const IMAGENET_MEAN: [f32; 3] = [0.485, 0.456, 0.406];
 const IMAGENET_STD: [f32; 3] = [0.229, 0.224, 0.225];
@@ -98,14 +103,15 @@ impl Block {
         let (_, s, _) = x.dims3()?;
         let h = rms_norm(x, Some(&self.norm1), EPS)?;
         let qkv = self.qkv.forward(&h)?;
-        // The reference views qkv as [B, S, heads, 3 * dim_head] and chunks the last
-        // axis: each head's 192 columns are [q(64), k(64), v(64)] in turn.
+        // The checkpoint stores each head's 192 columns as [q(64), k(64), v(64)].
         let qkv = qkv.reshape((1, s, HEADS, 3, HEAD_DIM))?;
         let split = |i: usize| -> Result<Tensor> { qkv.narrow(3, i, 1)?.squeeze(3)?.transpose(1, 2)?.contiguous() };
         let q = rope.turn(&rms_norm(&split(0)?, None, EPS)?)?;
         let k = rope.turn(&rms_norm(&split(1)?, None, EPS)?)?;
         let v = split(2)?;
-        // Flash attention in Artmancer is for 128-wide heads: pad 64 -> 128 with zeros.
+        // Flash attention is compiled for 128-wide heads, so pad 64 -> 128 with zeros and
+        // pre-scale q: 1/sqrt(128) * sqrt(2) = 1/sqrt(64), the reference's softmax scale.
+        let q = (&q * std::f64::consts::SQRT_2)?;
         let pad = |t: &Tensor| -> Result<Tensor> {
             let z = Tensor::zeros((1, HEADS, s, 128 - HEAD_DIM), t.dtype(), t.device())?;
             Tensor::cat(&[t, &z], 3)
@@ -124,7 +130,8 @@ impl Block {
     }
 }
 
-/// ViT3D decoder's 3-D RoPE (48-wide head, split-half over the full width).
+/// ViT3D decoder's 3-D RoPE: 8 frequencies per axis, rotating the first 48 of 64 channels in
+/// split halves, cosine for the `(t, h, w)` coordinates normalised to `[-1, 1)`.
 struct Rope {
     cos: Tensor,
     sin: Tensor,
@@ -132,7 +139,6 @@ struct Rope {
 
 impl Rope {
     fn new(t: usize, h: usize, w: usize, device: &Device) -> Result<Self> {
-        // inv_freq = 1 / 100 ** arange(0, 1, 0.125), 8 values per axis
         let inv: Vec<f64> = (0..8).map(|i| 100f64.powf(-(i as f64) * 0.125)).collect();
         let count = t * h * w + 1 + REGISTERS;
         let mut cos = Vec::with_capacity(count * 24);
@@ -193,7 +199,6 @@ impl VideoVaeDecoder {
         let mut w = Weights::open(&[file])?;
         let mean = w.take("latents_mean", DType::F32)?.to_device(device)?;
         let std = w.take("latents_std", DType::F32)?.to_device(device)?;
-        // post_quant_conv.weight is [24, 24, 1, 1, 1]
         let pw = w.take("post_quant_conv.weight", DType::BF16)?.reshape((LATENT_CHANNELS, LATENT_CHANNELS))?.to_device(device)?;
         let pb = w.take("post_quant_conv.bias", DType::BF16)?.to_device(device)?;
         let post = Linear::new(pw, Some(pb));
@@ -209,10 +214,9 @@ impl VideoVaeDecoder {
         Ok(Self { device: device.clone(), post, x_embed, registers, blocks, norm_out_w, norm_out_b, proj_out, mean, std })
     }
 
-    /// [1, 24, T, H, W] normalised latent -> raw decoder output [1, 3, T*4, H*16, W*16] in F32.
+    /// `[1, 24, T, H, W]` denormalised latent -> raw decoder output `[1, 3, T*4, H*16, W*16]` in f32.
     fn decode_pixels(&self, z: &Tensor) -> Result<Tensor> {
         let (_, _, t, h, w) = z.dims5()?;
-        // post-quant 1x1 conv over channels, then one token per latent voxel [t, h, w]
         let tokens = z.to_dtype(DType::BF16)?.permute((0, 2, 3, 4, 1))?.contiguous()?.reshape((1, t * h * w, LATENT_CHANNELS))?;
         let tokens = self.post.forward(&tokens)?;
         let mut hseq = self.x_embed.forward(&tokens)?;
@@ -227,17 +231,17 @@ impl VideoVaeDecoder {
                 krea2::laps::note(format!("video VAE block {} done", i + 1));
             }
         }
-        // drop the register and zero suffix tokens before the head
+        // The register and zero suffix tokens are dropped before the head.
         let x = x.narrow(1, 0, s)?;
         let y = layer_norm(&x, &self.norm_out_w, &self.norm_out_b, EPS)?;
         let y = self.proj_out.forward(&y)?.to_dtype(DType::F32)?.squeeze(0)?;
-        // [T, H, W, 3, pt, ph, pw] -> [up, c, t, pt, h, ph, w, pw]
+        // [T, H, W, 3, pt, ph, pw] -> [3, T, pt, H, ph, W, pw]
         let y = y.reshape(vec![t, h, w, OUT_CHANNELS, PATCH_T, PATCH, PATCH])?;
         y.permute(vec![3, 0, 4, 1, 5, 2, 6])?.contiguous()?.reshape((1, OUT_CHANNELS, t * PATCH_T, h * PATCH, w * PATCH))
     }
 
-    /// The pixel frames that `t` latent frames decode to: `17k + 5` pixel frames for
-    /// `5k + 2` latent frames, or 1 for a picture.
+    /// The pixel frames that `t` latent frames decode to: `17k + 5` pixel frames for `5k + 2`
+    /// latent frames, or 1 for a picture.
     pub fn frames_for(t: usize) -> usize {
         if t == 1 {
             1
@@ -246,71 +250,85 @@ impl VideoVaeDecoder {
         }
     }
 
-    fn decode_chunk(&self, z: &Tensor) -> Result<Tensor> {
-        let t = z.dim(2)?;
-        if t == 1 {
-            // still latent: decoded as a full clip of copies, keep its first real frame
-            let z = z.repeat((1, 1, TOKENS_CHUNK, 1, 1))?;
-            let dec = self.decode_pixels(&z)?;
-            return dec.narrow(2, FRAME_PRE_PADDING, 1);
+    /// One temporal clip, decoded tile by tile in space and stitched with blended overlaps.
+    fn decode_clip(&self, z: &Tensor) -> Result<Tensor> {
+        let (_, _, _, h_lat, w_lat) = z.dims5()?;
+        let (y_starts, y_lens, y_overlaps) = split_tiles(h_lat * PATCH, TILE, TILE_OVERLAP);
+        let (x_starts, x_lens, x_overlaps) = split_tiles(w_lat * PATCH, TILE, TILE_OVERLAP);
+        let mut tiles: Vec<Vec<Tensor>> = Vec::with_capacity(y_starts.len());
+        for (i, &y0) in y_starts.iter().enumerate() {
+            let mut row = Vec::with_capacity(x_starts.len());
+            for (j, &x0) in x_starts.iter().enumerate() {
+                let tile = z.narrow(3, y0 / PATCH, y_lens[i] / PATCH)?.narrow(4, x0 / PATCH, x_lens[j] / PATCH)?;
+                row.push(self.decode_pixels(&tile)?);
+            }
+            tiles.push(row);
         }
-        self.decode_pixels(z)
+        stitch_tiles(&tiles, &y_overlaps, &x_overlaps)
     }
 
-    fn decode_temporal(&self, z: &Tensor) -> Result<Vec<Tensor>> {
+    /// Chunked temporal decode: `[1, 24, T, H, W]` denormalised latent -> `[1, 3, frames, H*16, W*16]`.
+    fn decode_temporal(&self, z: &Tensor) -> Result<Tensor> {
         let z_len = z.dim(2)?;
-        let mut pad_tokens = (TOKENS_CHUNK - (z_len + TOKEN_DROP) % TOKENS_CHUNK) % TOKENS_CHUNK;
-        // The first chunk's 3 pre-padding frames are dropped, so one chunk fewer.
-        let mut num_chunks = (z_len + TOKEN_DROP + pad_tokens) / TOKENS_CHUNK - 1;
+        let num_tokens = z_len + TOKEN_DROP;
+        let mut pad_tokens = (TOKENS_CHUNK - num_tokens % TOKENS_CHUNK) % TOKENS_CHUNK;
+        // The first chunk's pre-padding frames are dropped, so one chunk fewer than the token count.
+        let mut num_chunks = (num_tokens + pad_tokens) / TOKENS_CHUNK - 1;
         if num_chunks < 1 {
-            // too few tokens for one chunk (e.g. T_lat == 2): pad an extra chunk
+            // Too few tokens for one chunk: repeat the last latent frame by a whole chunk.
             pad_tokens += TOKENS_CHUNK;
             num_chunks += 1;
         }
         let z = if pad_tokens > 0 {
             let last = z.narrow(2, z_len - 1, 1)?;
-            let pad = last.repeat((1, 1, pad_tokens, 1, 1))?;
-            Tensor::cat(&[z, &pad], 2)?
+            Tensor::cat(&[z, &last.repeat((1, 1, pad_tokens, 1, 1))?], 2)?
         } else {
             z.clone()
         };
-        let z_len_pad = z.dim(2)?;
-        let chunk_dec = TOKENS_CHUNK * RATIO_T; // 20
-        let mut out_chunks: Vec<Tensor> = Vec::new();
+        let padded_len = z.dim(2)?;
+        let chunk_frames = TOKENS_CHUNK * RATIO_T; // 20
+        let mut pieces: Vec<Tensor> = Vec::new();
         let mut overlap: Option<Tensor> = None;
         for i in 0..num_chunks {
             let start = i * TOKENS_CHUNK;
-            let end = (start + TOKENS_CHUNK + TOKEN_OVERLAP).min(z_len_pad);
-            let clip_z = z.narrow(2, start, end - start)?;
-            let dec = self.decode_chunk(&clip_z)?; // [1,3,clip_frames,H,W]
-            let frames = dec.dim(2)?;
-            // j = 0: frames 0..20, then trim the 3 padding frames
-            let j0_end = chunk_dec.min(frames);
-            let mut part0 = if j0_end > FRAME_PRE_PADDING { dec.narrow(2, FRAME_PRE_PADDING, j0_end - FRAME_PRE_PADDING)?.contiguous()? } else { dec.narrow(2, 0, 0)? };
-            if let Some(prev) = overlap.take() {
-                part0 = blend(&prev, &part0, FRAME_OVERLAP)?;
-            }
-            if part0.dim(2)? > 0 {
-                out_chunks.push(part0);
-            }
-            // j = 1: frames 20..min(40, frames), trim the 3 padding frames
-            let j1_start = chunk_dec;
-            let j1_end = (chunk_dec * 2).min(frames);
-            if j1_end > j1_start + FRAME_PRE_PADDING {
-                overlap = Some(dec.narrow(2, j1_start + FRAME_PRE_PADDING, j1_end - j1_start - FRAME_PRE_PADDING)?.contiguous()?);
-            }
-            if i == num_chunks - 1 {
-                if let Some(last) = overlap.take() {
-                    if last.dim(2)? > 0 {
-                        out_chunks.push(last);
-                    }
+            let end = (start + TOKENS_CHUNK + TOKEN_OVERLAP).min(padded_len);
+            let clip = self.decode_clip(&z.narrow(2, start, end - start)?)?;
+            let frames = clip.dim(2)?;
+            for j in 0..2 {
+                let frame_start = j * chunk_frames;
+                let frame_end = (frame_start + chunk_frames).min(frames);
+                if frame_end <= frame_start + FRAME_PRE_PADDING {
+                    continue;
+                }
+                let chunk = clip.narrow(2, frame_start + FRAME_PRE_PADDING, frame_end - frame_start - FRAME_PRE_PADDING)?;
+                if j == 0 {
+                    let chunk = match overlap.take() {
+                        Some(prev) => blend(&prev, &chunk, FRAME_OVERLAP, 2)?,
+                        None => chunk.contiguous()?,
+                    };
+                    pieces.push(chunk);
+                } else {
+                    overlap = Some(chunk.contiguous()?);
                 }
             }
         }
-        Ok(out_chunks)
+        if let Some(last) = overlap.take() {
+            pieces.push(last);
+        }
+        let dec = Tensor::cat(&pieces, 2)?;
+        if pad_tokens > 0 {
+            // Frames produced from repeated trailing latent frames were never requested.
+            let intra_tail = CLIP_LENGTH % RATIO_T;
+            let pad_frames: usize = (0..pad_tokens)
+                .map(|k| if intra_tail > 0 && (z_len + k) % TOKENS_CHUNK == 0 { intra_tail } else { RATIO_T })
+                .sum();
+            let keep = dec.dim(2)?.saturating_sub(pad_frames);
+            return dec.narrow(2, 0, keep)?.contiguous();
+        }
+        Ok(dec)
     }
 
-    /// z: [1, 24, T, H, W] normalised latents -> RGB frames in [0, 1] as bytes.
+    /// `z`: `[1, 24, T, H, W]` normalised latents -> RGB frames in `[0, 1]` as bytes.
     pub fn decode(&self, z: &Tensor) -> Result<DecodedVideo> {
         let (_, _, t, h, w) = z.dims5()?;
         if t != 1 && t % TOKENS_CHUNK != 2 {
@@ -320,14 +338,19 @@ impl VideoVaeDecoder {
         let mean = self.mean.reshape((1, LATENT_CHANNELS, 1, 1, 1))?;
         let z = z.to_dtype(DType::F32)?.to_device(&self.device)?;
         let z = z.broadcast_mul(&std)?.broadcast_add(&mean)?;
-        let chunks = if t == 1 { vec![self.decode_chunk(&z)?] } else { self.decode_temporal(&z)? };
+        let chunks = if t == 1 {
+            // A picture has no temporal extent: run a full chunk of copies, keep one real frame.
+            let clip = self.decode_clip(&z.repeat((1, 1, TOKENS_CHUNK, 1, 1))?)?;
+            vec![clip.narrow(2, FRAME_PRE_PADDING, 1)?]
+        } else {
+            vec![self.decode_temporal(&z)?]
+        };
         let (width, height) = (w * PATCH, h * PATCH);
         let rgb_mean = Tensor::new(&IMAGENET_MEAN, &self.device)?.reshape((1, OUT_CHANNELS, 1, 1, 1))?;
         let rgb_std = Tensor::new(&IMAGENET_STD, &self.device)?.reshape((1, OUT_CHANNELS, 1, 1, 1))?;
         let per_frame = width * height * 3;
         let mut frames = Vec::with_capacity(Self::frames_for(t));
         for chunk in chunks {
-            // [1, 3, F, H, W] in [-1, 1] -> [F, H, W, 3] bytes, rounded on the card.
             let bytes = chunk
                 .broadcast_mul(&rgb_std)?
                 .broadcast_add(&rgb_mean)?
@@ -346,28 +369,81 @@ impl VideoVaeDecoder {
     }
 }
 
-/// Blend the tail of `a` into the head of `b` over `extent` frames along the time axis.
-fn blend(a: &Tensor, b: &Tensor, extent: usize) -> Result<Tensor> {
-    let (a_f, b_f) = (a.dim(2)?, b.dim(2)?);
-    if a_f == 0 || b_f == 0 {
-        return b.clone().contiguous();
+/// Lay `tile_size`-wide tiles over `length`, overlapping by at least `min_overlap`. Extra overlap
+/// is spread over the gaps in whole 16-pixel patches so every tile boundary maps onto latents.
+fn split_tiles(length: usize, tile_size: usize, min_overlap: usize) -> (Vec<usize>, Vec<usize>, Vec<usize>) {
+    if tile_size >= length {
+        return (vec![0], vec![length], Vec::new());
     }
-    let n = extent.min(a_f).min(b_f);
-    let a_tail = a.narrow(2, a_f - n, n)?;
-    let b_head = b.narrow(2, 0, n)?;
-    let mut weights_a = Vec::with_capacity(n);
-    let mut weights_b = Vec::with_capacity(n);
-    for i in 0..n {
-        let pos = i as f32 / n as f32;
-        weights_a.push(1.0 - pos);
-        weights_b.push(pos);
+    let mut num_tiles = length.div_ceil(tile_size);
+    while tile_size * num_tiles < length + min_overlap * (num_tiles - 1) {
+        num_tiles += 1;
     }
-    let wa = Tensor::from_vec(weights_a, (1, 1, n, 1, 1), b.device())?;
-    let wb = Tensor::from_vec(weights_b, (1, 1, n, 1, 1), b.device())?;
-    let mixed = (a_tail.to_dtype(DType::F32)?.broadcast_mul(&wa)? + b_head.to_dtype(DType::F32)?.broadcast_mul(&wb)?)?;
-    let mixed = mixed.to_dtype(b.dtype())?;
-    let rest = if b_f > n { b.narrow(2, n, b_f - n)? } else { b.narrow(2, 0, 0)? };
-    Tensor::cat(&[mixed, rest], 2)
+    let mut overlaps = vec![min_overlap; num_tiles - 1];
+    let remaining = tile_size * num_tiles - overlaps.iter().sum::<usize>() - length;
+    for i in 0..remaining / PATCH {
+        overlaps[i % (num_tiles - 1)] += PATCH;
+    }
+    let mut starts = vec![0];
+    for i in 0..num_tiles - 1 {
+        starts.push(starts[i] + tile_size - overlaps[i]);
+    }
+    (starts, vec![tile_size; num_tiles], overlaps)
+}
+
+/// Blend the tail of `a` into the head of `b` over `extent` positions along `axis`, keeping the
+/// rest of `b`. The weights ramp linearly from all-`a` to all-`b`.
+fn blend(a: &Tensor, b: &Tensor, extent: usize, axis: usize) -> Result<Tensor> {
+    let (a_len, b_len) = (a.dim(axis)?, b.dim(axis)?);
+    let n = extent.min(a_len).min(b_len);
+    if n == 0 {
+        return b.contiguous();
+    }
+    let a_tail = a.narrow(axis, a_len - n, n)?;
+    let b_head = b.narrow(axis, 0, n)?;
+    let mut shape = vec![1usize; a.rank()];
+    shape[axis] = n;
+    let pos: Vec<f32> = (0..n).map(|i| i as f32 / n as f32).collect();
+    let weight_a = Tensor::from_vec(pos.iter().map(|p| 1.0 - p).collect(), shape.clone(), b.device())?;
+    let weight_b = Tensor::from_vec(pos, shape, b.device())?;
+    let mixed = (a_tail.to_dtype(DType::F32)?.broadcast_mul(&weight_a)?
+        + b_head.to_dtype(DType::F32)?.broadcast_mul(&weight_b)?)?
+    .to_dtype(b.dtype())?;
+    if n == b_len {
+        return mixed.contiguous();
+    }
+    Tensor::cat(&[mixed, b.narrow(axis, n, b_len - n)?], axis)
+}
+
+/// Join a grid of `[1, 3, F, H, W]` tiles into one clip: blend each tile's top/left edge into its
+/// neighbour, then trim the overlap from every tile that has a neighbour after it.
+fn stitch_tiles(tiles: &[Vec<Tensor>], height_overlaps: &[usize], width_overlaps: &[usize]) -> Result<Tensor> {
+    let rows = tiles.len();
+    let cols = tiles[0].len();
+    let mut out_rows: Vec<Tensor> = Vec::with_capacity(rows);
+    for i in 0..rows {
+        let mut out_row: Vec<Tensor> = Vec::with_capacity(cols);
+        for j in 0..cols {
+            let mut tile = tiles[i][j].clone();
+            if i > 0 {
+                tile = blend(&tiles[i - 1][j], &tile, height_overlaps[i - 1], 3)?;
+            }
+            if j > 0 {
+                tile = blend(&tiles[i][j - 1], &tile, width_overlaps[j - 1], 4)?;
+            }
+            if i < rows - 1 {
+                let keep = tile.dim(3)? - height_overlaps[i];
+                tile = tile.narrow(3, 0, keep)?.contiguous()?;
+            }
+            if j < cols - 1 {
+                let keep = tile.dim(4)? - width_overlaps[j];
+                tile = tile.narrow(4, 0, keep)?.contiguous()?;
+            }
+            out_row.push(tile);
+        }
+        out_rows.push(Tensor::cat(&out_row, 4)?);
+    }
+    Tensor::cat(&out_rows, 3)
 }
 
 #[cfg(test)]
@@ -382,5 +458,20 @@ mod tests {
         assert_eq!(VideoVaeDecoder::frames_for(37), 124);
         assert_eq!(CLIP_LENGTH % RATIO_T, 1);
     }
-}
 
+    #[test]
+    fn tiles_cover_the_frame_exactly() {
+        for (length, tiles, overlaps) in [
+            (256, vec![0], vec![]),
+            (384, vec![0, 128], vec![128]),
+            (512, vec![0, 128, 256], vec![128, 128]),
+            (1024, vec![0, 192, 384, 576, 768], vec![64, 64, 64, 64]),
+        ] {
+            let (starts, lens, ovs) = split_tiles(length, TILE, TILE_OVERLAP);
+            assert_eq!(starts, tiles);
+            assert_eq!(ovs, overlaps);
+            let end = starts.last().unwrap() + lens.last().unwrap();
+            assert_eq!(end, length);
+        }
+    }
+}

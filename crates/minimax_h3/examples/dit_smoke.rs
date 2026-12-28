@@ -32,19 +32,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let audio = Tensor::randn(0f32, 1f32, (1, 32, 2, 8), &device)?;
     let input = ForwardInput {
         video: &video,
-        audio: Some(&audio),
+        audio: &audio,
         text: &text,
         text_tags: None,
-        sigma: 1.0,
-        keyframes: &[],
-        frame_count: None,
-        seed: 1,
-        visual_cond_noise_aug: 0.999,
+        sigma_video: 1.0,
+        sigma_audio: 1.0,
     };
     let t1 = std::time::Instant::now();
     let out = dit.forward(&input)?;
     let video = out.video.to_dtype(DType::F32)?.to_device(&Device::Cpu)?;
-    let audio = out.audio.unwrap().to_dtype(DType::F32)?.to_device(&Device::Cpu)?;
+    let audio = out.audio.to_dtype(DType::F32)?.to_device(&Device::Cpu)?;
     let stats = |t: &Tensor| -> Result<(f32, f32), Box<dyn std::error::Error>> {
         let v = t.flatten_all()?.to_vec1::<f32>()?;
         let mean = v.iter().sum::<f32>() / v.len() as f32;
