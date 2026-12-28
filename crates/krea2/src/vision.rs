@@ -158,12 +158,14 @@ impl Eyes {
         }
         let mut get = |name: String| w.take(&format!("{root}.{name}"), DType::F32)?.to_device(device);
         let mut blocks = Vec::with_capacity(count);
+        crate::laps::progress("Loading the image reader", 0, count);
         for i in 0..count {
             let mut part = |name: &str| Ok::<_, candle_core::Error>((get(format!("blocks.{i}.{name}.weight"))?, get(format!("blocks.{i}.{name}.bias"))?));
             let mut linear = |name: &str| part(name).map(|(w, b)| Linear::new(w, Some(b)));
             let (qkv, proj, up, down) = (linear("attn.qkv")?, linear("attn.proj")?, linear("mlp.linear_fc1")?, linear("mlp.linear_fc2")?);
             let mut norm = |name: &str| part(name).map(|(scale, shift)| LayerNorm { scale, shift });
             blocks.push(Block { norm1: norm("norm1")?, qkv, proj, norm2: norm("norm2")?, up, down });
+            crate::laps::progress("Loading the image reader", i + 1, count);
         }
         let mut merger = |name: String, joined_first| -> Result<Merger> {
             let mut part = |p: &str| Ok::<_, candle_core::Error>((get(format!("{name}.{p}.weight"))?, get(format!("{name}.{p}.bias"))?));
@@ -207,6 +209,7 @@ impl Eyes {
             Tensor::cat(&[(a.broadcast_mul(&cos)? - b.broadcast_mul(&sin)?)?, (b.broadcast_mul(&cos)? + a.broadcast_mul(&sin)?)?], 3)
         };
         let mut deep = Vec::with_capacity(self.deep.len());
+        crate::laps::progress("Looking at a reference image", 0, self.blocks.len());
         for (i, block) in self.blocks.iter().enumerate() {
             let qkv = block.qkv.forward(&block.norm1.forward(&x)?)?.reshape((1, order.len(), 3, self.cfg.heads, head))?;
             let part = |i: usize| qkv.narrow(2, i, 1)?.squeeze(2)?.transpose(1, 2)?.contiguous();
@@ -216,6 +219,7 @@ impl Eyes {
             if let Some(n) = self.cfg.deep.iter().position(|d| *d == i) {
                 deep.push(self.deep[n].forward(&x)?);
             }
+            crate::laps::progress("Looking at a reference image", i + 1, self.blocks.len());
         }
         Ok(Sight { tokens: self.merger.forward(&x)?, deep, grid: (rows / 2, cols / 2) })
     }

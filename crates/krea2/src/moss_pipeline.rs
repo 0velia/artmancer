@@ -152,7 +152,7 @@ impl MossImage {
             candle_core::bail!("both sides must be a multiple of 16, not {width} x {height}")
         }
         redo.check(None, width, height)?;
-        crate::laps::doing("preparing the prompt");
+        crate::laps::doing("Preparing: turning your words into tokens");
         if !tell(Progress::Reading) {
             return Ok(None);
         }
@@ -178,7 +178,7 @@ impl MossImage {
         if !places.is_empty() {
             wanted.push(ids(&self.prompts, &against)?.0);
         }
-        crate::laps::doing("text encoder is reading the prompt");
+        crate::laps::doing("Text encoder: turns the prompt into what the image model understands (loaded from disk if needed)");
         let mut texts = self.read(wanted)?;
         let against = if places.is_empty() { None } else { texts.pop() };
         let against = against.as_ref().map(|t| (t, &places[..]));
@@ -188,7 +188,7 @@ impl MossImage {
         // Stays for the previews, so it comes before the blocks are counted, as do the ends.
         let mut decoder = Some(self.decoder(STRIPS[0], &self.device)?);
         conv::quick(&self.device);
-        crate::laps::doing("preparing the image model");
+        crate::laps::doing("Image model: moving its parts onto the graphics card");
         self.moss.wake_ends()?;
         let size = self.moss.blocks().block_size();
         self.moss.blocks().set_resident(fitting(&self.device, size, width * height));

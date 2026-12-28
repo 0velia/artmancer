@@ -41,6 +41,7 @@ pub const NAME: &str = "Artmancer";
 
 fn main() -> eframe::Result {
     let _ = krea2::laps::LIVE.set(activity::push);
+    let _ = krea2::laps::PROGRESS.set(activity::progress);
     if std::env::args().any(|a| a == "--check") {
         return check();
     }
