@@ -279,7 +279,7 @@ impl QwenImage21 {
         }
         let (h, w) = (height / QWEN21_COMPRESSION, width / QWEN21_COMPRESSION);
         redo.check(edit.first().map(|e| (e.width, e.height)), width, height)?;
-        crate::laps::doing("preparing the prompt");
+        crate::laps::doing("Preparing: turning your words into tokens");
         if !tell(Progress::Reading) {
             return Ok(None);
         }
@@ -321,12 +321,13 @@ impl QwenImage21 {
         let over = redo.over.map(|(p, _)| Ok::<_, Error>((p.in_steps(16)?, p.key()))).transpose()?;
         self.edited.retain(|(key, _)| pictures.iter().any(|p| p.1 == *key) || over.as_ref().is_some_and(|o| o.1 == *key));
         let mut edited = Vec::with_capacity(pictures.len());
-        for (picture, key, at) in &pictures {
+        for (n, (picture, key, at)) in pictures.iter().enumerate() {
+            crate::laps::doing(&format!("VAE is encoding reference image {} of {}", n + 1, pictures.len()));
             edited.push(Edited { latent: self.encode(picture, *key)?, at: at - skip });
         }
         let over = over.map(|(picture, key)| self.encode(&picture, key)).transpose()?;
         let kept = redo.kept(over.as_ref().or(edited.first().map(|e| &e.latent)), 1)?;
-        crate::laps::doing("text encoder is reading the prompt");
+        crate::laps::doing("Text encoder: turns the prompt into what the image model understands (loaded from disk if needed)");
         let mut texts = self.read(wanted, skip, &pictures)?;
         let against = if places.is_empty() { None } else { texts.pop() };
         let against = against.as_ref().map(|t| (t, &places[..]));
@@ -335,7 +336,7 @@ impl QwenImage21 {
         // Stays for the previews, so it comes before the blocks are counted, as do the ends.
         let mut decoder = Some(self.decoder(PARTS[0].0, &self.device)?);
         conv::quick(&self.device);
-        crate::laps::doing("preparing the image model");
+        crate::laps::doing("Image model: moving its parts onto the graphics card");
         self.model.wake_ends()?;
         // What is known of the pictures to edit comes along in every block.
         let known: usize = edit.iter().map(|e| e.width * e.height).sum();

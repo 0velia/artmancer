@@ -1653,7 +1653,10 @@ impl App {
     /// Edits this picture, or writes the next prompt from it as well. The ones before it go.
     fn refer_to(&mut self, ctx: &egui::Context, file: PathBuf) {
         let before = std::mem::take(&mut self.references);
-        self.unfollow();
+        // In place of another, the chosen size stays.
+        if before.is_empty() {
+            self.unfollow();
+        }
         // It is shown there.
         self.settings.studio = false;
         if !self.add_reference(ctx, file) {
@@ -1728,10 +1731,8 @@ impl App {
         if i >= self.references.len() || !self.add_reference(ctx, file) {
             return;
         }
+        // The chosen size stays. There is a button for taking the picture's.
         self.references.swap_remove(i);
-        if i == 0 {
-            self.unfollow();
-        }
     }
 
     /// Two pictures change places, and their names in the prompt go with them.
@@ -1744,9 +1745,6 @@ impl App {
             name_of(if n == a + 1 { b + 1 } else if n == b + 1 { a + 1 } else { n })
         });
         self.enhanced = None;
-        if a == 0 || b == 0 {
-            self.unfollow();
-        }
     }
 
     fn slot_act(&mut self, ctx: &egui::Context, act: Slot) {
@@ -1779,7 +1777,7 @@ impl App {
             std::cmp::Ordering::Equal => String::new(),
             std::cmp::Ordering::Greater => name_of(n - 1),
         });
-        if i == 0 {
+        if self.references.is_empty() {
             self.unfollow();
         }
     }
@@ -1921,16 +1919,35 @@ impl App {
         match self.references.first() {
             Some(r) if self.edits() || self.remixes() => {
                 if self.followed.is_none() {
-                    // The first is what the models are used to for editing. The other is not less than the picture has.
-                    let pixels = if self.edits() { EDITED } else { (r.size.w * r.size.h).clamp(EDITED, sizes::MAX_PIXELS) };
-                    let (w, h) = sizes::with_shape(r.size.w, r.size.h, pixels);
-                    let new = sizes::custom(w, h);
+                    let new = self.size_for(r);
                     self.followed = Some((self.size, new));
                     self.size = new;
                     self.custom = None;
                 }
             }
             _ => self.unfollow(),
+        }
+    }
+
+    /// The size that suits a new picture made from this one.
+    fn size_for(&self, r: &Reference) -> Size {
+        // The first is what the models are used to for editing. The other is not less than the picture has.
+        let pixels = if self.edits() { EDITED } else { (r.size.w * r.size.h).clamp(EDITED, sizes::MAX_PIXELS) };
+        let (w, h) = sizes::with_shape(r.size.w, r.size.h, pixels);
+        sizes::custom(w, h)
+    }
+
+    fn size_button(&mut self, ui: &mut egui::Ui) {
+        let Some(new) = self.references.first().map(|r| self.size_for(r)) else { return };
+        if new == self.size {
+            return;
+        }
+        let words = format!("Use image 1's shape: {} × {}", new.w, new.h);
+        if action(ui, &icons::FULL, &words, true).on_hover_text("Changes the size of the new image to suit the first reference").clicked() {
+            let before = self.followed.map_or(self.size, |f| f.0);
+            self.followed = Some((before, new));
+            self.size = sizes::within(new, self.longest());
+            self.custom = None;
         }
     }
 
@@ -3863,6 +3880,7 @@ impl App {
             ui.add_space(4.0);
             if edits {
                 self.numbered(ui, SIDE);
+                self.size_button(ui);
                 self.paint_line(ui);
                 ui.add_space(6.0);
                 return;
@@ -3933,6 +3951,7 @@ impl App {
                 }));
             });
         });
+        self.size_button(ui);
         self.paint_line(ui);
         ui.add_space(6.0);
         if let Some(act) = act {

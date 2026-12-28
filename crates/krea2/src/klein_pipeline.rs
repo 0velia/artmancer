@@ -206,7 +206,7 @@ impl KleinPipeline {
         }
         let (h, w) = (height / COMPRESSION, width / COMPRESSION);
         redo.check(edit.first().map(|e| (e.width, e.height)), width, height)?;
-        crate::laps::doing("preparing the prompt");
+        crate::laps::doing("Preparing: turning your words into tokens");
         if !tell(Progress::Reading) {
             return Ok(None);
         }
@@ -222,7 +222,14 @@ impl KleinPipeline {
         }
         let keys: Vec<u64> = edit.iter().chain(redo.over.map(|o| o.0)).map(ToEdit::key).collect();
         self.edited.retain(|(key, _)| keys.contains(key));
-        let edited = edit.iter().map(|e| self.encode(e)).collect::<Result<Vec<_>>>()?;
+        let edited = edit
+            .iter()
+            .enumerate()
+            .map(|(n, e)| {
+                crate::laps::doing(&format!("VAE is encoding reference image {} of {}", n + 1, edit.len()));
+                self.encode(e)
+            })
+            .collect::<Result<Vec<_>>>()?;
         if !edit.is_empty() {
             note(format!("editing {}", images(edit.len())));
         }
@@ -236,14 +243,14 @@ impl KleinPipeline {
         };
         let stresses = (stress(prompt)?, without.as_ref().map(|l| stress(&l.prompt)).transpose()?.unwrap_or_default());
         let kept = redo.kept(over.as_ref().or(edited.first()), 1)?;
-        crate::laps::doing("text encoder is reading the prompt");
+        crate::laps::doing("Text encoder: turns the prompt into what the image model understands (loaded from disk if needed)");
         let texts = self.read(wanted)?;
 
         let start = Tensor::from_vec(noise::torch_randn(seed, CHANNELS * h * w), (1, CHANNELS, h, w), &self.device)?;
         // Stays for the previews, so it comes before the blocks are counted, as do the ends.
         let mut decoder = Some(self.decoder(STRIPS[0], &self.device)?);
         conv::quick(&self.device);
-        crate::laps::doing("preparing the image model");
+        crate::laps::doing("Image model: moving its parts onto the graphics card");
         self.model.wake_ends()?;
         // Pictures to edit come along in every block.
         let known: usize = edit.iter().map(|e| e.width * e.height).sum();

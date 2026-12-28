@@ -51,6 +51,16 @@ pub fn stop() {
 /// Where the app wants to hear at once what is being done.
 pub static LIVE: std::sync::OnceLock<fn(&str)> = std::sync::OnceLock::new();
 
+/// The same for work that can be counted.
+pub static PROGRESS: std::sync::OnceLock<fn(&str, usize, usize)> = std::sync::OnceLock::new();
+
+/// `done` of `total` parts of `what`. The first call has `done` 0.
+pub fn progress(what: &str, done: usize, total: usize) {
+    if let Some(tell) = PROGRESS.get() {
+        tell(what, done, total);
+    }
+}
+
 /// Said before slow work, unlike a note, which is read after it.
 pub fn doing(what: &str) {
     if let Some(tell) = LIVE.get() {

@@ -288,6 +288,7 @@ The original is never changed. The result is a new image. Saying what should sta
 
 - **Replace:** drop a file onto its small picture, or right-click it and choose **Replace from a file…** or **Replace with the copied image**. Its name in the prompt stays.
 - **Swap:** drag one small picture onto another, or right-click and choose **Move left** or **Move right**. The names in your prompt move with their pictures.
+- **Size:** replacing or moving images keeps the size you chose. **Use image 1's shape** below the images changes it to suit the first one.
 - **Paste a new one:** right-click **Load image** or the plus and choose **Paste the copied image**.
 
 **Moving someone to another place?** Describe the pose too: `The same person sitting upright on a chair in a cafe, both hands around a cup`. What you don't mention stays as it was, so a hand that leaned on a fence may end up in the middle of a table.
