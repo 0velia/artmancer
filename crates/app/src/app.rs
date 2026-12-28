@@ -8,6 +8,7 @@ use krea2::pipeline::{Files, Progress};
 use krea2::qwen21_pipeline::rename;
 use krea2::write::First;
 
+use crate::activity;
 use crate::downloads::Downloads;
 use crate::credits;
 use crate::frame;
@@ -139,6 +140,72 @@ struct Reference {
     painted: Option<(Painted, egui::TextureHandle)>,
 }
 
+/// What can be done with one reference picture.
+enum Slot {
+    Replace(usize),
+    Paste(usize),
+    /// A picture from the clipboard as one more.
+    PasteNew,
+    Swap(usize, usize),
+    Remove(usize),
+    Paint,
+}
+
+/// The menu of a right click on a reference picture.
+fn slot_menu(r: &egui::Response, i: usize, count: usize, paint: bool, act: &mut Option<Slot>) {
+    r.context_menu(|ui| {
+        let mut item = |ui: &mut egui::Ui, words: &str, what: Slot| {
+            if ui.button(words).clicked() {
+                *act = Some(what);
+                ui.close();
+            }
+        };
+        item(ui, "Replace from a file…", Slot::Replace(i));
+        item(ui, "Replace with the copied image", Slot::Paste(i));
+        if paint && i == 0 {
+            item(ui, "Paint what changes", Slot::Paint);
+        }
+        if i > 0 {
+            item(ui, "Move left", Slot::Swap(i, i - 1));
+        }
+        if i + 1 < count {
+            item(ui, "Move right", Slot::Swap(i, i + 1));
+        }
+        item(ui, "Leave this image out", Slot::Remove(i));
+    });
+}
+
+/// Saves the image in the clipboard, so that it can be used like a file.
+fn pasted_picture() -> Result<PathBuf, String> {
+    let copied = arboard::Clipboard::new().and_then(|mut c| c.get_image()).map_err(|_| "There is no image in the clipboard".to_string())?;
+    let folder = store::home().join("user").join("references");
+    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.as_millis());
+    let file = folder.join(format!("pasted-{time}.png"));
+    let picture = image::RgbaImage::from_raw(copied.width as u32, copied.height as u32, copied.bytes.into_owned()).ok_or("The copied image is incomplete")?;
+    picture.save(&file).map_err(|e| e.to_string())?;
+    Ok(file)
+}
+
+/// Where a file is being dragged. Windows sends no pointer events meanwhile, so it is asked.
+fn drag_position(ctx: &egui::Context) -> Option<Pos2> {
+    #[cfg(windows)]
+    {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetCursorPos(point: *mut [i32; 2]) -> i32;
+        }
+        let mut at = [0i32; 2];
+        // SAFETY: a POINT is two 32 bit numbers, and this one lives through the call.
+        if unsafe { GetCursorPos(&mut at) } != 0 {
+            let window = ctx.input(|i| i.viewport().inner_rect)?;
+            let scale = ctx.pixels_per_point();
+            return Some(Pos2::new(at[0] as f32 / scale, at[1] as f32 / scale) - window.min.to_vec2());
+        }
+    }
+    ctx.input(|i| i.pointer.latest_pos())
+}
+
 /// Pixels that an edited picture starts with, as in Qwen's own script.
 const EDITED: u32 = 1 << 20;
 
@@ -242,6 +309,10 @@ pub struct App {
     idea: Option<String>,
     /// Pictures to edit, in the order of their numbers. The prompt is only written from the first.
     references: Vec<Reference>,
+    /// Where each reference picture was last drawn, for files dropped on it.
+    slots: Vec<(usize, Rect)>,
+    /// Where a file is being dragged over the window.
+    drag_at: Option<Pos2>,
     /// The size before it followed the picture to edit, and the one since.
     followed: Option<(Size, Size)>,
     /// The same for a size that the model can't make.
@@ -290,6 +361,7 @@ pub struct App {
     /// What is typed above the open list, and the button it belongs to.
     search: Option<(egui::Id, String)>,
     pub show_settings: bool,
+    big_prompt: bool,
     page: Page,
     pub downloads: Downloads,
     pub update: Update,
@@ -353,6 +425,8 @@ impl App {
             idea: None,
             enhanced: None,
             references: Vec::new(),
+            slots: Vec::new(),
+            drag_at: None,
             followed: None,
             shrunk: None,
             show_reference: false,
@@ -377,6 +451,7 @@ impl App {
             preview: None,
             search: None,
             show_settings: false,
+            big_prompt: false,
             page: Page::Folders,
             lists: Lists::load(store::home().join("user/lists")),
             drawn: None,
@@ -1578,7 +1653,10 @@ impl App {
     /// Edits this picture, or writes the next prompt from it as well. The ones before it go.
     fn refer_to(&mut self, ctx: &egui::Context, file: PathBuf) {
         let before = std::mem::take(&mut self.references);
-        self.unfollow();
+        // In place of another, the chosen size stays.
+        if before.is_empty() {
+            self.unfollow();
+        }
         // It is shown there.
         self.settings.studio = false;
         if !self.add_reference(ctx, file) {
@@ -1648,6 +1726,49 @@ impl App {
         }
     }
 
+    /// Puts another picture in the place of one. Its name in the prompt stays.
+    fn replace_reference(&mut self, ctx: &egui::Context, i: usize, file: PathBuf) {
+        if i >= self.references.len() || !self.add_reference(ctx, file) {
+            return;
+        }
+        // The chosen size stays. There is a button for taking the picture's.
+        self.references.swap_remove(i);
+    }
+
+    /// Two pictures change places, and their names in the prompt go with them.
+    fn swap_references(&mut self, a: usize, b: usize) {
+        if a == b || a.max(b) >= self.references.len() {
+            return;
+        }
+        self.references.swap(a, b);
+        self.prompt = rename(&self.prompt, |n| {
+            name_of(if n == a + 1 { b + 1 } else if n == b + 1 { a + 1 } else { n })
+        });
+        self.enhanced = None;
+    }
+
+    fn slot_act(&mut self, ctx: &egui::Context, act: Slot) {
+        match act {
+            Slot::Replace(i) => {
+                let dialog = rfd::FileDialog::new().set_title("Replace the reference image").add_filter("Image", &["png", "jpg", "jpeg"]);
+                if let Some(file) = dialog.pick_file() {
+                    self.replace_reference(ctx, i, file);
+                }
+            }
+            Slot::Paste(i) => match pasted_picture() {
+                Ok(file) => self.replace_reference(ctx, i, file),
+                Err(e) => self.notice = Some(e),
+            },
+            Slot::PasteNew => match pasted_picture() {
+                Ok(file) => self.add_references(ctx, vec![file]),
+                Err(e) => self.notice = Some(e),
+            },
+            Slot::Swap(a, b) => self.swap_references(a, b),
+            Slot::Remove(i) => self.drop_reference(i),
+            Slot::Paint => self.paint(ctx),
+        }
+    }
+
     /// The names of the others in the prompt follow their new numbers.
     fn drop_reference(&mut self, i: usize) {
         self.references.remove(i);
@@ -1656,7 +1777,7 @@ impl App {
             std::cmp::Ordering::Equal => String::new(),
             std::cmp::Ordering::Greater => name_of(n - 1),
         });
-        if i == 0 {
+        if self.references.is_empty() {
             self.unfollow();
         }
     }
@@ -1798,16 +1919,35 @@ impl App {
         match self.references.first() {
             Some(r) if self.edits() || self.remixes() => {
                 if self.followed.is_none() {
-                    // The first is what the models are used to for editing. The other is not less than the picture has.
-                    let pixels = if self.edits() { EDITED } else { (r.size.w * r.size.h).clamp(EDITED, sizes::MAX_PIXELS) };
-                    let (w, h) = sizes::with_shape(r.size.w, r.size.h, pixels);
-                    let new = sizes::custom(w, h);
+                    let new = self.size_for(r);
                     self.followed = Some((self.size, new));
                     self.size = new;
                     self.custom = None;
                 }
             }
             _ => self.unfollow(),
+        }
+    }
+
+    /// The size that suits a new picture made from this one.
+    fn size_for(&self, r: &Reference) -> Size {
+        // The first is what the models are used to for editing. The other is not less than the picture has.
+        let pixels = if self.edits() { EDITED } else { (r.size.w * r.size.h).clamp(EDITED, sizes::MAX_PIXELS) };
+        let (w, h) = sizes::with_shape(r.size.w, r.size.h, pixels);
+        sizes::custom(w, h)
+    }
+
+    fn size_button(&mut self, ui: &mut egui::Ui) {
+        let Some(new) = self.references.first().map(|r| self.size_for(r)) else { return };
+        if new == self.size {
+            return;
+        }
+        let words = format!("Use image 1's shape: {} × {}", new.w, new.h);
+        if action(ui, &icons::FULL, &words, true).on_hover_text("Changes the size of the new image to suit the first reference").clicked() {
+            let before = self.followed.map_or(self.size, |f| f.0);
+            self.followed = Some((before, new));
+            self.size = sizes::within(new, self.longest());
+            self.custom = None;
         }
     }
 
@@ -2189,7 +2329,7 @@ impl App {
     /// of the rest is shown.
     fn family_line(&mut self, ui: &mut egui::Ui) {
         let now = self.family();
-        line(ui, "Model", |ui| {
+        line(ui, "Platform", |ui| {
             let button = ui.horizontal(|ui| {
                 let button = dropdown(ui, now.name(), theme::TEXT);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.zen_switch(ui));
@@ -2489,6 +2629,36 @@ impl App {
     }
 
     /// Where the files for the menus come from.
+    /// The prompt with room to read and write it. The same text as in the small box.
+    fn prompt_window(&mut self, ctx: &egui::Context) {
+        if !self.big_prompt {
+            return;
+        }
+        let writing = self.writing();
+        let size = ctx.content_rect().size();
+        let look = egui::Frame::new().fill(theme::PANEL).stroke(Stroke::new(1.0, theme::LINE)).inner_margin(Margin::same(24));
+        let mut done = false;
+        let shown = egui::Modal::new(egui::Id::unique("big prompt")).frame(look).show(ctx, |ui| {
+            ui.set_width((size.x * 0.7).min(900.0));
+            ui.label(RichText::new("PROMPT").font(theme::black(20.0)));
+            let high = (size.y * 0.6).max(300.0);
+            egui::ScrollArea::vertical().max_height(high).auto_shrink(false).show(ui, |ui| {
+                let edit = egui::TextEdit::multiline(&mut self.prompt)
+                    .hint_text(RichText::new("Describe the image you want").color(theme::MUTED))
+                    .font(FontId::proportional(18.0))
+                    .desired_width(f32::INFINITY)
+                    .min_size(Vec2::new(0.0, high));
+                ui.add_enabled(!writing, edit).request_focus();
+            });
+            done = ui.button("Done").on_hover_text("Back to the main window (Esc)").clicked();
+        });
+        // Ctrl+Enter generates, so the window gets out of the way.
+        let go = ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
+        if done || go || shown.should_close() {
+            self.big_prompt = false;
+        }
+    }
+
     fn settings_window(&mut self, ctx: &egui::Context) {
         if !self.show_settings {
             return;
@@ -2730,6 +2900,10 @@ impl App {
                     self.show_settings = true;
                 }
                 ui.add_space(8.0);
+                if icon_button(ui, "Activity: what is happening now (F12)", &icons::WORDS).clicked() {
+                    activity::toggle();
+                }
+                ui.add_space(8.0);
                 let open = self.gallery.open;
                 let hint = if open { "Close the gallery (Esc)" } else { "Gallery (Ctrl+G)" };
                 let keys = ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::G));
@@ -2889,28 +3063,28 @@ impl App {
     fn side(&mut self, ui: &mut egui::Ui, narrow: f32) {
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
-            self.title(ui);
-            ui.add_space(24.0);
             ui.set_max_width(narrow);
-            if let Some((words, failed)) = self.download_words() {
-                line(ui, "Download", |ui| {
-                    if dropdown(ui, &words, if failed { theme::WARN } else { theme::TEXT }).clicked() {
-                        self.open_downloads();
-                    }
-                });
-            }
+            self.title(ui);
             ui.add_enabled_ui(!self.writing(), |ui| {
                 let parts = self.family().parts();
-                let files = [(parts[0], "Model file"), (parts[1], "Text encoder"), (parts[2], "VAE")];
+                let files = [(parts[0], "Model"), (parts[1], "Text encoder"), (parts[2], "VAE")];
                 // What is missing must not hide in Zen mode.
                 let missing = |app: &Self, part| app.looking.is_none() && app.chosen(part).is_none();
-                for (part, title) in files {
+                if !missing(self, parts[0]) {
+                    self.family_line(ui);
+                }
+                self.file_menu(ui, parts[0], files[0].1);
+                for &(part, title) in &files[1..] {
                     if missing(self, part) {
                         self.file_menu(ui, part, title);
                     }
                 }
-                if !missing(self, parts[0]) {
-                    self.family_line(ui);
+                if let Some((words, failed)) = self.download_words() {
+                    line(ui, "Download", |ui| {
+                        if dropdown(ui, &words, if failed { theme::WARN } else { theme::TEXT }).clicked() {
+                            self.open_downloads();
+                        }
+                    });
                 }
                 self.style_line(ui);
                 self.character_line(ui);
@@ -2926,7 +3100,7 @@ impl App {
                     self.gambit_table(ui);
                 }
                 if !self.zen() {
-                    for (part, title) in files {
+                    for &(part, title) in &files[1..] {
                         if !missing(self, part) {
                             self.file_menu(ui, part, title);
                         }
@@ -2950,33 +3124,20 @@ impl App {
         });
     }
 
-    /// The size in large letters, which opens its menu.
+    /// The shape and size, which open their menu.
     fn title(&mut self, ui: &mut egui::Ui) {
         let shape = sizes::shape_of(self.size).filter(|_| self.custom.is_none());
-        let shape = shape.map_or("Custom", |i| sizes::SHAPES[i].0).to_uppercase();
-        let size = format!("{}×{}", self.size.w, self.size.h);
-        const LARGE: f32 = 50.0;
-        const LIST: f32 = 48.0;
-        let p = ui.painter().clone();
-        // The widest possible one sets the letters, so all sizes look the same.
-        let widest = theme::heavy(&p, "LANDSCAPE", LARGE, theme::YELLOW).size().x.max(theme::heavy(&p, "2368×1776", LARGE, theme::YELLOW).size().x + LIST);
-        let large = LARGE * (ui.available_width() / widest).min(1.0);
-        let row = large * 1.08;
+        let shape = shape.map_or("Custom", |i| sizes::SHAPES[i].0);
+        let text = format!("{shape}, {} × {}", self.size.w, self.size.h);
         let open = !self.writing();
-        let lines = [shape, size].map(|t| theme::heavy(&p, &t, large, theme::YELLOW));
-        let width = lines[0].size().x.max(lines[1].size().x + if open { LIST } else { 0.0 });
-        let (rect, r) = ui.allocate_exact_size(Vec2::new(width, row * 2.0), if open { Sense::click() } else { Sense::hover() });
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, open, format!("Size, {} × {}", self.size.w, self.size.h)));
-        let end = rect.left() + lines[1].size().x;
-        for (i, line) in lines.into_iter().enumerate() {
-            let middle = rect.top() + row * (i as f32 + 0.5);
-            p.galley(Pos2::new(rect.left(), middle - line.size().y / 2.0), line, theme::YELLOW);
-        }
-        if open {
-            let ink = if r.hovered() || r.has_focus() { theme::TEXT } else { theme::YELLOW };
-            theme::icon(&p, &icons::MENU, Pos2::new(end + LIST / 2.0 + 4.0, rect.bottom() - row / 2.0), LIST, ink);
-            self.size_menu(&r.on_hover_text("Choose another shape or size"));
-        }
+        line(ui, "Size", |ui| {
+            ui.add_enabled_ui(open, |ui| {
+                let button = dropdown(ui, &text, theme::TEXT);
+                if open {
+                    self.size_menu(&button.on_hover_text("Choose another shape or size"));
+                }
+            });
+        });
     }
 
     fn may_add_lora(&self) -> bool {
@@ -3522,7 +3683,7 @@ impl App {
         let row = (ui.fonts_mut(|f| f.row_height(&FontId::proportional(16.0))) * dots).round() / dots;
         let text = ((ui.available_height() - buttons - if second { 6.0 } else { 8.0 }) / row).floor() * row + 2.0;
         let whole = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), text));
-        let room = (whole.width() - 34.0 - 4.0).max(40.0);
+        let room = (whole.width() - 64.0 - 4.0).max(40.0);
         let pills = pack_pills(ui, &triggers, room);
         let pills_height = if pills.is_empty() { 0.0 } else { pills.len() as f32 * (PILL + PILL_GAP) + 6.0 };
         if !pills.is_empty() {
@@ -3538,7 +3699,7 @@ impl App {
             .desired_width(f32::INFINITY)
             .margin(Margin::symmetric(2, 2))
             .frame(egui::Frame::NONE);
-        let area = Rect::from_min_max(Pos2::new(whole.min.x, whole.min.y + pills_height), Pos2::new(whole.right() - 34.0, whole.max.y));
+        let area = Rect::from_min_max(Pos2::new(whole.min.x, whole.min.y + pills_height), Pos2::new(whole.right() - 64.0, whole.max.y));
         let size = Vec2::new((area.width() - 12.0).max(24.0), (area.height() - 2.0).max(row));
         let typing = ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
@@ -3576,6 +3737,13 @@ impl App {
             if let Some(name) = picked {
                 self.write_in_prompt(ui.ctx(), format!("__{name}__"));
             }
+        }
+        // Beside the others: under them it would reach the lines below the prompt.
+        let beside = Rect::from_min_size(corner.min - Vec2::new(30.0, 0.0), Vec2::splat(30.0));
+        let mut beside = ui.new_child(UiBuilder::new().max_rect(beside));
+        let keys = beside.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::E));
+        if icon_button(&mut beside, "Large prompt editor (Ctrl+E)", &icons::FULL).clicked() || keys {
+            self.big_prompt = true;
         }
         ui.spacing_mut().item_spacing.y = 0.0;
         // The buttons stand at the end, whatever is left between.
@@ -3715,13 +3883,17 @@ impl App {
             ui.add_space(4.0);
             if edits {
                 self.numbered(ui, SIDE);
+                self.size_button(ui);
                 self.paint_line(ui);
                 ui.add_space(6.0);
                 return;
             }
+            let mut act = None;
             ui.horizontal(|ui| {
-                let (area, r) = ui.allocate_exact_size(Vec2::splat(SIDE), Sense::hover());
+                let (area, r) = ui.allocate_exact_size(Vec2::splat(SIDE), Sense::click());
                 square(ui, &texture, area);
+                self.slots.push((0, area.intersect(ui.clip_rect())));
+                slot_menu(&r, 0, 1, false, &mut act);
                 r.on_hover_ui(|ui| drop(ui.add(egui::Image::from_texture(&texture).max_size(Vec2::splat(256.0)))));
                 ui.add_space(6.0);
                 let mut picture = self.settings.picture_first;
@@ -3731,6 +3903,9 @@ impl App {
                     self.save_settings();
                 }
             });
+            if let Some(act) = act {
+                self.slot_act(&ui.ctx().clone(), act);
+            }
             ui.add_space(6.0);
         });
         // A new picture may land below what is in view.
@@ -3743,9 +3918,13 @@ impl App {
     fn remix_line(&mut self, ui: &mut egui::Ui, side: f32) {
         let Some((picture, painted)) = self.references.first().map(|r| (r.texture.clone(), r.painted.as_ref().map(|p| p.1.clone()))) else { return };
         ui.add_space(4.0);
+        let mut act = None;
+        let paint = self.has_own_engine();
         ui.horizontal(|ui| {
-            let (area, r) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
+            let (area, r) = ui.allocate_exact_size(Vec2::splat(side), Sense::click());
             square(ui, &picture, area);
+            self.slots.push((0, area.intersect(ui.clip_rect())));
+            slot_menu(&r, 0, 1, paint, &mut act);
             if let Some(painted) = &painted {
                 square(ui, painted, area);
             }
@@ -3775,8 +3954,12 @@ impl App {
                 }));
             });
         });
+        self.size_button(ui);
         self.paint_line(ui);
         ui.add_space(6.0);
+        if let Some(act) = act {
+            self.slot_act(&ui.ctx().clone(), act);
+        }
     }
 
     /// The best one of those that take pictures along, if the user has any.
@@ -3876,11 +4059,23 @@ impl App {
         let several = self.references.len() > 1;
         let room = self.references.len() < self.family().most_pictures();
         let mut add = false;
+        let mut act = None;
+        let mut slots = Vec::new();
+        let (count, paint, drag_at) = (self.references.len(), self.has_own_engine(), self.drag_at);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::splat(6.0);
             for (i, r) in self.references.iter().enumerate() {
-                let (area, picture) = ui.allocate_exact_size(Vec2::splat(side), Sense::click());
+                let (area, picture) = ui.allocate_exact_size(Vec2::splat(side), Sense::click_and_drag());
                 square(ui, &r.texture, area);
+                slots.push((i, area.intersect(ui.clip_rect())));
+                slot_menu(&picture, i, count, paint, &mut act);
+                picture.dnd_set_drag_payload(i);
+                if let Some(from) = picture.dnd_release_payload::<usize>() {
+                    act = Some(Slot::Swap(*from, i));
+                }
+                if drag_at.is_some_and(|at| area.contains(at)) || picture.dnd_hover_payload::<usize>().is_some() {
+                    ui.painter().rect_stroke(area, 0.0, Stroke::new(3.0, theme::YELLOW), egui::StrokeKind::Inside);
+                }
                 if let Some((_, painted)) = &r.painted {
                     square(ui, painted, area);
                 }
@@ -3921,9 +4116,20 @@ impl App {
                 let below = area.center_bottom() - Vec2::new(0.0, 17.0);
                 ui.painter().text(below, Align2::CENTER_CENTER, format!("Image {next}"), FontId::proportional(13.0), theme::TEXT);
                 tile.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Add image {next}")));
+                tile.context_menu(|ui| {
+                    if ui.button("Paste the copied image").clicked() {
+                        act = Some(Slot::PasteNew);
+                        ui.close();
+                    }
+                });
                 add = tile.on_hover_text(format!("Add another image to combine, as {}. You can also drop it on the window.", name_of(next))).clicked();
             }
         });
+        self.slots = slots;
+        if let Some(act) = act {
+            self.slot_act(&ui.ctx().clone(), act);
+            return;
+        }
         if add {
             self.pick_images(&ui.ctx().clone());
             return;
@@ -4469,8 +4675,19 @@ impl App {
         } else {
             "An image to start from, or to write a prompt from. You can also drop one on the window."
         };
-        if action(ui, &icons::LOAD, "Load image", true).on_hover_text(hint).clicked() {
+        let button = action(ui, &icons::LOAD, "Load image", true).on_hover_text(hint);
+        if button.clicked() {
             self.pick_images(ui.ctx());
+        }
+        let mut paste = false;
+        button.context_menu(|ui| {
+            if ui.button("Paste the copied image").clicked() {
+                paste = true;
+                ui.close();
+            }
+        });
+        if paste {
+            self.slot_act(&ui.ctx().clone(), Slot::PasteNew);
         }
     }
 
@@ -5688,7 +5905,20 @@ impl eframe::App for App {
         } else if !dropped.is_empty() && !self.writing() {
             let (refmods, pictures) = dropped.into_iter().partition(|f| self.drawer == Some(Drawer::RefMods) || refmods::is_refmod_file(f));
             self.drop_on_refmods(ui.ctx(), refmods);
-            self.add_references(&ui.ctx().clone(), pictures);
+            let ctx = ui.ctx().clone();
+            let covered = self.show_settings || self.big_prompt || self.viewer.is_some() || self.painter.is_some() || self.info.is_some();
+            let at = drag_position(&ctx).filter(|_| !covered);
+            match at.and_then(|at| self.slots.iter().find(|s| s.1.contains(at))).map(|s| s.0) {
+                Some(i) if pictures.len() == 1 => self.replace_reference(&ctx, i, pictures[0].clone()),
+                _ => self.add_references(&ctx, pictures),
+            }
+        }
+        // Drawn anew below. A file held over a picture marks it.
+        self.slots.clear();
+        self.drag_at = None;
+        if ui.input(|i| !i.raw.hovered_files.is_empty()) {
+            self.drag_at = drag_position(ui.ctx());
+            ui.ctx().request_repaint();
         }
         // Ctrl+Enter still works behind it.
         let idle = matches!(self.stage, Stage::Idle);
@@ -5699,13 +5929,25 @@ impl eframe::App for App {
         }
         self.info = self.info.take().filter(|i| i.show(ui.ctx()));
         self.settings_window(ui.ctx());
+        self.prompt_window(ui.ctx());
+        let (words, number) = self.count();
+        activity::stage(match self.stage {
+            Stage::Idle => "Idle".into(),
+            Stage::Working(Progress::Step(_)) => format!("Step {number}"),
+            Stage::Working(Progress::Decoding) => "Decoding the image".into(),
+            _ => words,
+        });
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F12)) {
+            activity::toggle();
+        }
+        activity::show(ui.ctx());
         let ctx = ui.ctx().clone();
         self.settings.window = frame::size(&ctx).or(self.settings.window);
         let window = ctx.content_rect();
         self.background(ui.painter(), window);
         self.tend_downloads(ui.ctx());
         self.tend_update(ui.ctx());
-        frame::show(ui, TOP, self.show_settings || self.viewer.is_some() || self.painter.is_some() || self.info.is_some() || self.settings.studio && self.studio.covers());
+        frame::show(ui, TOP, self.show_settings || self.big_prompt || self.viewer.is_some() || self.painter.is_some() || self.info.is_some() || self.settings.studio && self.studio.covers());
         // How much of each is there: both slide out over their edge of the window. The
         // gallery takes their place for as long as it is open.
         let part = |name: &str, shown| egui::emath::easing::cubic_in_out(ctx.animate_bool_with_time(egui::Id::unique(name), shown && !self.gallery.open, 0.22));
@@ -5761,11 +6003,25 @@ impl eframe::App for App {
             ui.painter().rect_filled(Rect::from_min_size(area.left_bottom() + Vec2::new(0.0, 12.0), Vec2::new(4.0, text.size().y)), 0.0, theme::YELLOW);
             ui.painter().galley(place, text, theme::YELLOW);
         }
-        // In a small window a drawer leaves no room for it.
+        // Keep the activity feed directly below the generation preview. The
+        // preview gets the remaining height, so the feed never covers the image.
         if area.width() > 160.0 {
-            ui.scope_builder(part_of("picture", area), |ui| self.picture(ui));
+            let feed_height = activity::embedded_height().min((area.height() - 220.0).max(34.0));
+            let feed_top = (area.bottom() - feed_height).max(area.top() + 1.0);
+            let preview = Rect::from_min_max(
+                area.min,
+                Pos2::new(area.right(), (feed_top - 8.0).max(area.top())),
+            );
+            let feed = Rect::from_min_max(
+                Pos2::new(area.left(), feed_top),
+                area.max,
+            );
+            if preview.height() > 1.0 {
+                ui.scope_builder(part_of("picture", preview), |ui| self.picture(ui));
+            }
+            ui.scope_builder(part_of("activity embedded", feed), activity::embedded);
             if !self.gallery.open {
-                self.latest(ui, Pos2::new(egui::lerp(go.right()..=end - 44.0, side.max(prompt)), area.center().y - 26.0));
+                self.latest(ui, Pos2::new(egui::lerp(go.right()..=end - 44.0, side.max(prompt)), preview.center().y - 26.0));
             }
         }
         self.go_button(ui, go);
