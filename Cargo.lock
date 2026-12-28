@@ -209,6 +209,7 @@ dependencies = [
  "image",
  "kandinsky",
  "krea2",
+ "minimax_h3",
  "png",
  "rfd",
  "safetensors",

@@ -35,6 +35,8 @@ const LARGEST_TO_UPSCALE: u32 = sizes::MAX_PIXELS / 8 * 9;
 
 pub enum Job {
     Picture(Box<Order>),
+    /// Makes a video with MiniMax H3 from a prompt.
+    Video(Box<VideoOrder>),
     /// Makes a full prompt out of a few words.
     Enhance {
         text_encoder: PathBuf,
@@ -111,6 +113,37 @@ pub struct Order {
     pub upscale: Option<Upscale>,
 }
 
+/// A video to make with MiniMax H3.
+#[derive(Clone)]
+pub struct VideoOrder {
+    pub backend: BackendChoice,
+    pub attention_mode: AttentionMode,
+    /// The DiT as image model, the text encoder, and the video VAE.
+    pub files: Files,
+    pub prompt: String,
+    pub width: usize,
+    pub height: usize,
+    /// Frames asked for; the clip has the nearest 17k + 5 at or above it.
+    pub frames: usize,
+    pub steps: usize,
+    pub seed: u64,
+}
+
+/// A finished clip, with every RGB frame so that it can play in the window at once.
+pub struct VideoMade {
+    pub frames: Arc<Vec<u8>>,
+    pub width: usize,
+    pub height: usize,
+    pub count: usize,
+    /// The first frame as a picture in the gallery, and the clip beside it.
+    pub png: Option<PathBuf>,
+    pub mp4: Option<PathBuf>,
+    pub prompt: String,
+    pub size: Size,
+    pub seed: u64,
+    pub error: Option<String>,
+}
+
 pub enum News {
     /// This file has more in it now.
     RefMod,
@@ -125,6 +158,8 @@ pub enum News {
     /// `remark` is for the user.
     /// `before` is what an upscaled picture was made from.
     Done { image: egui::ColorImage, before: Option<Arc<egui::ColorImage>>, size: Size, prompt: String, remark: Option<String>, file: Result<PathBuf, String> },
+    /// A video was made.
+    Video(Box<VideoMade>),
     /// The better prompt so far, and whether it is finished.
     Prompt(String, bool),
     Stopped,
@@ -167,6 +202,7 @@ impl Worker {
             for job in inbox {
                 let (made, what) = match job {
                     Job::Picture(order) => (make(&mut model, &mut upscaler, read.take(), *order, &stopped, &tell), "The image could not be made"),
+                    Job::Video(order) => (make_video(&mut model, *order, &stopped, &tell), "The video could not be made"),
                     Job::Enhance { text_encoder, task, words, idea, avoid, more, reference, seed } => {
                         let mut write = || enhance(&text_encoder, &mut read, task.as_deref(), words, &idea, &avoid, &more, reference.clone(), seed, &stopped, &tell);
                         let mut made = write();
@@ -291,7 +327,7 @@ pub struct BackendStatus {
     pub vulkan_available: bool,
 }
 
-const CUDA_FAMILIES: [Family; 6] = [Family::Krea2, Family::ZImage, Family::Qwen21, Family::Moss, Family::Klein4, Family::Klein9];
+const CUDA_FAMILIES: [Family; 7] = [Family::Krea2, Family::ZImage, Family::Qwen21, Family::Moss, Family::Klein4, Family::Klein9, Family::MiniMaxH3];
 const VULKAN_FAMILIES: [Family; 7] = [
     Family::ZImage,
     Family::Klein4,
@@ -314,6 +350,9 @@ pub fn family_supports_edit(kind: BackendKind, family: Family) -> bool {
 }
 
 pub fn family_supports_lora(kind: BackendKind, family: Family) -> bool {
+    if family == Family::MiniMaxH3 {
+        return false;
+    }
     match kind {
         BackendKind::Cuda => true,
         BackendKind::Vulkan => matches!(family, Family::Klein9 | Family::Krea2),
@@ -1317,6 +1356,12 @@ struct PictureRequest<'a> {
     read: Option<ReadPrompt>,
 }
 
+/// MiniMax H3 with its DiT kept in main memory between clips.
+struct H3Video {
+    engine: minimax_h3::pipeline::Engine,
+    files: Files,
+}
+
 /// The image model in main memory, one at a time.
 enum Model {
     Krea2(Box<Krea2>),
@@ -1324,6 +1369,7 @@ enum Model {
     Qwen21(Box<QwenImage21>),
     ZImage(Box<ZImagePipeline>),
     Klein(Box<KleinPipeline>),
+    H3(Box<H3Video>),
     #[cfg(feature = "vulkan")]
     SdVulkan(Box<crate::sd_ffi::SdVulkanModel>),
 }
@@ -1366,6 +1412,7 @@ impl Model {
             Family::ZImage => Model::ZImage(Box::new(ZImagePipeline::load(files.clone(), device, tell)?)),
             Family::Klein4 | Family::Klein9 => Model::Klein(Box::new(KleinPipeline::load(files.clone(), device, tell)?)),
             Family::QwenEdit2511 => return Err(BackendError::Unsupported("Qwen Image Edit 2511 is only supported on Vulkan backend")),
+            Family::MiniMaxH3 => unreachable!("video jobs do not load through the image model"),
         })
     }
 
@@ -1376,6 +1423,7 @@ impl Model {
             Model::Qwen21(q) => q.files(),
             Model::ZImage(z) => z.files(),
             Model::Klein(k) => k.files(),
+            Model::H3(h) => &h.files,
             #[cfg(feature = "vulkan")]
             Model::SdVulkan(s) => s.files(),
         }
@@ -1388,6 +1436,7 @@ impl Model {
             Model::Qwen21(q) => q.resident(),
             Model::ZImage(z) => z.resident(),
             Model::Klein(k) => k.resident(),
+            Model::H3(_) => 0,
             #[cfg(feature = "vulkan")]
             Model::SdVulkan(_) => 0,
         }
@@ -1411,6 +1460,9 @@ impl Model {
         // The same words either way, never both.
         let negative = if req.vsf > 0.0 { String::new() } else { req.negative.to_string() };
         let against = |scale| if req.vsf > 0.0 { words::against(req.negative, req.vsf * scale) } else { Vec::new() };
+        if matches!(self, Model::H3(_)) {
+            return Err(BackendError::Unsupported("MiniMax H3 makes videos, not pictures"));
+        }
         Ok(match self {
             Model::Krea2(k) => {
                 k.set_loras(req.loras)?;
@@ -1440,6 +1492,7 @@ impl Model {
                 z.set_variety(req.variety);
                 z.picture(prompt, redo, w, h, steps, guidance, seed, report, show)?
             }
+            Model::H3(_) => unreachable!("returned above"),
             Model::Klein(k) => {
                 k.set_loras(req.loras)?;
                 k.set_unwanted(negative);
@@ -1524,6 +1577,76 @@ fn keep_reading(q: &QwenImage21, mut album: Album, pictures: &[ToEdit], file: &P
     }
     album.save(file)?;
     Ok(true)
+}
+
+fn make_video(model: &mut Option<Model>, order: VideoOrder, stop: &AtomicBool, tell: &dyn Fn(News)) -> Result<News, BackendError> {
+    let VideoOrder { backend: backend_choice, attention_mode, files, prompt, width, height, frames, steps, seed } = order;
+    let start = Instant::now();
+    let time = |what: &str| log(&format!("{:7.1}s {what}", start.elapsed().as_secs_f32()));
+    log(&format!("\nvideo {width} x {height}, {frames} frames asked, {steps} steps, seed {seed}"));
+    let backend = BackendDevice::open(resolve_backend(backend_choice)?)?;
+    let device = match backend.kind() {
+        BackendKind::Cuda => backend.as_cuda()?,
+        _ => return Err(BackendError::Unsupported("MiniMax H3 needs an NVIDIA graphics card (CUDA)")),
+    };
+    let _ = attention_mode;
+    let needs_reload = !matches!(model, Some(Model::H3(h)) if h.files == files);
+    if needs_reload {
+        *model = None; // give its memory back before the next one comes in
+        tell(News::Loading("the model", 0.0));
+        for f in [&files.image_model, &files.text_encoder[0], &files.decoder] {
+            log(&format!("{} ({:.1} GB)", f.display(), f.metadata().map_or(0.0, |m| m.len() as f64 / 1e9)));
+        }
+        let engine = minimax_h3::pipeline::Engine::new(&files.text_encoder[0], &files.image_model, &files.decoder, device, 8);
+        *model = Some(Model::H3(Box::new(H3Video { engine, files: files.clone() })));
+        tell(News::ModelLoaded(Some(models::name(&files.image_model))));
+        time("video model ready");
+    }
+    let Some(Model::H3(h3)) = model.as_mut() else { unreachable!("loaded above") };
+    let request = minimax_h3::pipeline::Request { prompt: &prompt, width, height, frames, steps, seed };
+    let clip = h3
+        .engine
+        .generate(
+            &request,
+            |phase| match phase {
+                minimax_h3::pipeline::Phase::Loading(what, part) => tell(News::Loading(what, part)),
+                minimax_h3::pipeline::Phase::Step { done, .. } => tell(News::Progress(Progress::Step(done))),
+            },
+            || stop.load(Ordering::Relaxed),
+        )
+        .map_err(|e| {
+            krea2::laps::take_notes().iter().for_each(|n| log(&format!("         {n}")));
+            BackendError::Candle(e)
+        })?;
+    let Some(clip) = clip else {
+        time("stopped");
+        return Ok(News::Stopped);
+    };
+    time(&format!("video done, {} frames", clip.frames.len()));
+    let count = clip.frames.len();
+    let mut all = Vec::with_capacity(count * clip.width * clip.height * 3);
+    for frame in &clip.frames {
+        all.extend_from_slice(frame);
+    }
+    let took = start.elapsed().as_secs_f32().round() as u32;
+    let size = Size { w: clip.width as u32, h: clip.height as u32 };
+    let settings = format!(
+        "seed {seed}, {} x {}, {count} frames, {steps} steps, model {}, took {took} s",
+        clip.width,
+        clip.height,
+        models::name(&files.image_model)
+    );
+    let (png, mp4, error) = match store::save_picture(&clip.frames[0], size.w, size.h, &prompt, &settings, "") {
+        Ok(png) => {
+            let mp4 = png.with_extension("mp4");
+            match minimax_h3::mp4::write(&mp4, clip.width, clip.height, &clip.frames) {
+                Ok(()) => (Some(png), Some(mp4), None),
+                Err(e) => (Some(png), None, Some(format!("The video could not be saved: {e}"))),
+            }
+        }
+        Err(e) => (None, None, Some(format!("The video could not be saved: {e}"))),
+    };
+    Ok(News::Video(Box::new(VideoMade { frames: Arc::new(all), width: clip.width, height: clip.height, count, png, mp4, prompt, size, seed, error })))
 }
 
 fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPrompt>, order: Order, stop: &AtomicBool, tell: &dyn Fn(News)) -> Result<News, BackendError> {
@@ -1901,7 +2024,12 @@ mod tests {
         let cuda = backend_capabilities(BackendKind::Cuda);
         assert!(cuda.available);
         assert_eq!(cuda.name, "cuda");
-        assert_eq!(cuda.families, &[Family::Krea2, Family::ZImage, Family::Qwen21, Family::Moss, Family::Klein4, Family::Klein9]);
+        assert_eq!(
+            cuda.families,
+            &[Family::Krea2, Family::ZImage, Family::Qwen21, Family::Moss, Family::Klein4, Family::Klein9, Family::MiniMaxH3]
+        );
+        assert!(!family_supports_lora(BackendKind::Cuda, Family::MiniMaxH3));
+        assert!(!family_supports_edit(BackendKind::Cuda, Family::MiniMaxH3));
         assert!(cuda.loras && cuda.edit && cuda.enhance && cuda.upscale && cuda.variety && cuda.progress && cuda.cancel);
 
         let vulkan = backend_capabilities(BackendKind::Vulkan);

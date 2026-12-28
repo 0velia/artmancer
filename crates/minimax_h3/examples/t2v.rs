@@ -28,14 +28,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     eprintln!("T2V {}x{}, {} frames, {} steps, seed {}", request.width, request.height, clip_frames(request.frames), request.steps, request.seed);
 
     let device = krea2::gpu::open()?;
-    let mut engine = Engine::new(&root, &device, env_num("H3_RESIDENT", 8));
+    let mut engine = Engine::from_root(&root, &device, env_num("H3_RESIDENT", 8));
     let t = std::time::Instant::now();
-    let clip = engine.generate(&request, |phase| match phase {
-        Phase::Text => eprintln!("text"),
-        Phase::Dit => eprintln!("dit"),
-        Phase::Step { done, of } => eprintln!("step {done}/{of} at {:.1} s", t.elapsed().as_secs_f32()),
-        Phase::Decode => eprintln!("decode"),
-    })?;
+    let clip = engine
+        .generate(
+            &request,
+            |phase| match phase {
+                Phase::Loading(what, part) => eprintln!("loading {what} at {:.0}% ({:.1} s)", part * 100.0, t.elapsed().as_secs_f32()),
+                Phase::Step { done, of } => eprintln!("step {done}/{of} at {:.1} s", t.elapsed().as_secs_f32()),
+            },
+            || false,
+        )?
+        .expect("not stopped");
     eprintln!("{} frames in {:.1} s", clip.frames.len(), t.elapsed().as_secs_f32());
     minimax_h3::mp4::write(&out.join("clip.mp4"), clip.width, clip.height, &clip.frames)?;
     image::save_buffer(out.join("first.png"), &clip.frames[0], clip.width as u32, clip.height as u32, image::ColorType::Rgb8)?;

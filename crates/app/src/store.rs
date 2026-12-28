@@ -315,6 +315,13 @@ pub struct Settings {
     pub klein_style_strength: Option<f64>,
     pub qwen_edit2511_loras: Vec<(PathBuf, f64)>,
     pub qwen_edit2511_upscale: bool,
+    /// MiniMax H3 has no LoRA support yet; the lists stay empty.
+    pub h3_loras: Vec<(PathBuf, f64)>,
+    pub h3_upscale: bool,
+    /// Length of the next MiniMax H3 clip, in the frames the model makes.
+    pub h3_frames: Option<usize>,
+    /// The size last asked for when MiniMax H3 was the chosen model.
+    pub h3_size: Option<(u32, u32)>,
     /// Width and height of the window when it was closed.
     pub window: Option<[f32; 2]>,
     /// Width and height of the last picture.

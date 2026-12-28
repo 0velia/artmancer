@@ -34,6 +34,7 @@ const QWEN: (Part, &str, u64, &str) = (Part::MossText, "text_encoders/qwen3.5_9b
 const FLUX2_VAE: (Part, &str, u64, &str) = (Part::MossDecoder, "vae/flux2-vae.safetensors", 336_211_292, "868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3");
 
 const Z_IMAGE: (&str, &str) = ("Comfy-Org/z_image_turbo", "6fc90a3b1b653e935a0d175e260736de25b84df5");
+const H3: (&str, &str) = ("Comfy-Org/MiniMax-H3", "7361244d1a5a44bb6d1b3e72b9b2fe3d7bba968e");
 const QWEN3: (Part, &str, u64, &str) = (Part::ZImageText, "split_files/text_encoders/qwen_3_4b_fp8_mixed.safetensors", 5_631_994_051, "72450b19758172c5a7273cf7de729d1c17e7f434a104a00167624cba94f68f15");
 
 const FLUX1_VAE: (Part, &str, u64, &str) = (Part::ZImageDecoder, "split_files/vae/ae.safetensors", 335_304_388, "afc8e28272cd15db3919bacdb6918ce9c1ed22e96cb12c4d5ed0fba823529e38");
@@ -51,7 +52,7 @@ fn remote(&(part, path, size, sha256): &(Part, &str, u64, &str)) -> RemoteFile {
     RemoteFile { path: path.into(), size, sha256: sha256.into(), elsewhere: page_of(part).map(|(r, c)| (r.into(), c.into())), url: None }
 }
 
-const SETS: [Set; 9] = [
+const SETS: [Set; 10] = [
     Set {
         name: "Krea 2 Turbo",
         what: "Everything to make images: model, text encoder and VAE",
@@ -140,6 +141,18 @@ const SETS: [Set; 9] = [
         files: &[
             UPSCALER_VAE,
             (Part::Upscaler, "diffusion_models/seedvr2_7b_sharp_int8_convrot.safetensors", 8_334_897_976, "db48be2f1cc7e36b01a2aa529810f5d9c6a971edd29be225cf1b0eb18d51c366"),
+        ],
+    },
+    Set {
+        name: "MiniMax H3",
+        what: "Makes short videos from words. Slow, and needs a strong graphics card",
+        licence: ("MiniMax H3 Community License", "https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE"),
+        repo: H3.0,
+        commit: H3.1,
+        files: &[
+            (Part::H3Vae, "vae/minimax_h3_video_vae_fp16.safetensors", 5_207_808_496, "7c1f131492e7eddacaac9069a61b81bdd39de5cc96561e677c5eab1cdce5e522"),
+            (Part::H3Text, "text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors", 27_141_342_152, "bc2ced0fbea64757fa9acddccfc0b3f4819d1dcf1da6c124d690d368be283923"),
+            (Part::H3, "diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors", 20_970_379_616, "e889202c41dafb67b10d67b97f0d8541508036a6090af23425a5c2615d03c47a"),
         ],
     },
     Set {

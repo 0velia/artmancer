@@ -21,6 +21,10 @@
 | **Qwen Image 2.1 Turbo** | VAE | `vae\qwen_image_2.1_vae_bf16.safetensors` | `Comfy-Org/Qwen-Image-2.1` (`aacf31a6d48e707f352ecba714cee0680da3479b`) | Qwen Research License (`other`) | BF16 | `675,509,688` | `bb21f7473051e1ac368515dd3f2e15cd44d7a11748ee8823e1ddca3e4876b7c9` | Downloaded & verified |
 | **SeedVR2 7B** | DiT Upscaler | `diffusion_models\seedvr2_7b_int8_convrot.safetensors` | `Comfy-Org/SeedVR2` (`a31b4bb015e3857e08f4172b5e4c2d5e373a1e38`) | `apache-2.0` | INT8 ConvRot | `8,334,897,976` | `5aa0d25fc9d35e449b659d0c9a5dcb22e2a4fa04032101b95a39da42b32c1be6` | Downloaded & verified |
 | **SeedVR2 7B** | VAE | `vae\ema_vae_fp16.safetensors` | `Comfy-Org/SeedVR2` (`a31b4bb015e3857e08f4172b5e4c2d5e373a1e38`) | `apache-2.0` | FP16 | `501,324,814` | `20678548f420d98d26f11442d3528f8b8c94e57ee046ef93dbb7633da8612ca1` | Downloaded & verified |
+| **MiniMax H3** | DiT (video + audio) | `h3\diffusion_models\minimax_h3_fl2va_pruned_int8_convrot.safetensors` | `Comfy-Org/MiniMax-H3` (`7361244d1a5a44bb6d1b3e72b9b2fe3d7bba968e`) | MiniMax H3 Community License | INT8 ConvRot | `20,970,379,616` | `e889202c41dafb67b10d67b97f0d8541508036a6090af23425a5c2615d03c47a` | Downloaded & verified |
+| **MiniMax H3** | Text Encoder | `h3\text_encoders\qwen3vl_32b_minimax_h3_int8_convrot.safetensors` | `Comfy-Org/MiniMax-H3` (`7361244d1a5a44bb6d1b3e72b9b2fe3d7bba968e`) | MiniMax H3 Community License | INT8 ConvRot | `27,141,342,152` | `bc2ced0fbea64757fa9acddccfc0b3f4819d1dcf1da6c124d690d368be283923` | Downloaded & verified |
+| **MiniMax H3** | Video VAE | `h3\vae\minimax_h3_video_vae_fp16.safetensors` | `Comfy-Org/MiniMax-H3` (`7361244d1a5a44bb6d1b3e72b9b2fe3d7bba968e`) | MiniMax H3 Community License | FP16 | `5,207,808,496` | `7c1f131492e7eddacaac9069a61b81bdd39de5cc96561e677c5eab1cdce5e522` | Downloaded & verified |
+| **MiniMax H3** | Tokenizer | `crates/minimax_h3/assets/h3-tokenizer.json` *(in repo)* | `MiniMaxAI/MiniMax-H3` `FL2VA/tokenizer/tokenizer.json` | MiniMax H3 Community License | JSON | `7,032,403` | `a5d85b6dcc535e6b93115a9ef287e6132fdb5f30270da6218194ba742261173c7` | Bundled from official repository |
 
 ---
 
@@ -34,3 +38,6 @@
 - `https://huggingface.co/beycanai/Qwen-LM/resolve/main/Qwen3-VL-8B-Instruct-abliterated_int8_convrot.safetensors`
 - `https://huggingface.co/Comfy-Org/SeedVR2/resolve/main/diffusion_models/seedvr2_7b_int8_convrot.safetensors`
 - `https://huggingface.co/Comfy-Org/SeedVR2/resolve/main/vae/ema_vae_fp16.safetensors`
+- `https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/7361244d1a5a44bb6d1b3e72b9b2fe3d7bba968e/diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors`
+- `https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/7361244d1a5a44bb6d1b3e72b9b2fe3d7bba968e/text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors`
+- `https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/7361244d1a5a44bb6d1b3e72b9b2fe3d7bba968e/vae/minimax_h3_video_vae_fp16.safetensors`

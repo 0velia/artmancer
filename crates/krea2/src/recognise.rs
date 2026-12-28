@@ -63,6 +63,14 @@ pub enum Part {
     /// Qwen2.5-VL 7B, which reads prompts for Qwen Image Edit 2511.
     QwenEdit2511Text,
     QwenEdit2511Lora,
+    /// MiniMax-H3, which makes videos from words.
+    H3,
+    /// Qwen3-VL 32B, which reads prompts for MiniMax-H3.
+    H3Text,
+    /// The MiniMax-H3 video VAE.
+    H3Vae,
+    /// A LoRA for MiniMax-H3.
+    H3Lora,
 }
 
 /// `None` for a file this app has no use for.
@@ -76,7 +84,19 @@ pub fn recognise(path: &Path) -> Result<Option<Part>> {
     if after(&model, "txtfusion.projector.weight").is_some() {
         return Ok((after(&model, "first.weight") == Some(vec![6144, 64])).then_some(Part::ImageModel));
     }
+    if after(&model, "video_patch_proj.weight") == Some(vec![5376, 96]) && after(&model, "audio_patch_proj.weight") == Some(vec![5376, 32]) {
+        return Ok(Some(Part::H3));
+    }
+    if shape("decoder.x_embedder.weight") == Some(vec![2048, 24]) && shape("post_quant_conv.weight") == Some(vec![24, 24, 1, 1, 1]) {
+        return Ok(Some(Part::H3Vae));
+    }
     let text = ["model.language_model.", "language_model.model.", "model."];
+    if after(&text, "layers.0.self_attn.q_proj.weight_scale") == Some(vec![8192, 1])
+        && after(&text, "layers.0.mlp.gate_proj.weight_scale") == Some(vec![25600, 1])
+        && after(&text, "embed_tokens.weight") == Some(vec![151936, 5120])
+    {
+        return Ok(Some(Part::H3Text));
+    }
     if after(&text, "layers.0.linear_attn.A_log").is_some() {
         // Not the ones with many experts.
         return Ok(after(&text, "layers.0.mlp.gate_proj.weight").map(|s| if s == [12288, 4096] { Part::MossText } else { Part::Writer }));

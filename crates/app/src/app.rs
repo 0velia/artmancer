@@ -1,5 +1,6 @@
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use eframe::egui::{self, Align, Align2, Color32, FontId, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, UiBuilder, Vec2};
@@ -30,6 +31,7 @@ use crate::tasks::{self, Tasks, BUILT_IN};
 use crate::painter::{self, Painter};
 use crate::mask::Painted;
 use crate::update::Update;
+use crate::video;
 use crate::viewer::Viewer;
 use crate::words;
 use crate::list_panel;
@@ -38,7 +40,7 @@ use crate::info::Info;
 use crate::theme;
 use crate::worker::{
     self, backend_capabilities, family_supports_edit, family_supports_lora,
-    BackendCapabilities, BackendKind, BackendStatus, Job, News, Order, Upscale, Worker,
+    BackendCapabilities, BackendKind, BackendStatus, Job, News, Order, Upscale, VideoOrder, Worker,
 };
 
 /// What Krea 2 Turbo was made for.
@@ -58,6 +60,12 @@ const USUAL_STYLE: f64 = 2.0;
 const USUAL_VARIETY: f64 = 0.5;
 /// How much of an image changes in a remix.
 const USUAL_DENOISE: f64 = 0.6;
+
+const VIDEO_IDEAS: [(&str, &str); 3] = [
+    ("A fox in fresh snow", "A red fox runs across fresh snow at dusk, cinematic, 35mm film"),
+    ("A train through the mountains", "A steam train crossing a stone viaduct through misty mountains, wide shot, cinematic"),
+    ("Rain on a café window", "A cup of coffee steaming on a windowsill while rain runs down the glass, close-up, soft morning light"),
+];
 
 const IDEAS: [(&str, &str); 3] = [
     ("A harvest mouse on a branch", "A tiny harvest mouse clinging to a thin branch among green leaves, soft natural light, macro photograph"),
@@ -295,6 +303,10 @@ pub struct App {
     pub update: Update,
     /// Generate was pressed before the models were found.
     waiting: bool,
+    /// The MiniMax H3 clip on the main screen, while one is shown or playing.
+    video: Option<video::Player>,
+    /// Every clip made this run, by its first-frame picture, so that it plays again.
+    videos: HashMap<PathBuf, Arc<video::ClipData>>,
 }
 
 impl App {
@@ -386,6 +398,8 @@ impl App {
             downloads: Downloads::default(),
             update: Update::default(),
             waiting: false,
+            video: None,
+            videos: HashMap::new(),
         };
         app.look();
         app.worker.start_job(Job::ProbeBackend(app.settings.backend));
@@ -715,6 +729,7 @@ impl App {
             Family::Klein4 => &mut self.settings.klein4_loras,
             Family::Klein9 => &mut self.settings.klein9_loras,
             Family::QwenEdit2511 => &mut self.settings.qwen_edit2511_loras,
+            Family::MiniMaxH3 => &mut self.settings.h3_loras,
         }
     }
 
@@ -732,6 +747,7 @@ impl App {
             Family::Klein4 => &self.settings.klein4_loras,
             Family::Klein9 => &self.settings.klein9_loras,
             Family::QwenEdit2511 => &self.settings.qwen_edit2511_loras,
+            Family::MiniMaxH3 => &self.settings.h3_loras,
         }
     }
 
@@ -914,6 +930,9 @@ impl App {
     /// Whether a negative prompt does anything. It is what guidance steers away from, so models
     /// made to be quick, which go without guidance, have none.
     fn avoids(&self) -> bool {
+        if self.video() {
+            return false;
+        }
         // Qwen Image 2.1 hardly listens to one, but well to VSF.
         let steers = match self.family() {
             Family::Krea2 => false,
@@ -970,6 +989,10 @@ impl App {
             self.usual = usual;
             (self.steps, self.guidance) = usual;
         }
+        if family == Family::MiniMaxH3 && !video::is_size(self.size.w, self.size.h) {
+            let (w, h) = self.settings.h3_size.filter(|&(w, h)| video::is_size(w, h)).unwrap_or((video::ZEN.0, video::ZEN.1));
+            self.size = Size { w, h };
+        }
     }
 
     /// Only Krea 2 on CUDA has prompt boost, for new pictures.
@@ -985,6 +1008,12 @@ impl App {
     /// The button was pressed, so it may be someone new. Not for a prompt that is used as
     /// it is, from an older picture.
     fn go(&mut self) {
+        if self.video() {
+            if self.draw_words() {
+                self.generate();
+            }
+            return;
+        }
         if self.plays() {
             // The cards go on the user's own words, one card for each image.
             self.forget_enhanced();
@@ -1093,7 +1122,219 @@ impl App {
         }
     }
 
+    /// Whether MiniMax H3, which makes videos, is the chosen model.
+    fn video(&self) -> bool {
+        self.family() == Family::MiniMaxH3
+    }
+
+    /// The frames the next video has, from the saved choice.
+    fn h3_frames(&self) -> usize {
+        self.settings.h3_frames.filter(|f| video::LENGTHS.iter().any(|(_, n)| n == f)).unwrap_or(video::USUAL_FRAMES)
+    }
+
+    /// Makes a video with MiniMax H3 instead of a picture.
+    fn generate_video(&mut self) {
+        self.notice = None;
+        if self.active_backend_kind() != BackendKind::Cuda {
+            self.notice = Some(
+                self.backend_status
+                    .error
+                    .clone()
+                    .unwrap_or_else(|| "MiniMax H3 makes videos on an NVIDIA graphics card (CUDA). Settings, Backend can pick CUDA.".into()),
+            );
+            return;
+        }
+        let parts = Family::MiniMaxH3.parts();
+        let chosen = (self.chosen(parts[0]).cloned(), self.chosen(parts[1]).cloned(), self.chosen(parts[2]).cloned());
+        let (Some(model), Some(text), Some(vae)) = chosen else {
+            self.waiting = self.looking.is_some();
+            if !self.waiting {
+                self.open_downloads();
+            }
+            if self.waiting {
+                self.notice = Some("Still looking for the MiniMax H3 files. Your video starts as soon as they are found.".into());
+            }
+            return;
+        };
+        if !self.keeps_seed() {
+            self.seed = new_seed();
+        }
+        self.last_seed = Some(self.seed);
+        let (size, frames, steps) = if self.zen() {
+            (Size { w: video::ZEN.0, h: video::ZEN.1 }, video::USUAL_FRAMES, video::USUAL_STEPS)
+        } else {
+            let saved = self.settings.h3_size.filter(|&(w, h)| video::is_size(w, h)).map(|(w, h)| Size { w, h });
+            let size = if video::is_size(self.size.w, self.size.h) { self.size } else { saved.unwrap_or(Size { w: video::ZEN.0, h: video::ZEN.1 }) };
+            (size, self.h3_frames(), self.steps.clamp(1, 100))
+        };
+        self.size = size;
+        if self.settings.h3_size != Some((size.w, size.h)) {
+            // Kept apart from the size of pictures, so going back to another model finds ours again.
+            self.settings.h3_size = Some((size.w, size.h));
+            self.save_settings();
+        }
+        let files = Files { image_model: model, text_encoder: vec![text], decoder: vae };
+        self.stage = Stage::Loading("the text encoder", 0.0);
+        self.making = Some((size, steps));
+        self.pace = None;
+        self.gallery.open = false;
+        self.drawer = None;
+        self.preview = None;
+        self.video = None;
+        let order = Box::new(VideoOrder {
+            backend: self.settings.backend,
+            attention_mode: self.settings.attention_mode,
+            files,
+            prompt: self.prompt.clone(),
+            width: size.w as usize,
+            height: size.h as usize,
+            frames,
+            steps,
+            seed: self.seed.into(),
+        });
+        self.worker.start_job(Job::Video(order));
+    }
+
+    /// The video choices in the sidebar: in Zen only what it makes, otherwise length and the rest.
+    fn video_lines(&mut self, ui: &mut egui::Ui) {
+        if self.zen() {
+            line(ui, "Length", |ui| {
+                ui.label(theme::muted(format!("About {:.0} seconds, {} steps", video::seconds(video::USUAL_FRAMES).round(), video::USUAL_STEPS)))
+                    .on_hover_text("Zen mode makes 832 × 480 in 20 steps with MiniMax H3. Advanced lets you choose the size, length, steps and seed.");
+            });
+            return;
+        }
+        line(ui, "Length", |ui| {
+            let frames = self.h3_frames();
+            let button = dropdown(ui, video::length_name(frames), theme::TEXT);
+            let mut picked = None;
+            egui::Popup::menu(&button).align(egui::RectAlign::BOTTOM_START).gap(6.0).show(|ui| {
+                ui.set_width(300.0);
+                for (name, n) in video::LENGTHS {
+                    if choice_row(ui, name, &format!("{n} frames"), n == frames).clicked() {
+                        picked = Some(n);
+                        ui.close();
+                    }
+                }
+                ui.label(theme::muted("MiniMax H3 makes videos in lengths of 17 frames plus 5."));
+            });
+            if let Some(n) = picked {
+                self.settings.h3_frames = Some(n);
+                self.save_settings();
+            }
+        });
+    }
+
+    /// The sizes offered for MiniMax H3, in the menu of the large letters.
+    fn video_size_menu(&mut self, button: &egui::Response) {
+        egui::Popup::menu(button)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .align(egui::RectAlign::BOTTOM_START)
+            .gap(8.0)
+            .show(|ui| {
+                ui.set_width(340.0);
+                ui.label(theme::muted("Size, small is fastest"));
+                for (name, w, h) in video::SIZES {
+                    let s = Size { w, h };
+                    if choice_row(ui, &format!("{} × {}", s.w, s.h), name, s == self.size).clicked() {
+                        self.size = s;
+                        self.custom = None;
+                        self.settings.h3_size = Some((w, h));
+                        if self.zen() {
+                            // Zen hides the choices, so picking one shows Advanced, where it counts.
+                            self.settings.zen = false;
+                        }
+                        self.save_settings();
+                        ui.close();
+                    }
+                }
+                ui.label(theme::muted("Zen mode makes 832 × 480, about 5 seconds, in 20 steps."));
+            });
+    }
+
+    /// Whether the picture on the main screen is the first frame of the clip that is playing.
+    fn shown_video(&self) -> bool {
+        let Some(player) = &self.video else { return false };
+        match &player.png {
+            Some(png) => self.gallery.shown.and_then(|i| self.gallery.pictures.get(i)).and_then(|p| p.file.as_ref()) == Some(png),
+            // A clip that could not be saved stays only here.
+            None => true,
+        }
+    }
+
+    /// The player in the place of the picture: the clip, with play and pause and what belongs to it.
+    fn video_area(&mut self, ui: &mut egui::Ui, area: Rect) {
+        let ctx = ui.ctx().clone();
+        let Some(mut player) = self.video.take() else { return };
+        let clip = player.clip.clone();
+        let rect = fit(Vec2::new(clip.width as f32, clip.height as f32), area);
+        let texture = player.tick(&ctx);
+        egui::Image::from_texture(texture).paint_at(ui, rect);
+        let at = player.png.as_ref().and_then(|f| self.gallery.place_of(f));
+        let prompt = at.map(|i| self.gallery.pictures[i].prompt.clone()).unwrap_or_default();
+        let mut hover = if player.playing { "Click to pause".to_string() } else { "Click to play".to_string() };
+        if !prompt.is_empty() {
+            hover = format!("{prompt}\n{hover}");
+        }
+        if ui.interact(rect, ui.scope_id().with("video player"), Sense::click()).on_hover_text(hover).clicked() {
+            player.toggle();
+        }
+        if ui.rect_contains_pointer(rect) {
+            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        let width = rect.width().max(400.0).min(area.width());
+        let left = (rect.center().x - width / 2.0).min(area.right() - width).max(area.left());
+        let row = Rect::from_min_size(Pos2::new(left, rect.bottom() + 10.0), Vec2::new(width, 36.0));
+        let (mut toggle, mut about, mut remove, mut reveal) = (false, false, false, false);
+        ui.scope_builder(UiBuilder::new().max_rect(row).layout(Layout::left_to_right(Align::Center)), |ui| {
+            ui.label(format!("{} × {}", clip.width, clip.height));
+            ui.label(theme::muted(format!("{:.1} s · {} frames", clip.count as f32 / minimax_h3::pipeline::FPS, clip.count)));
+            ui.label(theme::muted(format!("{:02}:{:02}", player.frame / 24, (player.frame % 24) * 5 / 2)));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                remove |= icon_button(ui, DELETE, &icons::TRASH).clicked();
+                about |= at.is_some() && icon_button(ui, INFO, &icons::INFO).clicked();
+                if !prompt.is_empty() {
+                    copy_button(ui, "Copy the prompt", &prompt);
+                }
+                reveal |= icon_button(ui, "Shows the video file in its folder", &icons::FOLDER).clicked();
+                if ui.add(egui::Button::new(if player.playing { "Pause" } else { "Play" })).on_hover_text("Plays or pauses the clip").clicked() {
+                    toggle = true;
+                }
+            });
+        });
+        if reveal {
+            let folder = player.mp4.as_ref().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_else(store::pictures);
+            self.notice = open_folder(&folder).err();
+        }
+        if about {
+            if let Some(i) = at {
+                self.tell_about(i);
+            }
+        }
+        if remove {
+            if let Some(i) = at {
+                self.notice = self.gallery.throw_away(i).err();
+            }
+            if let Some(mp4) = &player.mp4 {
+                let _ = trash::delete(mp4);
+            }
+            if let Some(png) = &player.png {
+                self.videos.remove(png);
+            }
+            self.video = None;
+            return;
+        }
+        if toggle {
+            player.toggle();
+        }
+        self.video = Some(player);
+    }
+
     fn generate(&mut self) {
+        if self.video() {
+            return self.generate_video();
+        }
         self.notice = None;
         if self.backend_status.active.is_none() {
             if let Some(err) = &self.backend_status.error {
@@ -1483,6 +1724,7 @@ impl App {
             Family::ZImage => self.settings.zimage_upscale,
             Family::Klein4 | Family::Klein9 => self.settings.klein_upscale,
             Family::QwenEdit2511 => self.settings.qwen_edit2511_upscale,
+            Family::MiniMaxH3 => false,
         }
     }
 
@@ -1494,6 +1736,7 @@ impl App {
             Family::ZImage => &mut self.settings.zimage_upscale,
             Family::Klein4 | Family::Klein9 => &mut self.settings.klein_upscale,
             Family::QwenEdit2511 => &mut self.settings.qwen_edit2511_upscale,
+            Family::MiniMaxH3 => &mut self.settings.h3_upscale,
         }
     }
 
@@ -1736,7 +1979,7 @@ impl App {
     /// Whether Enhance prompt has a say. It would turn "make the hair red" into the
     /// description of a new picture.
     fn enhances(&self) -> bool {
-        self.capabilities().enhance && self.settings.enhance && !self.goes_as_it_is() && !self.enhance_rests()
+        !self.video() && self.capabilities().enhance && self.settings.enhance && !self.goes_as_it_is() && !self.enhance_rests()
     }
 
     /// A card and a RefMod have said everything. Written anew, the face gets lost in it.
@@ -1886,7 +2129,7 @@ impl App {
             Family::Moss => self.settings.moss_style_strength.unwrap_or(1.0),
             Family::ZImage => self.settings.zimage_style_strength.unwrap_or(1.0),
             Family::Klein4 | Family::Klein9 => self.settings.klein_style_strength.unwrap_or(1.0),
-            Family::QwenEdit2511 => 1.0,
+            Family::QwenEdit2511 | Family::MiniMaxH3 => 1.0,
         }
     }
 
@@ -2133,6 +2376,30 @@ impl App {
                         self.batch.end();
                         self.end_game();
                     }
+                }
+                News::Video(made) => {
+                    let worker::VideoMade { frames, width, height, count, png, mp4, prompt, size, seed, error } = *made;
+                    self.preview = None;
+                    self.stage = Stage::Idle;
+                    self.making = None;
+                    self.pace = None;
+                    if let Some(err) = error {
+                        self.notice = Some(err);
+                    }
+                    let per = width * height * 3;
+                    let first = egui::ColorImage::from_rgb([width, height], &frames[..per.min(frames.len())]);
+                    self.gallery.back = Some(gallery::backdrop(ctx, &first));
+                    let clip = Arc::new(video::ClipData { frames, width, height, count });
+                    let texture = ctx.load_texture("picture", first, egui::TextureOptions::LINEAR);
+                    if let Some(path) = &png {
+                        self.videos.insert(path.clone(), clip.clone());
+                        self.gallery.add(Some(path.clone()), prompt, size, Some(seed), texture, None);
+                    }
+                    self.batch.end();
+                    self.end_game();
+                    self.order = None;
+                    self.turn = (1, 1);
+                    self.video = Some(video::Player::new(png, mp4, clip));
                 }
                 News::Prompt(text, all) if self.for_studio => {
                     self.studio.wrote(text, all);
@@ -2912,18 +3179,22 @@ impl App {
                 if !missing(self, parts[0]) {
                     self.family_line(ui);
                 }
-                self.style_line(ui);
-                self.character_line(ui);
-                self.refmod_line(ui);
-                // Those in use always count, so they are always seen. Who has some may want one.
-                if !self.zen() || !self.loras().is_empty() || self.may_add_lora() {
-                    self.lora_line(ui);
-                }
-                self.upscale_menu(ui);
-                self.images_line(ui);
-                self.reference_line(ui);
-                if self.zen() {
-                    self.gambit_table(ui);
+                if self.video() {
+                    self.video_lines(ui);
+                } else {
+                    self.style_line(ui);
+                    self.character_line(ui);
+                    self.refmod_line(ui);
+                    // Those in use always count, so they are always seen. Who has some may want one.
+                    if !self.zen() || !self.loras().is_empty() || self.may_add_lora() {
+                        self.lora_line(ui);
+                    }
+                    self.upscale_menu(ui);
+                    self.images_line(ui);
+                    self.reference_line(ui);
+                    if self.zen() {
+                        self.gambit_table(ui);
+                    }
                 }
                 if !self.zen() {
                     for (part, title) in files {
@@ -2952,8 +3223,12 @@ impl App {
 
     /// The size in large letters, which opens its menu.
     fn title(&mut self, ui: &mut egui::Ui) {
-        let shape = sizes::shape_of(self.size).filter(|_| self.custom.is_none());
-        let shape = shape.map_or("Custom", |i| sizes::SHAPES[i].0).to_uppercase();
+        let shape = if self.video() {
+            "VIDEO".to_string()
+        } else {
+            let shape = sizes::shape_of(self.size).filter(|_| self.custom.is_none());
+            shape.map_or("Custom", |i| sizes::SHAPES[i].0).to_uppercase()
+        };
         let size = format!("{}×{}", self.size.w, self.size.h);
         const LARGE: f32 = 50.0;
         const LIST: f32 = 48.0;
@@ -2975,7 +3250,12 @@ impl App {
         if open {
             let ink = if r.hovered() || r.has_focus() { theme::TEXT } else { theme::YELLOW };
             theme::icon(&p, &icons::MENU, Pos2::new(end + LIST / 2.0 + 4.0, rect.bottom() - row / 2.0), LIST, ink);
-            self.size_menu(&r.on_hover_text("Choose another shape or size"));
+            let r = r.on_hover_text(if self.video() { "Choose another size of the video" } else { "Choose another shape or size" });
+            if self.video() {
+                self.video_size_menu(&r);
+            } else {
+                self.size_menu(&r);
+            }
         }
     }
 
@@ -3413,11 +3693,12 @@ impl App {
                 Family::ZImage => "Z-Image Turbo is made for 8. The normal one needs 30 to 50.",
                 Family::Klein4 | Family::Klein9 => "FLUX.2 Klein is made for 4. Its base model needs 50.",
                 Family::QwenEdit2511 => "Qwen Image Edit 2511 Lightning is made for 4 steps.",
+                Family::MiniMaxH3 => "MiniMax H3 is made for 20 steps. Fewer are quicker and rougher.",
             };
             let steps = egui::DragValue::new(&mut self.steps).range(1..=100).speed(0.1);
             ui.add_sized([64.0, 28.0], steps).on_hover_text(hint);
         });
-        if self.family() != Family::Krea2 {
+        if !matches!(self.family(), Family::Krea2 | Family::MiniMaxH3) {
             let family = self.family();
             line(ui, "Guidance", |ui| {
                 let guidance = egui::DragValue::new(&mut self.guidance).range(1.0..=10.0).speed(0.02).fixed_decimals(1);
@@ -3432,7 +3713,11 @@ impl App {
         }
         line(ui, "Seed", |ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
-            let kinds = [(false, "Random", "A new image every time"), (true, "Fixed", "The same prompt, size and seed make the same image again")];
+            let kinds = if self.video() {
+                [(false, "Random", "A new video every time"), (true, "Fixed", "The same prompt, size and seed make the same video again")]
+            } else {
+                [(false, "Random", "A new image every time"), (true, "Fixed", "The same prompt, size and seed make the same image again")]
+            };
             if let Some(keep) = choices(ui, self.keep_seed, &kinds) {
                 self.keep_seed = keep;
             }
@@ -3488,15 +3773,19 @@ impl App {
         let buttons = if second { 60.0 } else { 30.0 } + if detailed { 20.0 } else { 0.0 } + if avoids { 30.0 } else { 0.0 };
         let writing = self.writing();
         // Those that are written there already need no label.
-        let name = self.refmod_name().filter(|n| !self.names_pictures() && !refmods::says(&self.prompt, n));
+        let name = self.refmod_name().filter(|n| !self.video() && !self.names_pictures() && !refmods::says(&self.prompt, n));
         let name = name.map(|n| Trigger { word: n.into(), lora: PathBuf::new(), on: self.own_name().is_some() });
         let triggers: Vec<_> = name.into_iter().chain(self.all_triggers().into_iter().filter(|t| !mentions(&self.prompt, &t.word))).collect();
         let full = self.with_triggers(&self.own_name().map_or(self.prompt.clone(), |n| refmods::with_name(&self.prompt, n)));
-        let hint = match (self.edits(), self.references.len()) {
-            (true, _) if self.references[0].painted.is_some() => "Write what the painted part should become",
-            (true, 1) => "Write what should change",
-            (true, _) => "The woman from <image_1> in the dress from <image_2>",
-            _ => "Describe the image you want",
+        let hint = if self.video() {
+            "Describe the video you want"
+        } else {
+            match (self.edits(), self.references.len()) {
+                (true, _) if self.references[0].painted.is_some() => "Write what the painted part should become",
+                (true, 1) => "Write what should change",
+                (true, _) => "The woman from <image_1> in the dress from <image_2>",
+                _ => "Describe the image you want",
+            }
         };
         let id = egui::Id::unique(PROMPT);
         // Tab takes the first of the open menu.
@@ -3978,7 +4267,7 @@ impl App {
                         Family::Moss => self.settings.moss_style_strength = Some(strength),
                         Family::ZImage => self.settings.zimage_style_strength = Some(strength),
                         Family::Klein4 | Family::Klein9 => self.settings.klein_style_strength = Some(strength),
-                        Family::QwenEdit2511 => {}
+                        Family::QwenEdit2511 | Family::MiniMaxH3 => {}
                     }
                 }
                 if settled(&slider) {
@@ -4484,6 +4773,9 @@ impl App {
     /// Whether there is a line below the switches for who writes the prompt, and for the boost.
     /// In Zen mode only when the writer is missing or has special instructions.
     fn second_row(&self) -> (bool, bool) {
+        if self.video() {
+            return (false, false);
+        }
         let zen = self.zen();
         (self.settings.enhance && !self.enhance_rests() && (!zen || self.writer().is_none() || self.task().is_some()), self.boosts() && !zen)
     }
@@ -4768,6 +5060,17 @@ impl App {
                                 }
                             }
                         }
+                        // A clip made this run plays again here when it is clicked.
+                        if p.file.as_ref().is_some_and(|f| self.videos.contains_key(f)) {
+                            let badge = Rect::from_min_size(rect.min + Vec2::splat(8.0), Vec2::splat(22.0));
+                            ui.painter().rect_filled(badge, 0.0, theme::CANVAS);
+                            let c = badge.center();
+                            ui.painter().add(egui::Shape::convex_polygon(
+                                vec![c + Vec2::new(-4.0, -6.0), c + Vec2::new(-4.0, 6.0), c + Vec2::new(6.0, 0.0)],
+                                theme::YELLOW,
+                                Stroke::NONE,
+                            ));
+                        }
                         if r.hovered() || r.has_focus() {
                             ui.painter().rect_stroke(rect, 0.0, Stroke::new(3.0, theme::YELLOW), StrokeKind::Inside);
                         }
@@ -4811,6 +5114,9 @@ impl App {
                         } else if r.clicked() && !broken {
                             self.gallery.show(i);
                             self.gallery.open = false;
+                            if !self.gallery.pictures[i].file.as_ref().is_some_and(|f| self.videos.contains_key(f)) {
+                                self.video = None;
+                            }
                         }
                     }
                 });
@@ -4856,6 +5162,7 @@ impl App {
                 let row = Rect::from_min_size(rect.left_bottom() + Vec2::new(0.0, 10.0), Vec2::new(area.right() - rect.left(), 36.0));
                 ui.painter().with_clip_rect(row).text(row.left_center(), Align2::LEFT_CENTER, self.batch.about_held(), FontId::proportional(14.5), theme::TEXT);
             }
+            (Stage::Idle | Stage::Writing, _) if self.shown_video() => self.video_area(ui, area),
             (Stage::Idle | Stage::Writing, None) => self.first_time(ui),
             (Stage::Working(_) | Stage::Loading(..) | Stage::Upscaling(_), _) => {
                 let larger = matches!(self.stage, Stage::Upscaling(_) | Stage::Loading("the upscaler", _));
@@ -4874,6 +5181,7 @@ impl App {
                 }
                 self.paint_count(p, rect);
                 let below = match (&self.stage, self.pace) {
+                    (Stage::Loading("the frames", _), _) => "Decoding the frames".into(),
                     (Stage::Loading(..), _) => "Only when a model is used for the first time".into(),
                     (Stage::Working(Progress::Step(_)), Some((_, left))) if left >= 1.0 => format!("About {left:.0} seconds left"),
                     _ => String::new(),
@@ -4887,6 +5195,13 @@ impl App {
                 p.text(under, Align2::LEFT_CENTER, below, FontId::proportional(14.5), theme::TEXT);
             }
             (Stage::Idle | Stage::Writing, Some(i)) => {
+                if let Some(clip) = self.gallery.pictures[i].file.as_ref().and_then(|f| self.videos.get(f).cloned()) {
+                    let png = self.gallery.pictures[i].file.clone();
+                    self.video = Some(video::Player::new(png.clone(), png.map(|p| p.with_extension("mp4")), clip));
+                    self.video_area(ui, area);
+                    return;
+                }
+                self.video = None;
                 self.gallery.want_full(i);
                 let (mut save, mut copy, mut again, mut play, mut reuse, mut refer, mut part, mut join, mut about, mut away, mut larger) = (false, false, false, false, false, false, false, false, false, false, None);
                 let how = self.upscale_by(self.times()).filter(|_| matches!(self.stage, Stage::Idle));
@@ -5134,7 +5449,7 @@ impl App {
                 ui.add_space(2.0);
                 ui.label(theme::muted("Describe it below, or start from one of these."));
                 ui.add_space(14.0);
-                for (name, prompt) in IDEAS {
+                for (name, prompt) in if self.video() { VIDEO_IDEAS } else { IDEAS } {
                     if ui.add(egui::Button::new(name).min_size(Vec2::new(280.0, 38.0))).clicked() {
                         self.prompt = prompt.into();
                         self.settings.hide_prompt = false;

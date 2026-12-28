@@ -67,3 +67,8 @@ SOFTWARE.
 - `vulkan-1.dll`: Provided by the system's Vulkan ICD Loader / AMD GPU Driver.
 ## 6. Bundled Tokenizer Assets
 - `crates/krea2/assets/qwen-tokenizer.json`, `crates/krea2/assets/qwen35-tokenizer.json`: Apache License, Version 2.0 (see `crates/krea2/assets/diffusers-LICENSE.txt`).
+- `crates/minimax_h3/assets/h3-tokenizer.json`: `FL2VA/tokenizer/tokenizer.json` from `MiniMaxAI/MiniMax-H3`, under the MiniMax H3 Community License Agreement (https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE).
+
+## 7. MiniMax H3 Code Port
+- `crates/minimax_h3/src/dit.rs`, `sampling.rs` and `vae_video.rs` follow the MiniMax H3 models in Hugging Face Diffusers (`transformer_minimax_h3.py`, `autoencoder_kl_minimax_h3.py`), Copyright 2025-2026 The MiniMax Team and The HuggingFace Team, Apache License, Version 2.0 (see `crates/minimax_h3/assets/diffusers-LICENSE.txt` and `crates/minimax_h3/NOTICE.md`).
+- The MiniMax H3 weights themselves are downloaded by the user from `Comfy-Org/MiniMax-H3` and are not distributed with the app; they are under the MiniMax H3 Community License Agreement.
