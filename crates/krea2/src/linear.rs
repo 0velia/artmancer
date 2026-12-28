@@ -46,8 +46,22 @@ impl Weight {
             }
             Weight::Int8(w) => {
                 let (b, l, d) = x.dims3()?;
-                let y = flash::int8::linear(&x.to_dtype(DType::BF16)?.reshape((b * l, d))?.contiguous()?, &w.bytes, &w.scales, w.turned)?;
-                y.reshape((b, l, ()))?.to_dtype(x.dtype())
+                let out_dtype = x.dtype();
+                let rows = b * l;
+                let x = x.to_dtype(DType::BF16)?.reshape((rows, d))?.contiguous()?;
+                // The int8 GEMM tiles were chosen for a number of rows that is a
+                // multiple of 16. Short batches (a 17-token prompt, for one) are
+                // padded with zero rows and cut back, or CUTLASS reads and writes
+                // outside its share.
+                let padded = rows.div_ceil(16) * 16;
+                let y = if padded > rows {
+                    let pad = Tensor::zeros((padded - rows, d), DType::BF16, x.device())?;
+                    let wide = Tensor::cat(&[&x, &pad], 0)?;
+                    flash::int8::linear(&wide, &w.bytes, &w.scales, w.turned)?.narrow(0, 0, rows)?
+                } else {
+                    flash::int8::linear(&x, &w.bytes, &w.scales, w.turned)?
+                };
+                y.reshape((b, l, ()))?.to_dtype(out_dtype)
             }
         }
     }

@@ -12,7 +12,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         r"E:\artmancer\target\release\models\h3\diffusion_models\minimax_h3_fl2va_pruned_int8_convrot.safetensors".to_string()
     });
     let resident: usize = std::env::var("H3_RESIDENT").ok().and_then(|s| s.parse().ok()).unwrap_or(8);
-    let device = Device::new_cuda(0)?;
+    let device = krea2::gpu::open()?;
     let t0 = std::time::Instant::now();
     let mut dit = Dit::load(&[&path], resident, &device, |p| {
         if (p * 10.0).floor() as i32 % 10 == 0 && p > 0.0 {
@@ -54,3 +54,4 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("audio {:?} mean {am:.4} bad {an}", audio.dims());
     Ok(())
 }
+
