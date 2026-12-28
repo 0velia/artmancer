@@ -363,6 +363,7 @@ pub fn save_known_models(known: &Known) {
 /// One line in `log.txt`, which starts empty each time the app opens. The one
 /// from the time before is `log-before.txt`.
 pub fn log(line: &str) {
+    crate::activity::push(line);
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(home().join("user/logs/log.txt")) {
         let _ = writeln!(f, "{line}");
     }

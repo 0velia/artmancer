@@ -8,6 +8,7 @@ use krea2::pipeline::{Files, Progress};
 use krea2::qwen21_pipeline::rename;
 use krea2::write::First;
 
+use crate::activity;
 use crate::downloads::Downloads;
 use crate::credits;
 use crate::frame;
@@ -2728,6 +2729,10 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if icon_button(ui, "Settings", &icons::SETTINGS).clicked() {
                     self.show_settings = true;
+                }
+                ui.add_space(8.0);
+                if icon_button(ui, "Activity: what is happening now (F12)", &icons::WORDS).clicked() {
+                    activity::toggle();
                 }
                 ui.add_space(8.0);
                 let open = self.gallery.open;
@@ -5699,6 +5704,17 @@ impl eframe::App for App {
         }
         self.info = self.info.take().filter(|i| i.show(ui.ctx()));
         self.settings_window(ui.ctx());
+        let (words, number) = self.count();
+        activity::stage(match self.stage {
+            Stage::Idle => "Idle".into(),
+            Stage::Working(Progress::Step(_)) => format!("Step {number}"),
+            Stage::Working(Progress::Decoding) => "Decoding the image".into(),
+            _ => words,
+        });
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F12)) {
+            activity::toggle();
+        }
+        activity::show(ui.ctx());
         let ctx = ui.ctx().clone();
         self.settings.window = frame::size(&ctx).or(self.settings.window);
         let window = ctx.content_rect();
@@ -5761,11 +5777,25 @@ impl eframe::App for App {
             ui.painter().rect_filled(Rect::from_min_size(area.left_bottom() + Vec2::new(0.0, 12.0), Vec2::new(4.0, text.size().y)), 0.0, theme::YELLOW);
             ui.painter().galley(place, text, theme::YELLOW);
         }
-        // In a small window a drawer leaves no room for it.
+        // Keep the activity feed directly below the generation preview. The
+        // preview gets the remaining height, so the feed never covers the image.
         if area.width() > 160.0 {
-            ui.scope_builder(part_of("picture", area), |ui| self.picture(ui));
+            let feed_height = activity::embedded_height().min((area.height() - 220.0).max(34.0));
+            let feed_top = (area.bottom() - feed_height).max(area.top() + 1.0);
+            let preview = Rect::from_min_max(
+                area.min,
+                Pos2::new(area.right(), (feed_top - 8.0).max(area.top())),
+            );
+            let feed = Rect::from_min_max(
+                Pos2::new(area.left(), feed_top),
+                area.max,
+            );
+            if preview.height() > 1.0 {
+                ui.scope_builder(part_of("picture", preview), |ui| self.picture(ui));
+            }
+            ui.scope_builder(part_of("activity embedded", feed), activity::embedded);
             if !self.gallery.open {
-                self.latest(ui, Pos2::new(egui::lerp(go.right()..=end - 44.0, side.max(prompt)), area.center().y - 26.0));
+                self.latest(ui, Pos2::new(egui::lerp(go.right()..=end - 44.0, side.max(prompt)), preview.center().y - 26.0));
             }
         }
         self.go_button(ui, go);

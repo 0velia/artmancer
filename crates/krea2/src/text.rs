@@ -286,6 +286,7 @@ impl TextEncoder {
         }
         let squeeze = cfg.large() && !device.is_cpu();
         let mut layers = Vec::with_capacity(count);
+        crate::laps::progress("Loading the text encoder", 0, count);
         for i in 0..count {
             let mut get = |name: &str, dtype| w.take(&format!("{root}.layers.{i}.{name}.weight"), dtype)?.to_device(device);
             let mut norm = |name: &str| Ok::<_, candle_core::Error>(Norm { scale: get(name, DType::F32)?, eps: cfg.eps });
@@ -309,6 +310,7 @@ impl TextEncoder {
                 up: linear("mlp.up_proj")?,
                 down: linear("mlp.down_proj")?,
             });
+            crate::laps::progress("Loading the text encoder", i + 1, count);
         }
         Ok(Self { cfg, embed, layers, device: device.clone() })
     }
@@ -412,6 +414,7 @@ impl TextEncoder {
         for &(sight, start) in pictures {
             x = put_in(&x, &sight.tokens, start)?;
         }
+        crate::laps::progress("Text encoder is reading, layer by layer", 0, self.layers.len());
         for (i, l) in self.layers.iter().enumerate() {
             let y = l.norm1.forward(&x)?;
             let split = |t: Tensor, heads| t.reshape((1, n, heads, cfg.head_dim))?.transpose(1, 2);
@@ -440,6 +443,7 @@ impl TextEncoder {
                 // What a layer no longer needs is free only once the GPU has caught up.
                 self.device.synchronize()?;
             }
+            crate::laps::progress("Text encoder is reading, layer by layer", i + 1, self.layers.len());
         }
         Ok(x)
     }

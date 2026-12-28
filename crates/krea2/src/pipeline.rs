@@ -308,6 +308,7 @@ impl Krea2 {
         }
         let (h, w) = (height / sampling::COMPRESSION, width / sampling::COMPRESSION);
         redo.check(edit.first().map(|e| (e.pixels.width, e.pixels.height)), width, height)?;
+        crate::laps::doing("Preparing: turning your words into tokens");
         if !tell(Progress::Reading) {
             return Ok(None);
         }
@@ -327,6 +328,7 @@ impl Krea2 {
         }
         let avoid = if places.is_empty() { None } else { Some(self.prompts.encode(&against, &[])?.0) };
         self.dit.set_against(None)?;
+        crate::laps::doing("Text encoder: turns the prompt into what the image model understands (loaded from disk if needed)");
         let context = self.read(ids, edit, avoid)?;
         self.dit.rows = match &self.stress {
             Some((words, weight)) => self.prompts.place(prompt, &seen, words)?.map(|part| dit::weighted(context.dim(1).unwrap_or(0), part, *weight)),
@@ -337,6 +339,7 @@ impl Krea2 {
         // Stays for the previews, so it comes before the blocks are counted, as do the ends.
         let mut decoder = Some(Decoder::load(&mut Weights::open(&[&self.files.decoder])?, PARTS[0].0, &self.device)?);
         conv::quick(&self.device);
+        crate::laps::doing("Image model: moving its parts onto the graphics card");
         self.dit.wake_ends()?;
         if let Some((_, words)) = self.avoided.as_ref().filter(|_| !places.is_empty()) {
             self.dit.set_against(Some((words, &places)))?;
