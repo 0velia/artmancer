@@ -98,13 +98,15 @@ impl Block {
         let (_, s, _) = x.dims3()?;
         let h = rms_norm(x, Some(&self.norm1), EPS)?;
         let qkv = self.qkv.forward(&h)?;
-        let parts = qkv.chunk(3, D::Minus1)?;
-        let split = |t: &Tensor| -> Result<Tensor> {
-            Ok(t.reshape((1, s, HEADS, HEAD_DIM))?.transpose(1, 2)?.contiguous()?)
+        // The reference views qkv as [B, S, heads, 3 * dim_head] and chunks the last
+        // axis: each head's 192 columns are [q(64), k(64), v(64)] in turn.
+        let qkv = qkv.reshape((1, s, HEADS, 3, HEAD_DIM))?;
+        let split = |i: usize| -> Result<Tensor> {
+            Ok(qkv.narrow(3, i, 1)?.squeeze(3)?.transpose(1, 2)?.contiguous()?)
         };
-        let q = rope.turn(&rms_norm(&split(&parts[0])?, None, EPS)?)?;
-        let k = rope.turn(&rms_norm(&split(&parts[1])?, None, EPS)?)?;
-        let v = split(&parts[2])?;
+        let q = rope.turn(&rms_norm(&split(0)?, None, EPS)?)?;
+        let k = rope.turn(&rms_norm(&split(1)?, None, EPS)?)?;
+        let v = split(2)?;
         // Flash attention in Artmancer is for 128-wide heads: pad 64 -> 128 with zeros.
         let pad = |t: &Tensor| -> Result<Tensor> {
             let z = Tensor::zeros((1, HEADS, s, 128 - HEAD_DIM), t.dtype(), t.device())?;
