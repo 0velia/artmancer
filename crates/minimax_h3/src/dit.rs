@@ -768,13 +768,13 @@ impl Dit {
                         let noise = cpu_noise(r.dims(), input.seed)?.to_device(&self.device)?.to_dtype(DType::F32)?;
                         r = ((r * input.visual_cond_noise_aug as f64)? + (noise * (1.0 - input.visual_cond_noise_aug) as f64)?)?;
                     }
-                    let e = self.ends.video_patch.forward(&r)?.to_dtype(DType::BF16)?;
+                    let e = self.ends.video_patch.forward(&r.unsqueeze(0)?)?.squeeze(0)?.to_dtype(DType::BF16)?;
                     video_rows_list.push((seg.start, seg.stop, e));
                 }
                 SegKind::Video => {
                     let v = input.video.squeeze(0)?.to_dtype(DType::F32)?.to_device(&self.device)?;
                     let r = patchify_video(&v)?;
-                    let e = self.ends.video_patch.forward(&r)?.to_dtype(DType::BF16)?;
+                    let e = self.ends.video_patch.forward(&r.unsqueeze(0)?)?.squeeze(0)?.to_dtype(DType::BF16)?;
                     video_rows_list.push((seg.start, seg.stop, e));
                 }
                 _ => {}
@@ -789,7 +789,7 @@ impl Dit {
                 let a = a.to_dtype(DType::F32)?.to_device(&self.device)?;
                 let (_, c, ch, t) = a.dims4()?;
                 let rows = a.squeeze(0)?.permute((1, 2, 0))?.reshape((ch * t, c))?;
-                let e = self.ends.audio_patch.forward(&rows)?.to_dtype(DType::BF16)?;
+                let e = self.ends.audio_patch.forward(&rows.unsqueeze(0)?)?.squeeze(0)?.to_dtype(DType::BF16)?;
                 audio_rows = Some(e);
             }
         }
