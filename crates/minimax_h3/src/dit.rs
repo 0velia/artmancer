@@ -39,6 +39,16 @@ const TAG_AUDIO: usize = 2;
 /// units of 5/3 of a frame.
 const FRAME_RESCALE: f64 = 5.0 / 3.0;
 const FRAME_PER_TOKEN: [f64; 5] = [1.0, 4.0, 4.0, 4.0, 4.0];
+/// Conditioning rows are shown to the model as nearly clean, at a timestep just below 1.
+const VISUAL_COND_TIMESTEP: f32 = 0.999;
+
+/// An encoded keyframe picture: one latent frame of `[24, 1, H/16, W/16]`, normalised with the
+/// video VAE's `latents_mean` and `latents_std`.
+pub struct Keyframe<'a> {
+    /// Pixel frame it stands for: 0 for the first frame, `frame_count - 1` for the last.
+    pub frame_index: usize,
+    pub latent: &'a Tensor,
+}
 
 fn rms(x: &Tensor, scale: &Tensor) -> Result<Tensor> {
     let t = x.to_dtype(DType::F32)?;
@@ -461,13 +471,19 @@ impl Dit {
     }
 }
 
-/// The packed sequence's fixed structure: text rows, then audio rows (channel-major), then
-/// video rows, with their rotary positions and modulation segments.
+/// The packed sequence's fixed structure: text rows, keyframe rows, audio rows
+/// (channel-major), then video rows, with their rotary positions and modulation segments.
 struct Layout {
     positions: Vec<[f64; 3]>,
     segments: Vec<(usize, usize, usize)>,
     audio_span: (usize, usize),
     video_span: (usize, usize),
+}
+
+/// Shifts the grid coordinates of keyframe rows: everything before them in the sequence,
+/// and the frame's place in the clip.
+fn keyframe_origin(text_len: usize, frame_index: usize) -> f64 {
+    text_len as f64 + FRAME_RESCALE * frame_index as f64
 }
 
 /// Two-axis sample grid of one latent frame, in the coordinates the rotary embedding uses.
@@ -500,7 +516,20 @@ fn video_times(n: usize, origin: f64) -> Vec<f64> {
 }
 
 impl Layout {
-    fn new(text_tags: Option<&[u8]>, text_len: usize, audio_t: usize, latent_t: usize, latent_h: usize, latent_w: usize) -> Self {
+    /// `rows` holds the modulation row bases (`time_index * MODALITIES`) of the video stream,
+    /// of keyframe rows, and of the audio stream.
+    fn new(
+        text_tags: Option<&[u8]>,
+        text_len: usize,
+        audio_t: usize,
+        latent_t: usize,
+        latent_h: usize,
+        latent_w: usize,
+        keyframes: &[Keyframe],
+        frame_count: Option<usize>,
+        rows: (usize, usize, usize),
+    ) -> Result<Self> {
+        let (video_row, cond_row, audio_row) = rows;
         let (frame, ww) = frame_grid(latent_h, latent_w);
         let mut positions: Vec<[f64; 3]> = (0..text_len).map(|i| [i as f64, 0.0, 0.0]).collect();
         let mut segments = Vec::new();
@@ -510,16 +539,37 @@ impl Layout {
             Some(tags) => {
                 for i in 1..=text_len {
                     if i == text_len || tags[i] != tags[start] {
-                        segments.push((start, i, TIME_VIDEO * MODALITIES + tags[start] as usize));
+                        segments.push((start, i, video_row + tags[start] as usize));
                         start = i;
                     }
                 }
             }
-            None => segments.push((0, text_len, TIME_VIDEO * MODALITIES + TAG_WORD)),
+            None => segments.push((0, text_len, video_row + TAG_WORD)),
         }
 
         let cursor = text_len as f64;
-        let audio_start = text_len;
+        let mut row = text_len;
+
+        // Keyframe rows: each picture is decoded into rows on the target latent grid, placed
+        // at its frame's time with the same grid origin as the target video.
+        for kf in keyframes {
+            let (c, vt, h, w) = kf.latent.dims4()?;
+            if c != LATENTS || h != latent_h || w != latent_w {
+                candle_core::bail!("a keyframe latent is ({c}, {vt}, {h}, {w}), expected ({LATENTS}, _, {latent_h}, {latent_w})")
+            }
+            let index = frame_count.map_or(kf.frame_index, |n| kf.frame_index.min(n.saturating_sub(1)));
+            let origin = keyframe_origin(text_len, index);
+            let n = vt * frame.len();
+            segments.push((row, row + n, cond_row));
+            for g in video_times(vt, 0.0) {
+                for p in &frame {
+                    positions.push([origin + g, p[0], p[1]]);
+                }
+            }
+            row += n;
+        }
+
+        let audio_start = row;
         let audio_end = audio_start + 2 * audio_t;
         let (w_low, w_high) = (ww[0], *ww.last().expect("grid has columns"));
         for w in [w_low, w_high] {
@@ -527,7 +577,7 @@ impl Layout {
                 positions.push([cursor + i as f64, 0.0, w]);
             }
         }
-        segments.push((audio_start, audio_end, TIME_AUDIO * MODALITIES + TAG_AUDIO));
+        segments.push((audio_start, audio_end, audio_row + TAG_AUDIO));
 
         let video_end = audio_end + latent_t * frame.len();
         for t in video_times(latent_t, cursor) {
@@ -535,14 +585,14 @@ impl Layout {
                 positions.push([t, p[0], p[1]]);
             }
         }
-        segments.push((audio_end, video_end, TIME_VIDEO * MODALITIES));
+        segments.push((audio_end, video_end, video_row));
 
-        Self {
+        Ok(Self {
             positions,
             segments,
             audio_span: (audio_start, audio_end),
             video_span: (audio_end, video_end),
-        }
+        })
     }
 }
 
@@ -559,6 +609,15 @@ pub struct ForwardInput<'a> {
     pub sigma_video: f32,
     /// The audio sigma of this step.
     pub sigma_audio: f32,
+    /// Encoded keyframe pictures, usually the first frame and maybe the last.
+    pub keyframes: &'a [Keyframe<'a>],
+    /// Pixel frames of the clip, for where the last keyframe sits in time.
+    pub frame_count: Option<usize>,
+    /// Seed of the small noise mixed into keyframe latents.
+    pub seed: u64,
+    /// How much of a keyframe latent is kept and how much is replaced by noise (0.999 keeps
+    /// almost all of it).
+    pub visual_cond_noise_aug: f32,
 }
 
 pub struct ForwardOutput {
@@ -586,6 +645,32 @@ fn unpatchify(rows: &Tensor, t: usize, h: usize, w: usize) -> Result<Tensor> {
         .reshape((1, LATENTS, t, h, w))
 }
 
+/// Deterministic standard-normal noise on the CPU for the keyframe condition mix: SplitMix64
+/// bits turned into pairs of normals by Box-Muller. The same seed gives the same tensor.
+fn cpu_noise(shape: &[usize], seed: u64) -> Result<Tensor> {
+    let n: usize = shape.iter().product();
+    let mut state = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mut next = move || -> f64 {
+        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^= z >> 31;
+        (z >> 11) as f64 / (1u64 << 53) as f64
+    };
+    let mut out = Vec::with_capacity(n);
+    while out.len() < n {
+        let u1 = next().max(1e-12);
+        let u2 = next();
+        let r = (-2.0 * u1.ln()).sqrt();
+        let a = 2.0 * std::f64::consts::PI * u2;
+        out.push((r * a.cos()) as f32);
+        out.push((r * a.sin()) as f32);
+    }
+    out.truncate(n);
+    Tensor::from_vec(out, shape, &Device::Cpu)
+}
+
 impl Dit {
     /// One denoising step: the velocity of both latents at the given sigmas.
     pub fn forward(&self, input: &ForwardInput) -> Result<ForwardOutput> {
@@ -600,15 +685,35 @@ impl Dit {
                 candle_core::bail!("{} text tags for {text_len} text states", tags.len())
             }
         }
-        let layout = Layout::new(input.text_tags, text_len, audio_t, latent_t, latent_h, latent_w);
-
-        // Time index 0 is the video's (and the text's), index 1 the audio's.
-        let times = [1.0 - input.sigma_video, 1.0 - input.sigma_audio];
+        // Distinct timesteps: video (also used by text and keyframes when they match), audio,
+        // and the keyframe stream's own near-clean timestep when there are keyframes.
+        let t_v = 1.0 - input.sigma_video;
+        let t_a = 1.0 - input.sigma_audio;
+        let cond_t = t_v.max(VISUAL_COND_TIMESTEP);
+        let mut times = vec![t_v, t_a];
+        if !input.keyframes.is_empty() && !times.iter().any(|&t| t == cond_t) {
+            times.push(cond_t);
+        }
+        let index_of = |t: f32| times.iter().position(|&x| x == t).expect("present");
+        let cond_index = if input.keyframes.is_empty() { index_of(t_v) } else { index_of(cond_t) };
+        let rows = (index_of(t_v) * MODALITIES, cond_index * MODALITIES, index_of(t_a) * MODALITIES);
+        let layout = Layout::new(input.text_tags, text_len, audio_t, latent_t, latent_h, latent_w, input.keyframes, input.frame_count, rows)?;
         let time = self.ends.curve.at(&times, &self.device)?;
 
         let text = self.refine_text(input.text)?;
-        let video_rows = patchify(&input.video.squeeze(0)?.to_dtype(DType::F32)?)?;
-        let video = self.ends.video_patch.forward(&video_rows.unsqueeze(0)?)?.to_dtype(DType::BF16)?;
+        let mut pieces: Vec<Tensor> = vec![text];
+        // Keyframe rows, with a little noise mixed in so the model does not copy them exactly.
+        let aug = input.visual_cond_noise_aug;
+        for kf in input.keyframes {
+            let z = kf.latent.to_dtype(DType::F32)?.to_device(&self.device)?;
+            let mut r = patchify(&z)?;
+            if aug < 1.0 {
+                let noise = cpu_noise(r.dims(), input.seed)?.to_device(&self.device)?.to_dtype(DType::F32)?;
+                r = ((&r * aug as f64)? + (noise * (1.0 - aug) as f64)?)?;
+            }
+            let e = self.ends.video_patch.forward(&r.unsqueeze(0)?)?.to_dtype(DType::BF16)?;
+            pieces.push(e);
+        }
         let audio_rows = input
             .audio
             .to_dtype(DType::F32)?
@@ -616,7 +721,12 @@ impl Dit {
             .permute((1, 2, 0))?
             .reshape((2 * audio_t, AUDIO_LATENTS))?;
         let audio = self.ends.audio_patch.forward(&audio_rows.unsqueeze(0)?)?.to_dtype(DType::BF16)?;
-        let h = Tensor::cat(&[&text, &audio, &video], 1)?;
+        pieces.push(audio);
+        let video_rows = patchify(&input.video.squeeze(0)?.to_dtype(DType::F32)?)?;
+        let video = self.ends.video_patch.forward(&video_rows.unsqueeze(0)?)?.to_dtype(DType::BF16)?;
+        pieces.push(video);
+        let refs: Vec<&Tensor> = pieces.iter().collect();
+        let h = Tensor::cat(&refs, 1)?;
 
         let rope = Rope::new(&layout.positions, &self.ends.inv_freq, &self.device)?;
         let x = self.blocks.run(h, None, |block, x| block.forward(x, &time, &layout.segments, &rope))?;

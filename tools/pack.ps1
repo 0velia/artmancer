@@ -42,6 +42,8 @@ $licences = @{
     "crates\krea2\assets\pixaroma-LICENSE.txt"             = "ComfyUI-Pixaroma"
     "crates\krea2\assets\diffusers-LICENSE.txt"            = "Diffusers"
     "crates\krea2\assets\krea2t-enhancer-LICENSE.txt"      = "Krea2T-Enhancer"
+    "crates\minimax_h3\assets\fdk-aac-rs-LICENSE.txt"      = "fdk-aac-rs"
+    "crates\minimax_h3\assets\fdk-aac-NOTICE.txt"          = "Fraunhofer-FDK-AAC"
     "crates\character\character-architect-LICENSE.txt"     = "ComfyUI-CharacterArchitect"
     "docs\rust-packages-licences.txt"                      = "Rust-packages"
 }

@@ -151,6 +151,7 @@ const SETS: [Set; 10] = [
         commit: H3.1,
         files: &[
             (Part::H3Vae, "vae/minimax_h3_video_vae_fp16.safetensors", 5_207_808_496, "7c1f131492e7eddacaac9069a61b81bdd39de5cc96561e677c5eab1cdce5e522"),
+            (Part::H3AudioVae, "vae/minimax_h3_audio_vae_fp32.safetensors", 605_254_808, "8e505d95dd1561d47abd43d4238fd40d9bb1ae9e147ed0a4cba778d76ae4db48"),
             (Part::H3Text, "text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors", 27_141_342_152, "bc2ced0fbea64757fa9acddccfc0b3f4819d1dcf1da6c124d690d368be283923"),
             (Part::H3, "diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors", 20_970_379_616, "e889202c41dafb67b10d67b97f0d8541508036a6090af23425a5c2615d03c47a"),
         ],

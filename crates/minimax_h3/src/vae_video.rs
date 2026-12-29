@@ -1,10 +1,12 @@
-﻿//! MiniMax-H3 video VAE decoder.
+﻿//! MiniMax-H3 video VAE: decoder and encoder.
 //!
-//! Follows the decoder of diffusers' `AutoencoderKLMiniMaxH3` (Apache-2.0, Copyright 2026 The
-//! MiniMax and HuggingFace Teams): a 36-layer ViT over one token per latent voxel with 3-D
+//! Follows diffusers' `AutoencoderKLMiniMaxH3` (Apache-2.0, Copyright 2026 The MiniMax and
+//! HuggingFace Teams). The decoder is a 36-layer ViT over one token per latent voxel with 3-D
 //! rotary positions, spatial tiling (256 px tiles, 64 px minimum overlap, blended) and the
-//! temporal chunking that turns `5k + 2` latent frames into `17k + 5` pixel frames. The weights
-//! are read by their checkpoint names.
+//! temporal chunking that turns `5k + 2` latent frames into `17k + 5` pixel frames. The encoder
+//! is a causal 3D CNN with per-frame GroupNorm, reflect-padded 3x3 convolutions, temporal and
+//! spatial downsampling, and the same spatial tiling; a single picture goes through it as one
+//! frame and gives one latent frame. The weights are read by their checkpoint names.
 
 use std::path::Path;
 
@@ -444,6 +446,289 @@ fn stitch_tiles(tiles: &[Vec<Tensor>], height_overlaps: &[usize], width_overlaps
         out_rows.push(Tensor::cat(&out_row, 4)?);
     }
     Tensor::cat(&out_rows, 3)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Encoder: a causal 3D CNN for keyframe pictures.
+// ---------------------------------------------------------------------------------------------
+
+const ENC_CHANNELS: [usize; 6] = [128, 256, 256, 512, 512, 1024];
+const SPATIAL_STRIDE: [usize; 6] = [2, 2, 2, 2, 1, 1];
+const TEMPORAL_STRIDE: [usize; 6] = [1, 2, 2, 1, 1, 1];
+const LAYERS_PER_BLOCK: usize = 2;
+const GROUPS: usize = 32;
+const GN_EPS: f64 = 1e-6;
+
+/// Spatial reflection of a 5D `[N, C, T, H, W]` tensor: `(top, bottom, left, right)`.
+fn reflect_pad_spatial(x: &Tensor, top: usize, bottom: usize, left: usize, right: usize) -> Result<Tensor> {
+    let mut t = x.clone();
+    if top > 0 {
+        let edge = t.narrow(3, 1, top)?.contiguous()?.flip(&[3])?;
+        t = Tensor::cat(&[&edge, &t], 3)?;
+    }
+    if bottom > 0 {
+        let h = t.dim(3)?;
+        let edge = t.narrow(3, h - 1 - bottom, bottom)?.contiguous()?.flip(&[3])?;
+        t = Tensor::cat(&[&t, &edge], 3)?;
+    }
+    if left > 0 {
+        let edge = t.narrow(4, 1, left)?.contiguous()?.flip(&[4])?;
+        t = Tensor::cat(&[&edge, &t], 4)?;
+    }
+    if right > 0 {
+        let w = t.dim(4)?;
+        let edge = t.narrow(4, w - 1 - right, right)?.contiguous()?.flip(&[4])?;
+        t = Tensor::cat(&[&t, &edge], 4)?;
+    }
+    Ok(t)
+}
+
+/// A causal 3D convolution: `kt - 1` zero frames in front along time, no padding behind.
+/// Weight is `[out, in, kt, kh, kw]`, and each temporal tap is a plain 2D convolution.
+struct CausalConv3d {
+    weight: Tensor,
+    bias: Option<Tensor>,
+}
+
+impl CausalConv3d {
+    fn load(w: &mut Weights, name: &str, device: &Device) -> Result<Self> {
+        Ok(Self {
+            weight: w.take(&format!("{name}.weight"), DType::F32)?.to_device(device)?,
+            bias: Some(w.take(&format!("{name}.bias"), DType::F32)?.to_device(device)?),
+        })
+    }
+
+    /// `x` is `[N, C, T, H, W]`; `spatial_pad` was already applied by the caller.
+    fn forward(&self, x: &Tensor, stride_t: usize, stride_s: usize) -> Result<Tensor> {
+        let (n, _, t_in, _, _) = x.dims5()?;
+        let (cout, _, kt, _, _) = self.weight.dims5()?;
+        let tp = kt - 1;
+        let t_out = (t_in + tp - kt) / stride_t + 1;
+        let bias = match &self.bias {
+            Some(b) => Some(b.reshape((1, cout, 1, 1))?),
+            None => None,
+        };
+        let mut outputs = Vec::with_capacity(t_out);
+        for to in 0..t_out {
+            let mut sum: Option<Tensor> = None;
+            for dt in 0..kt {
+                let ti = to * stride_t + dt;
+                if ti < tp {
+                    continue;
+                }
+                let ti = ti - tp;
+                if ti >= t_in {
+                    continue;
+                }
+                let frame = x.narrow(2, ti, 1)?.squeeze(2)?.contiguous()?;
+                let kernel = self.weight.narrow(2, dt, 1)?.squeeze(2)?.contiguous()?;
+                let y = frame.conv2d(&kernel, 0, stride_s, 1, 1)?;
+                sum = Some(match sum {
+                    Some(s) => (&s + y)?,
+                    None => y,
+                });
+            }
+            let mut y = sum.expect("at least the last tap is in range");
+            if let Some(b) = &bias {
+                y = y.broadcast_add(b)?;
+            }
+            outputs.push(y.unsqueeze(2)?);
+        }
+        let _ = n;
+        Tensor::cat(&outputs, 2)
+    }
+
+    /// The usual causal 3x3 convolution: reflect-pad the sides by one, then convolve.
+    fn forward_padded(&self, x: &Tensor, stride_t: usize, stride_s: usize) -> Result<Tensor> {
+        let padded = reflect_pad_spatial(x, 1, 1, 1, 1)?;
+        self.forward(&padded, stride_t, stride_s)
+    }
+}
+
+/// GroupNorm over each frame on its own (`use_t_isolated_gn`), affine per channel.
+#[derive(Clone)]
+struct FrameGroupNorm {
+    weight: Tensor,
+    bias: Tensor,
+}
+
+impl FrameGroupNorm {
+    fn load(w: &mut Weights, name: &str, device: &Device) -> Result<Self> {
+        Ok(Self {
+            weight: w.take(&format!("{name}.weight"), DType::F32)?.to_device(device)?,
+            bias: w.take(&format!("{name}.bias"), DType::F32)?.to_device(device)?,
+        })
+    }
+
+    fn forward(&self, x: &Tensor) -> Result<Tensor> {
+        let (n, c, t, h, w) = x.dims5()?;
+        let xf = x.to_dtype(DType::F32)?;
+        let frames = xf.permute((0, 2, 1, 3, 4))?.contiguous()?.reshape((n * t, GROUPS, (c / GROUPS) * h * w))?;
+        let mean = frames.mean_keepdim(2)?;
+        let centered = frames.broadcast_sub(&mean)?;
+        let var = centered.sqr()?.mean_keepdim(2)?;
+        let norm = centered.broadcast_div(&(var + GN_EPS)?.sqrt()?)?;
+        let norm = norm.reshape((n, t, c, h, w))?.permute((0, 2, 1, 3, 4))?.contiguous()?;
+        let weight = self.weight.reshape((1, c, 1, 1, 1))?;
+        let bias = self.bias.reshape((1, c, 1, 1, 1))?;
+        norm.broadcast_mul(&weight)?.broadcast_add(&bias)
+    }
+}
+
+struct EncResnet {
+    norm1: FrameGroupNorm,
+    conv1: CausalConv3d,
+    norm2: FrameGroupNorm,
+    conv2: CausalConv3d,
+    shortcut: Option<CausalConv3d>,
+}
+
+impl EncResnet {
+    fn load(w: &mut Weights, name: &str, in_channels: usize, out_channels: usize, device: &Device) -> Result<Self> {
+        let shortcut = if in_channels != out_channels {
+            Some(CausalConv3d::load(w, &format!("{name}.nin_shortcut"), device)?)
+        } else {
+            None
+        };
+        Ok(Self {
+            norm1: FrameGroupNorm::load(w, &format!("{name}.norm1"), device)?,
+            conv1: CausalConv3d::load(w, &format!("{name}.conv1"), device)?,
+            norm2: FrameGroupNorm::load(w, &format!("{name}.norm2"), device)?,
+            conv2: CausalConv3d::load(w, &format!("{name}.conv2"), device)?,
+            shortcut,
+        })
+    }
+
+    fn forward(&self, x: &Tensor) -> Result<Tensor> {
+        let h = self.norm1.forward(x)?.silu()?;
+        let h = self.conv1.forward_padded(&h, 1, 1)?;
+        let h = self.norm2.forward(&h)?.silu()?;
+        let h = self.conv2.forward_padded(&h, 1, 1)?;
+        let residual = match &self.shortcut {
+            Some(c) => c.forward(x, 1, 1)?,
+            None => x.clone(),
+        };
+        &residual + h
+    }
+}
+
+struct EncDownBlock {
+    resnets: Vec<EncResnet>,
+    /// The strided causal convolution that halves the frame and possibly the time axis.
+    downsample: Option<CausalConv3d>,
+    temporal_stride: usize,
+    spatial_stride: usize,
+}
+
+impl EncDownBlock {
+    fn forward(&self, x: &Tensor) -> Result<Tensor> {
+        let mut h = x.clone();
+        for r in &self.resnets {
+            h = r.forward(&h)?;
+        }
+        if let Some(conv) = &self.downsample {
+            let h = if self.spatial_stride == 2 { reflect_pad_spatial(&h, 0, 1, 0, 1)? } else { h };
+            conv.forward(&h, self.temporal_stride, self.spatial_stride)
+        } else {
+            Ok(h)
+        }
+    }
+}
+
+pub struct VideoVaeEncoder {
+    device: Device,
+    mean: Tensor,
+    std: Tensor,
+    conv_in: CausalConv3d,
+    blocks: Vec<EncDownBlock>,
+    norm_out: FrameGroupNorm,
+    conv_out: CausalConv3d,
+    quant_conv: CausalConv3d,
+}
+
+impl VideoVaeEncoder {
+    pub fn load(file: &Path, device: &Device) -> Result<Self> {
+        let mut w = Weights::open(&[file])?;
+        let mean = w.take("latents_mean", DType::F32)?.to_device(device)?;
+        let std = w.take("latents_std", DType::F32)?.to_device(device)?;
+        let conv_in = CausalConv3d::load(&mut w, "encoder.conv_in", device)?;
+        let mut blocks = Vec::with_capacity(ENC_CHANNELS.len());
+        let mut input_channels = ENC_CHANNELS[0];
+        for i in 0..ENC_CHANNELS.len() {
+            let out = ENC_CHANNELS[i];
+            let mut resnets = Vec::with_capacity(LAYERS_PER_BLOCK);
+            for j in 0..LAYERS_PER_BLOCK {
+                let name = format!("encoder.down.{i}.block.{j}");
+                let from = if j == 0 { input_channels } else { out };
+                resnets.push(EncResnet::load(&mut w, &name, from, out, device)?);
+            }
+            let downsample = if TEMPORAL_STRIDE[i] * SPATIAL_STRIDE[i] > 1 {
+                Some(CausalConv3d::load(&mut w, &format!("encoder.down.{i}.downsample.conv"), device)?)
+            } else {
+                None
+            };
+            blocks.push(EncDownBlock { resnets, downsample, temporal_stride: TEMPORAL_STRIDE[i], spatial_stride: SPATIAL_STRIDE[i] });
+            input_channels = out;
+        }
+        let norm_out = FrameGroupNorm::load(&mut w, "encoder.norm_out", device)?;
+        let conv_out = CausalConv3d::load(&mut w, "encoder.conv_out", device)?;
+        let quant_conv = CausalConv3d::load(&mut w, "quant_conv", device)?;
+        Ok(Self { device: device.clone(), mean, std, conv_in, blocks, norm_out, conv_out, quant_conv })
+    }
+
+    /// `[N, 3, T, H, W]` ImageNet-normalised pixels -> `[N, 24, T/4, H/16, W/16]` raw mean.
+    fn encoder(&self, x: &Tensor) -> Result<Tensor> {
+        let mut h = self.conv_in.forward_padded(x, 1, 1)?;
+        for block in &self.blocks {
+            h = block.forward(&h)?;
+        }
+        let h = self.norm_out.forward(&h)?.silu()?;
+        let h = self.conv_out.forward_padded(&h, 1, 1)?;
+        let moments = self.quant_conv.forward(&h, 1, 1)?;
+        moments.narrow(1, 0, LATENT_CHANNELS)?.contiguous()
+    }
+
+    fn encode_clip(&self, x: &Tensor) -> Result<Tensor> {
+        let (_, _, _, height, width) = x.dims5()?;
+        let (y_starts, y_lens, y_overlaps) = split_tiles(height, TILE, TILE_OVERLAP);
+        let (x_starts, x_lens, x_overlaps) = split_tiles(width, TILE, TILE_OVERLAP);
+        if y_starts.len() == 1 && x_starts.len() == 1 {
+            return self.encoder(x);
+        }
+        let mut tiles: Vec<Vec<Tensor>> = Vec::with_capacity(y_starts.len());
+        for (i, &y0) in y_starts.iter().enumerate() {
+            let mut row = Vec::with_capacity(x_starts.len());
+            for (j, &x0) in x_starts.iter().enumerate() {
+                let tile = x.narrow(3, y0, y_lens[i])?.narrow(4, x0, x_lens[j])?;
+                row.push(self.encoder(&tile)?);
+            }
+            tiles.push(row);
+        }
+        let y_lat: Vec<usize> = y_overlaps.iter().map(|o| o / PATCH).collect();
+        let x_lat: Vec<usize> = x_overlaps.iter().map(|o| o / PATCH).collect();
+        stitch_tiles(&tiles, &y_lat, &x_lat)
+    }
+
+    /// One picture as RGB bytes in `[0, 1]`, `[1, 3, 1, H, W]` after ImageNet normalisation,
+    /// becomes `[1, 24, 1, H/16, W/16]`: the mean latent, normalised with `latents_mean` and
+    /// `latents_std` as the DiT expects its latents.
+    pub fn encode_frame(&self, rgb: &[u8], width: usize, height: usize) -> Result<Tensor> {
+        if rgb.len() != width * height * 3 {
+            candle_core::bail!("a picture of {width} x {height} needs {} bytes, not {}", width * height * 3, rgb.len())
+        }
+        let count = width * height;
+        let mut plane = vec![0f32; 3 * count];
+        for (i, px) in rgb.chunks_exact(3).enumerate() {
+            for c in 0..3 {
+                plane[c * count + i] = (px[c] as f32 / 255.0 - IMAGENET_MEAN[c]) / IMAGENET_STD[c];
+            }
+        }
+        let x = Tensor::from_vec(plane, (1, 3, 1, height, width), &self.device)?;
+        let z = self.encode_clip(&x)?;
+        let std = self.std.reshape((1, LATENT_CHANNELS, 1, 1, 1))?;
+        let mean = self.mean.reshape((1, LATENT_CHANNELS, 1, 1, 1))?;
+        z.broadcast_sub(&mean)?.broadcast_div(&std)
+    }
 }
 
 #[cfg(test)]

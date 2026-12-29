@@ -127,6 +127,11 @@ pub struct VideoOrder {
     pub frames: usize,
     pub steps: usize,
     pub seed: u64,
+    /// The sound VAE, when it was found; without it the clip is silent.
+    pub audio_vae: Option<PathBuf>,
+    /// Pictures the clip starts from and ends on, for image-to-video.
+    pub first: Option<PathBuf>,
+    pub last: Option<PathBuf>,
 }
 
 /// A finished clip, with every RGB frame so that it can play in the window at once.
@@ -141,6 +146,8 @@ pub struct VideoMade {
     pub prompt: String,
     pub size: Size,
     pub seed: u64,
+    /// Whether the clip has a sound track.
+    pub sound: bool,
     pub error: Option<String>,
 }
 
@@ -1360,6 +1367,7 @@ struct PictureRequest<'a> {
 struct H3Video {
     engine: minimax_h3::pipeline::Engine,
     files: Files,
+    audio_vae: Option<PathBuf>,
 }
 
 /// The image model in main memory, one at a time.
@@ -1579,31 +1587,63 @@ fn keep_reading(q: &QwenImage21, mut album: Album, pictures: &[ToEdit], file: &P
     Ok(true)
 }
 
+/// A picture for a video to start or end on, cropped to the clip's shape and resized to its size.
+fn video_keyframe(path: &Path, width: usize, height: usize) -> Result<Vec<u8>, BackendError> {
+    let rgb = crate::gallery::open(path).map_err(BackendError::msg)?.to_rgb8();
+    let (w, h) = rgb.dimensions();
+    let target = width as f32 / height as f32;
+    let (cw, ch) = if w as f32 / h as f32 > target {
+        (((h as f32) * target) as u32, h)
+    } else {
+        (w, ((w as f32) / target) as u32)
+    };
+    let (cw, ch) = (cw.clamp(1, w), ch.clamp(1, h));
+    let cropped = image::imageops::crop_imm(&rgb, (w - cw) / 2, (h - ch) / 2, cw, ch).to_image();
+    let fitted = image::imageops::resize(&cropped, width as u32, height as u32, image::imageops::FilterType::CatmullRom);
+    Ok(fitted.into_raw())
+}
+
 fn make_video(model: &mut Option<Model>, order: VideoOrder, stop: &AtomicBool, tell: &dyn Fn(News)) -> Result<News, BackendError> {
-    let VideoOrder { backend: backend_choice, attention_mode, files, prompt, width, height, frames, steps, seed } = order;
+    let VideoOrder { backend: backend_choice, attention_mode, files, prompt, width, height, frames, steps, seed, audio_vae, first, last } = order;
     let start = Instant::now();
     let time = |what: &str| log(&format!("{:7.1}s {what}", start.elapsed().as_secs_f32()));
-    log(&format!("\nvideo {width} x {height}, {frames} frames asked, {steps} steps, seed {seed}"));
+    log(&format!(
+        "\nvideo {width} x {height}, {frames} frames asked, {steps} steps, seed {seed}{}{}{}",
+        if first.is_some() { ", from a first frame" } else { "" },
+        if last.is_some() { ", to a last frame" } else { "" },
+        if audio_vae.is_some() { ", with sound" } else { ", silent" },
+    ));
     let backend = BackendDevice::open(resolve_backend(backend_choice)?)?;
     let device = match backend.kind() {
         BackendKind::Cuda => backend.as_cuda()?,
         _ => return Err(BackendError::Unsupported("MiniMax H3 needs an NVIDIA graphics card (CUDA)")),
     };
     let _ = attention_mode;
-    let needs_reload = !matches!(model, Some(Model::H3(h)) if h.files == files);
+    let first_rgb = first.as_deref().map(|p| video_keyframe(p, width, height)).transpose()?;
+    let last_rgb = last.as_deref().map(|p| video_keyframe(p, width, height)).transpose()?;
+    let needs_reload = !matches!(model, Some(Model::H3(h)) if h.files == files && h.audio_vae == audio_vae);
     if needs_reload {
         *model = None; // give its memory back before the next one comes in
         tell(News::Loading("the model", 0.0));
         for f in [&files.image_model, &files.text_encoder[0], &files.decoder] {
             log(&format!("{} ({:.1} GB)", f.display(), f.metadata().map_or(0.0, |m| m.len() as f64 / 1e9)));
         }
-        let engine = minimax_h3::pipeline::Engine::new(&files.text_encoder[0], &files.image_model, &files.decoder, device, 8);
-        *model = Some(Model::H3(Box::new(H3Video { engine, files: files.clone() })));
+        let engine = minimax_h3::pipeline::Engine::new(&files.text_encoder[0], &files.image_model, &files.decoder, audio_vae.as_deref(), device, 8);
+        *model = Some(Model::H3(Box::new(H3Video { engine, files: files.clone(), audio_vae: audio_vae.clone() })));
         tell(News::ModelLoaded(Some(models::name(&files.image_model))));
         time("video model ready");
     }
     let Some(Model::H3(h3)) = model.as_mut() else { unreachable!("loaded above") };
-    let request = minimax_h3::pipeline::Request { prompt: &prompt, width, height, frames, steps, seed };
+    let request = minimax_h3::pipeline::Request {
+        prompt: &prompt,
+        width,
+        height,
+        frames,
+        steps,
+        seed,
+        first: first_rgb.as_deref(),
+        last: last_rgb.as_deref(),
+    };
     let clip = h3
         .engine
         .generate(
@@ -1622,7 +1662,7 @@ fn make_video(model: &mut Option<Model>, order: VideoOrder, stop: &AtomicBool, t
         time("stopped");
         return Ok(News::Stopped);
     };
-    time(&format!("video done, {} frames", clip.frames.len()));
+    time(&format!("video done, {} frames{}", clip.frames.len(), if clip.audio.is_some() { ", with sound" } else { "" }));
     let count = clip.frames.len();
     let mut all = Vec::with_capacity(count * clip.width * clip.height * 3);
     for frame in &clip.frames {
@@ -1636,17 +1676,19 @@ fn make_video(model: &mut Option<Model>, order: VideoOrder, stop: &AtomicBool, t
         clip.height,
         models::name(&files.image_model)
     );
+    let sound = clip.audio.as_deref().map(|samples| minimax_h3::mp4::Sound { samples, sample_rate: 32_000, channels: 2 });
+    let has_sound = sound.is_some();
     let (png, mp4, error) = match store::save_picture(&clip.frames[0], size.w, size.h, &prompt, &settings, "") {
         Ok(png) => {
             let mp4 = png.with_extension("mp4");
-            match minimax_h3::mp4::write(&mp4, clip.width, clip.height, &clip.frames) {
+            match minimax_h3::mp4::write_clip(&mp4, clip.width, clip.height, &clip.frames, sound) {
                 Ok(()) => (Some(png), Some(mp4), None),
                 Err(e) => (Some(png), None, Some(format!("The video could not be saved: {e}"))),
             }
         }
         Err(e) => (None, None, Some(format!("The video could not be saved: {e}"))),
     };
-    Ok(News::Video(Box::new(VideoMade { frames: Arc::new(all), width: clip.width, height: clip.height, count, png, mp4, prompt, size, seed, error })))
+    Ok(News::Video(Box::new(VideoMade { frames: Arc::new(all), width: clip.width, height: clip.height, count, png, mp4, prompt, size, seed, sound: has_sound, error })))
 }
 
 fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPrompt>, order: Order, stop: &AtomicBool, tell: &dyn Fn(News)) -> Result<News, BackendError> {

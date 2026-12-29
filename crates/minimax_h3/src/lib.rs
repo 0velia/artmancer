@@ -1,4 +1,5 @@
-﻿pub mod dit;
+﻿pub mod audio_vae;
+pub mod dit;
 pub mod mp4;
 pub mod pipeline;
 pub mod sampling;

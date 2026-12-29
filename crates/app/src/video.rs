@@ -12,10 +12,10 @@ pub const ZEN: (u32, u32, usize, usize) = (832, 480, 124, 20);
 /// Sizes offered, each side a multiple of 32 as the model needs.
 pub const SIZES: [(&str, u32, u32); 5] = [
     ("Landscape", 832, 480),
-    ("Wide", 1024, 576),
     ("Portrait", 480, 832),
-    ("Tall", 576, 1024),
     ("Square", 640, 640),
+    ("Wide", 1024, 576),
+    ("Tall", 576, 1024),
 ];
 
 /// Lengths offered: the `17k + 5` frames the model makes, with how long they last.
@@ -49,6 +49,8 @@ pub struct ClipData {
     pub width: usize,
     pub height: usize,
     pub count: usize,
+    /// Whether the clip has a sound track.
+    pub sound: bool,
 }
 
 impl ClipData {

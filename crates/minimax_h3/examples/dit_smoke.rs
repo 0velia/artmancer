@@ -37,6 +37,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         text_tags: None,
         sigma_video: 1.0,
         sigma_audio: 1.0,
+        keyframes: &[],
+        frame_count: None,
+        seed: 1,
+        visual_cond_noise_aug: minimax_h3::pipeline::CONDITION_KEEP,
     };
     let t1 = std::time::Instant::now();
     let out = dit.forward(&input)?;

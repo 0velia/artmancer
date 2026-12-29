@@ -6,6 +6,11 @@
   Copyright 2025–2026 The MiniMax Team / The MiniMax and HuggingFace Teams. See
   `assets/diffusers-LICENSE.txt`. The Rust code is a port for Candle and keeps the checkpoint's
   tensor names; it is not a copy of the original files.
+- `src/audio_vae.rs` follows diffusers' `AutoencoderKLMiniMaxH3Audio` (BigVGAN audio decoder),
+  Apache License 2.0, Copyright 2025 The MiniMax authors and The HuggingFace Team.
+- `src/mp4.rs` writes AAC sound with `fdk-aac` (MIT bindings by Hailey Somerville) around the
+  bundled Fraunhofer FDK AAC Codec Library (Fraunhofer FDK AAC license). Texts are in
+  `assets/fdk-aac-rs-LICENSE.txt` and `assets/fdk-aac-NOTICE.txt`.
 - `assets/h3-tokenizer.json` is `FL2VA/tokenizer/tokenizer.json` from `MiniMaxAI/MiniMax-H3`
   (Qwen3-VL). The MiniMax H3 model and its files are under the MiniMax H3 Community License
   Agreement: https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE

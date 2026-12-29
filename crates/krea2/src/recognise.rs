@@ -69,6 +69,8 @@ pub enum Part {
     H3Text,
     /// The MiniMax-H3 video VAE.
     H3Vae,
+    /// The MiniMax-H3 audio VAE.
+    H3AudioVae,
     /// A LoRA for MiniMax-H3.
     H3Lora,
 }
@@ -89,6 +91,9 @@ pub fn recognise(path: &Path) -> Result<Option<Part>> {
     }
     if shape("decoder.x_embedder.weight") == Some(vec![2048, 24]) && shape("post_quant_conv.weight") == Some(vec![24, 24, 1, 1, 1]) {
         return Ok(Some(Part::H3Vae));
+    }
+    if shape("dec_in_proj.weight") == Some(vec![2048, 32, 1]) && shape("decoder.conv_pre.weight") == Some(vec![1024, 2048, 7]) {
+        return Ok(Some(Part::H3AudioVae));
     }
     let text = ["model.language_model.", "language_model.model.", "model."];
     if after(&text, "layers.0.self_attn.q_proj.weight_scale") == Some(vec![8192, 1])

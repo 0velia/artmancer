@@ -248,7 +248,7 @@ pub fn quick(file: &Path) -> Option<usize> {
 }
 
 /// Each kind, what to call it, and which file is meant.
-pub const KINDS: [(Part, &str, &str); 32] = [
+pub const KINDS: [(Part, &str, &str); 33] = [
     (Part::ImageModel, "Krea 2 model", "Krea 2 Turbo"),
     (Part::TextEncoder, "Krea 2 text encoder", "Qwen3-VL 4B"),
     (Part::Decoder, "Krea 2 VAE", "Qwen Image VAE"),
@@ -280,6 +280,7 @@ pub const KINDS: [(Part, &str, &str); 32] = [
     (Part::H3, "MiniMax H3 model", "MiniMax H3 DiT"),
     (Part::H3Text, "MiniMax H3 text encoder", "Qwen3-VL 32B"),
     (Part::H3Vae, "MiniMax H3 video VAE", "For MiniMax H3"),
+    (Part::H3AudioVae, "MiniMax H3 audio VAE", "For the sound of MiniMax H3"),
     (Part::H3Lora, "MiniMax H3 LoRA", "LoRAs for MiniMax H3"),
 ];
 
@@ -298,7 +299,7 @@ pub struct Known {
     files: HashMap<PathBuf, (u64, u64, Option<Part>)>,
 }
 
-const KNOWN_KINDS: u32 = 11;
+const KNOWN_KINDS: u32 = 12;
 
 impl Default for Known {
     fn default() -> Self {

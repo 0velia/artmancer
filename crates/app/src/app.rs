@@ -307,6 +307,9 @@ pub struct App {
     video: Option<video::Player>,
     /// Every clip made this run, by its first-frame picture, so that it plays again.
     videos: HashMap<PathBuf, Arc<video::ClipData>>,
+    /// The pictures the next MiniMax H3 clip starts from and ends on, for image-to-video.
+    h3_first: Option<PathBuf>,
+    h3_last: Option<PathBuf>,
 }
 
 impl App {
@@ -400,6 +403,8 @@ impl App {
             waiting: false,
             video: None,
             videos: HashMap::new(),
+            h3_first: None,
+            h3_last: None,
         };
         app.look();
         app.worker.start_job(Job::ProbeBackend(app.settings.backend));
@@ -1191,12 +1196,56 @@ impl App {
             frames,
             steps,
             seed: self.seed.into(),
+            audio_vae: self.chosen(Part::H3AudioVae).cloned(),
+            first: self.h3_first.clone(),
+            last: self.h3_last.clone(),
         });
         self.worker.start_job(Job::Video(order));
     }
 
+    /// A picture row for image-to-video: the chosen file, Choose… and the picture on the screen.
+    fn video_keyframe_line(&mut self, ui: &mut egui::Ui, label: &str, first: bool) {
+        let chosen = if first { self.h3_first.clone() } else { self.h3_last.clone() };
+        let shown = self.gallery.shown.and_then(|i| self.gallery.pictures.get(i)).and_then(|p| p.file.clone());
+        let mut picked = chosen.clone();
+        line(ui, label, |ui| {
+            ui.horizontal(|ui| {
+                if let Some(path) = &chosen {
+                    let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
+                    ui.add(egui::Label::new(theme::muted(name)).truncate()).on_hover_text(path.display().to_string());
+                    if icon_button(ui, "Takes the picture away", &icons::TRASH).clicked() {
+                        picked = None;
+                    }
+                } else if ui.button("Choose…").on_hover_text("A picture the video starts from").clicked() {
+                    let dialog = rfd::FileDialog::new().set_title(label).add_filter("Image", &["png", "jpg", "jpeg", "webp"]);
+                    if let Some(f) = dialog.pick_file() {
+                        picked = Some(f);
+                    }
+                }
+                if let Some(file) = &shown {
+                    let on = chosen.as_ref() == Some(file);
+                    let hint = if on { "The picture on the screen is already this frame" } else { "Uses the picture on the screen" };
+                    if ui.add_enabled(!on, egui::Button::new("Use shown")).on_hover_text(hint).clicked() {
+                        picked = Some(file.clone());
+                    }
+                }
+            });
+        });
+        if picked != chosen {
+            if first {
+                self.h3_first = picked;
+            } else {
+                self.h3_last = picked;
+            }
+        }
+    }
+
     /// The video choices in the sidebar: in Zen only what it makes, otherwise length and the rest.
     fn video_lines(&mut self, ui: &mut egui::Ui) {
+        self.video_keyframe_line(ui, "First frame", true);
+        if !self.zen() {
+            self.video_keyframe_line(ui, "Last frame", false);
+        }
         if self.zen() {
             line(ui, "Length", |ui| {
                 ui.label(theme::muted(format!("About {:.0} seconds, {} steps", video::seconds(video::USUAL_FRAMES).round(), video::USUAL_STEPS)))
@@ -1232,21 +1281,29 @@ impl App {
             .align(egui::RectAlign::BOTTOM_START)
             .gap(8.0)
             .show(|ui| {
-                ui.set_width(340.0);
+                ui.set_width(380.0);
                 ui.label(theme::muted("Size, small is fastest"));
-                for (name, w, h) in video::SIZES {
-                    let s = Size { w, h };
-                    if choice_row(ui, &format!("{} × {}", s.w, s.h), name, s == self.size).clicked() {
-                        self.size = s;
-                        self.custom = None;
-                        self.settings.h3_size = Some((w, h));
-                        if self.zen() {
-                            // Zen hides the choices, so picking one shows Advanced, where it counts.
-                            self.settings.zen = false;
+                let mut picked = None;
+                for shapes in video::SIZES.chunks(3) {
+                    ui.columns(3, |cols| {
+                        for (ui, &(name, w, h)) in cols.iter_mut().zip(shapes) {
+                            let s = Size { w, h };
+                            if video_shape_chip(ui, (name, w, h), s == self.size).clicked() {
+                                picked = Some(s);
+                            }
                         }
-                        self.save_settings();
-                        ui.close();
+                    });
+                }
+                if let Some(s) = picked {
+                    self.size = s;
+                    self.custom = None;
+                    self.settings.h3_size = Some((s.w, s.h));
+                    if self.zen() {
+                        // Zen hides the choices, so picking one shows Advanced, where it counts.
+                        self.settings.zen = false;
                     }
+                    self.save_settings();
+                    ui.close();
                 }
                 ui.label(theme::muted("Zen mode makes 832 × 480, about 5 seconds, in 20 steps."));
             });
@@ -1290,6 +1347,9 @@ impl App {
             ui.label(format!("{} × {}", clip.width, clip.height));
             ui.label(theme::muted(format!("{:.1} s · {} frames", clip.count as f32 / minimax_h3::pipeline::FPS, clip.count)));
             ui.label(theme::muted(format!("{:02}:{:02}", player.frame / 24, (player.frame % 24) * 5 / 2)));
+            if clip.sound {
+                ui.label(theme::muted("with sound")).on_hover_text("The sound is in the saved video file");
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 remove |= icon_button(ui, DELETE, &icons::TRASH).clicked();
@@ -2378,7 +2438,7 @@ impl App {
                     }
                 }
                 News::Video(made) => {
-                    let worker::VideoMade { frames, width, height, count, png, mp4, prompt, size, seed, error } = *made;
+                    let worker::VideoMade { frames, width, height, count, png, mp4, prompt, size, seed, sound, error } = *made;
                     self.preview = None;
                     self.stage = Stage::Idle;
                     self.making = None;
@@ -2389,7 +2449,7 @@ impl App {
                     let per = width * height * 3;
                     let first = egui::ColorImage::from_rgb([width, height], &frames[..per.min(frames.len())]);
                     self.gallery.back = Some(gallery::backdrop(ctx, &first));
-                    let clip = Arc::new(video::ClipData { frames, width, height, count });
+                    let clip = Arc::new(video::ClipData { frames, width, height, count, sound });
                     let texture = ctx.load_texture("picture", first, egui::TextureOptions::LINEAR);
                     if let Some(path) = &png {
                         self.videos.insert(path.clone(), clip.clone());
@@ -3168,10 +3228,13 @@ impl App {
             }
             ui.add_enabled_ui(!self.writing(), |ui| {
                 let parts = self.family().parts();
-                let files = [(parts[0], "Model file"), (parts[1], "Text encoder"), (parts[2], "VAE")];
+                let mut files: Vec<(Part, &str)> = vec![(parts[0], "Model file"), (parts[1], "Text encoder"), (parts[2], if self.video() { "Video VAE" } else { "VAE" })];
+                if self.video() {
+                    files.push((Part::H3AudioVae, "Audio VAE"));
+                }
                 // What is missing must not hide in Zen mode.
                 let missing = |app: &Self, part| app.looking.is_none() && app.chosen(part).is_none();
-                for (part, title) in files {
+                for &(part, title) in &files {
                     if missing(self, part) {
                         self.file_menu(ui, part, title);
                     }
@@ -3197,7 +3260,7 @@ impl App {
                     }
                 }
                 if !self.zen() {
-                    for (part, title) in files {
+                    for &(part, title) in &files {
                         if !missing(self, part) {
                             self.file_menu(ui, part, title);
                         }
@@ -3778,7 +3841,7 @@ impl App {
         let triggers: Vec<_> = name.into_iter().chain(self.all_triggers().into_iter().filter(|t| !mentions(&self.prompt, &t.word))).collect();
         let full = self.with_triggers(&self.own_name().map_or(self.prompt.clone(), |n| refmods::with_name(&self.prompt, n)));
         let hint = if self.video() {
-            "Describe the video you want"
+            if self.h3_first.is_some() { "Describe how the video moves from the first frame" } else { "Describe the video you want" }
         } else {
             match (self.edits(), self.references.len()) {
                 (true, _) if self.references[0].painted.is_some() => "Write what the painted part should become",
@@ -5939,20 +6002,30 @@ fn picture_or_words(ui: &mut egui::Ui, picture: &mut bool) -> egui::Response {
     r.on_hover_text(hint)
 }
 
-/// A shape to click, drawn as it is.
-pub fn shape_chip(ui: &mut egui::Ui, (name, a, b): (&str, u32, u32), on: bool) -> egui::Response {
+/// A shape to click, drawn as it is, with its name and the words below it.
+fn chip(ui: &mut egui::Ui, name: &str, width: f32, height: f32, below: &str, said: String, on: bool) -> egui::Response {
     let (rect, r) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 78.0), Sense::click());
-    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, format!("{name} {a}:{b}")));
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, said.clone()));
     let paint = ui.painter();
     let (fill, ink, soft) = if on { (theme::YELLOW, theme::INK, theme::INK) } else { (theme::RAISED, theme::TEXT, theme::MUTED) };
     let fill = if r.hovered() && !on { theme::HOVER } else { fill };
     let edge = if r.has_focus() { Stroke::new(2.0, theme::TEXT) } else { Stroke::NONE };
     paint.rect(rect, 0.0, fill, edge, StrokeKind::Inside);
-    let icon = fit(Vec2::new(a as f32, b as f32), Rect::from_center_size(rect.center_top() + Vec2::new(0.0, 25.0), Vec2::splat(28.0)));
+    let icon = fit(Vec2::new(width, height), Rect::from_center_size(rect.center_top() + Vec2::new(0.0, 25.0), Vec2::splat(28.0)));
     paint.rect_stroke(icon, 0.0, Stroke::new(2.0, soft), StrokeKind::Inside);
     paint.text(rect.center_top() + Vec2::new(0.0, 52.0), Align2::CENTER_CENTER, name, FontId::proportional(13.5), ink);
-    paint.text(rect.center_top() + Vec2::new(0.0, 67.0), Align2::CENTER_CENTER, format!("{a}:{b}"), FontId::proportional(13.0), soft);
+    paint.text(rect.center_top() + Vec2::new(0.0, 67.0), Align2::CENTER_CENTER, below, FontId::proportional(13.0), soft);
     r
+}
+
+/// A shape to click, drawn as it is.
+pub fn shape_chip(ui: &mut egui::Ui, (name, a, b): (&str, u32, u32), on: bool) -> egui::Response {
+    chip(ui, name, a as f32, b as f32, &format!("{a}:{b}"), format!("{name} {a}:{b}"), on)
+}
+
+/// A video size to click, drawn in its shape, with the pixels below.
+pub fn video_shape_chip(ui: &mut egui::Ui, (name, w, h): (&str, u32, u32), on: bool) -> egui::Response {
+    chip(ui, name, w as f32, h as f32, &format!("{w} × {h}"), format!("{name} {w} × {h}"), on)
 }
 
 pub fn size_row(ui: &mut egui::Ui, s: Size, on: bool) -> egui::Response {

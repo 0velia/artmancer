@@ -72,3 +72,8 @@ SOFTWARE.
 ## 7. MiniMax H3 Code Port
 - `crates/minimax_h3/src/dit.rs`, `sampling.rs` and `vae_video.rs` follow the MiniMax H3 models in Hugging Face Diffusers (`transformer_minimax_h3.py`, `autoencoder_kl_minimax_h3.py`), Copyright 2025-2026 The MiniMax Team and The HuggingFace Team, Apache License, Version 2.0 (see `crates/minimax_h3/assets/diffusers-LICENSE.txt` and `crates/minimax_h3/NOTICE.md`).
 - The MiniMax H3 weights themselves are downloaded by the user from `Comfy-Org/MiniMax-H3` and are not distributed with the app; they are under the MiniMax H3 Community License Agreement.
+- The audio VAE decoder in `crates/minimax_h3/src/audio_vae.rs` follows diffusers' `AutoencoderKLMiniMaxH3Audio`, Copyright 2025 The MiniMax authors and The HuggingFace Team, Apache License, Version 2.0 (see `crates/minimax_h3/assets/diffusers-LICENSE.txt`).
+
+## 8. AAC Encoder (fdk-aac)
+- **Rust bindings:** `fdk-aac` 0.8.0, Copyright Hailey Somerville, MIT License (see `crates/minimax_h3/assets/fdk-aac-rs-LICENSE.txt`); compiled into `Artmancer.exe`.
+- **Library:** Fraunhofer FDK AAC Codec Library for Android (`fdk-aac-sys` 0.5.0, bundled sources), Copyright 1995-2018 Fraunhofer-Gesellschaft zur Förderung der angewandten Forschung e.V., Fraunhofer FDK AAC Codec Library for Android License (see `crates/minimax_h3/assets/fdk-aac-NOTICE.txt`); compiled into `Artmancer.exe` to write the AAC sound track of MiniMax H3 videos.
