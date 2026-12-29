@@ -14,6 +14,7 @@ Artmancer's own code is under the [Apache License 2.0](../LICENSE). These parts 
 | MiniMax H3 tokenizer, from MiniMaxAI/MiniMax-H3 (`FL2VA/tokenizer/tokenizer.json`) | Reading prompts for MiniMax H3 | [MiniMax H3 Community License](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE) |
 | fdk-aac, by Hailey Somerville | Rust bindings for the AAC encoder | [MIT](../crates/minimax_h3/assets/fdk-aac-rs-LICENSE.txt) |
 | Fraunhofer FDK AAC Codec Library | Encoding the sound track of MiniMax H3 videos | [Fraunhofer FDK AAC license](../crates/minimax_h3/assets/fdk-aac-NOTICE.txt) |
+| OpenH264, by Cisco | Writing and reading the pictures of MiniMax H3 videos | [BSD 2-Clause](../crates/minimax_h3/assets/openh264-LICENSE.txt) |
 | ComfyUI-Pixaroma, by pixaroma | Styles, instructions for Enhance prompt, Prompt boost, image sizes | [MIT](../crates/krea2/assets/pixaroma-LICENSE.txt) |
 | ComfyUI-Krea2T-Enhancer, by capitan01R | The method behind Prompt boost | [MIT](../crates/krea2/assets/krea2t-enhancer-LICENSE.txt) |
 | ComfyUI-CharacterArchitect, by InspectaGadget | The lists and rules of Character | [MIT](../crates/character/character-architect-LICENSE.txt) |

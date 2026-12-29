@@ -88,6 +88,13 @@ enum Stage {
 /// how many megapixels.
 const LARGE_TIMES: u32 = 4;
 const LARGE_PICTURE: f32 = 40.0;
+/// The most a video is upscaled to: 4K. The H.264 file and the RTX upscaler are not made for more.
+const H3_UPSCALE_PIXELS: u32 = 3840 * 2160;
+
+/// Whether a video of `size` made `times` as large stays within [`H3_UPSCALE_PIXELS`].
+fn h3_upscale_fits(size: Size, times: u32) -> bool {
+    (size.w * times) * (size.h * times) <= H3_UPSCALE_PIXELS
+}
 
 /// The size of the Generate button, a label that stands upright.
 const GO: Vec2 = Vec2::new(92.0, 236.0);
@@ -1472,9 +1479,12 @@ impl App {
         self.video_upscale_line(ui);
     }
 
-    /// The saved choice of how many times as large RTX Video Super Resolution makes a clip.
+    /// How many times as large RTX Video Super Resolution makes a clip: the saved choice, or
+    /// the largest one below it that still fits in 4K.
     fn h3_upscale_times(&self) -> u32 {
-        self.settings.h3_upscale_times.filter(|n| (2..=4).contains(n)).unwrap_or(2)
+        let size = self.h3_size();
+        let saved = self.settings.h3_upscale_times.filter(|n| (2..=4).contains(n)).unwrap_or(2);
+        (2..=saved).rev().find(|&n| h3_upscale_fits(size, n)).unwrap_or(2)
     }
 
     /// Whether the active graphics card can run RTX Video Super Resolution: RTX cards only.
@@ -1544,7 +1554,7 @@ impl App {
         egui::Popup::menu(&button).align(egui::RectAlign::BOTTOM_START).gap(6.0).show(|ui| {
             ui.set_width(260.0);
             ui.spacing_mut().item_spacing.y = 2.0;
-            for n in 2..=4 {
+            for n in (2..=4).filter(|&n| h3_upscale_fits(size, n)) {
                 let (name, size) = row(n);
                 if choice_row(ui, &name, &size, n == times).clicked() {
                     new = n;
@@ -2896,8 +2906,7 @@ impl App {
                     } else if let Some(remark) = remark {
                         self.notice = Some(remark);
                     }
-                    let per = width * height * 3;
-                    let first = egui::ColorImage::from_rgb([width, height], &frames[..per.min(frames.len())]);
+                    let first = egui::ColorImage::from_rgb([width, height], &frames[0]);
                     self.gallery.back = Some(gallery::backdrop(ctx, &first));
                     let clip = Arc::new(video::ClipData { frames, width, height, count, sound, audio });
                     let texture = ctx.load_texture("picture", first, egui::TextureOptions::LINEAR);

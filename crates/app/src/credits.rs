@@ -63,6 +63,7 @@ const CREDITS: [(&str, &[Credit]); 5] = [
             ("CUDA libraries", "NVIDIA", "Running on the graphics card", "NVIDIA's own licence", "https://docs.nvidia.com/cuda/eula/index.html"),
             ("CUTLASS", "NVIDIA", "Fast matrix products", "BSD 3-Clause", "https://github.com/NVIDIA/cutlass"),
             ("Candle", "Hugging Face", "Runs the models in Rust", "MIT or Apache 2.0", "https://github.com/huggingface/candle"),
+            ("OpenH264", "Cisco", "Writes and reads the video pictures of MiniMax H3 clips", "BSD 2-Clause", "https://github.com/cisco/openh264"),
             ("Diffusers", "Hugging Face", "The code that ours for Qwen Image 2.1, Z-Image, FLUX.2 Klein and MiniMax H3 follows", "Apache 2.0", "https://github.com/huggingface/diffusers"),
             ("MakeHuman", "The MakeHuman team: Data Collection AB, Joel Palmius, Jonas Hauquier", "The body of the mannequin", "CC0 1.0", "https://github.com/makehumancommunity/makehuman"),
             ("Many Rust packages", "their authors", "Everything below the models and the window", "See the licences folder", "https://crates.io"),

@@ -77,3 +77,4 @@ SOFTWARE.
 ## 8. AAC Encoder (fdk-aac)
 - **Rust bindings:** `fdk-aac` 0.8.0, Copyright Hailey Somerville, MIT License (see `crates/minimax_h3/assets/fdk-aac-rs-LICENSE.txt`); compiled into `Artmancer.exe`.
 - **Library:** Fraunhofer FDK AAC Codec Library for Android (`fdk-aac-sys` 0.5.0, bundled sources), Copyright 1995-2018 Fraunhofer-Gesellschaft zur Förderung der angewandten Forschung e.V., Fraunhofer FDK AAC Codec Library for Android License (see `crates/minimax_h3/assets/fdk-aac-NOTICE.txt`); compiled into `Artmancer.exe` to write the AAC sound track of MiniMax H3 videos.
+- **Video pictures:** OpenH264 (`openh264` 0.9 and `openh264-sys2` 0.9.10), Copyright 2013 Cisco Systems, BSD 2-Clause License (see `crates/minimax_h3/assets/openh264-LICENSE.txt`); compiled into `Artmancer.exe` to write and read the H.264 pictures of MiniMax H3 videos.

@@ -146,7 +146,7 @@ pub struct VideoOrder {
 
 /// A finished clip, with every RGB frame so that it can play in the window at once.
 pub struct VideoMade {
-    pub frames: Arc<Vec<u8>>,
+    pub frames: Arc<Vec<Vec<u8>>>,
     pub width: usize,
     pub height: usize,
     pub count: usize,
@@ -1710,6 +1710,9 @@ fn make_video(model: &mut Option<Model>, order: VideoOrder, stop: &AtomicBool, t
     };
     time(&format!("video done, {} frames{}", clip.frames.len(), if clip.audio.is_some() { ", with sound" } else { "" }));
     let count = clip.frames.len();
+    if count == 0 {
+        return Err(BackendError::msg("The video came out with no pictures. Please try again"));
+    }
     let (mut frames, mut out_width, mut out_height) = (clip.frames, clip.width, clip.height);
     let mut upscale_note = String::new();
     let mut remark = None;
@@ -1738,10 +1741,6 @@ fn make_video(model: &mut Option<Model>, order: VideoOrder, stop: &AtomicBool, t
         }
     }
     let took = start.elapsed().as_secs_f32().round() as u32;
-    let mut all = Vec::with_capacity(count * out_width * out_height * 3);
-    for frame in &frames {
-        all.extend_from_slice(frame);
-    }
     let size = Size { w: out_width as u32, h: out_height as u32 };
     let settings = format!(
         "seed {seed}, {out_width} x {out_height}, {count} frames, {steps} steps, model {}, took {took} s{upscale_note}",
@@ -1762,7 +1761,7 @@ fn make_video(model: &mut Option<Model>, order: VideoOrder, stop: &AtomicBool, t
         Err(e) => (None, None, Some(format!("The video could not be saved: {e}"))),
     };
     Ok(News::Video(Box::new(VideoMade {
-        frames: Arc::new(all),
+        frames: Arc::new(frames),
         width: out_width,
         height: out_height,
         count,

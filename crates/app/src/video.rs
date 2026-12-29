@@ -90,7 +90,7 @@ pub fn from_file(png: &Path) -> Result<Arc<ClipData>, String> {
 
 /// Every frame of one clip that was made, RGB8, kept for as long as the app runs.
 pub struct ClipData {
-    pub frames: Arc<Vec<u8>>,
+    pub frames: Arc<Vec<Vec<u8>>>,
     pub width: usize,
     pub height: usize,
     pub count: usize,
@@ -102,9 +102,7 @@ pub struct ClipData {
 
 impl ClipData {
     pub fn frame(&self, i: usize) -> ColorImage {
-        let per = self.width * self.height * 3;
-        let at = i.min(self.count.saturating_sub(1)) * per;
-        ColorImage::from_rgb([self.width, self.height], &self.frames[at..at + per])
+        ColorImage::from_rgb([self.width, self.height], &self.frames[i.min(self.count.saturating_sub(1))])
     }
 }
 
@@ -283,14 +281,15 @@ mod tests {
         assert!(has_file(&png));
         let clip = from_file(&png).unwrap();
         assert_eq!((clip.width, clip.height, clip.count), (w, h, 2));
-        assert_eq!(clip.frames.len(), w * h * 3 * 2);
+        assert_eq!(clip.frames.len(), 2);
+        assert_eq!(clip.frames[1].len(), w * h * 3);
         assert!(!clip.sound && clip.audio.is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn pausing_stops_the_picture() {
-        let clip = Arc::new(ClipData { frames: Arc::new(vec![0u8; 4 * 4 * 3]), width: 4, height: 4, count: 1, sound: false, audio: None });
+        let clip = Arc::new(ClipData { frames: Arc::new(vec![vec![0u8; 4 * 4 * 3]]), width: 4, height: 4, count: 1, sound: false, audio: None });
         let mut player = Player::new(None, None, clip, 1.0, false);
         assert!(player.playing);
         player.pause();

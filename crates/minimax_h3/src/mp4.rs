@@ -193,8 +193,8 @@ pub struct ReadClip {
     pub height: usize,
     /// How many pictures there are.
     pub count: usize,
-    /// Every picture, one after another, RGB, `width * height * 3` bytes each.
-    pub frames: Vec<u8>,
+    /// Every picture, RGB, `width * height * 3` bytes each.
+    pub frames: Vec<Vec<u8>>,
     /// Sound, interleaved stereo 16-bit at 32 kHz, when the file has an audio track.
     pub audio: Option<Vec<i16>>,
 }
@@ -263,8 +263,7 @@ pub fn read_clip(path: &Path) -> Result<ReadClip, String> {
     let count = reader.sample_count(video_id).map_err(|e| why(&e))?;
     let config = VideoDecoderConfig::new().debug(false);
     let mut decoder = VideoDecoder::with_api_config(OpenH264API::from_source(), config).map_err(|e| why(&e))?;
-    let mut frames: Vec<u8> = Vec::with_capacity(count as usize * width * height * 3);
-    let mut pictures = 0usize;
+    let mut frames: Vec<Vec<u8>> = Vec::with_capacity(count as usize);
     let start_code = |packet: &mut Vec<u8>, nal: &[u8]| {
         packet.extend_from_slice(&[0, 0, 0, 1]);
         packet.extend_from_slice(nal);
@@ -288,19 +287,16 @@ pub fn read_clip(path: &Path) -> Result<ReadClip, String> {
             at += len;
         }
         match decoder.decode(&packet) {
-            Ok(Some(yuv)) => {
-                frames.extend_from_slice(&picture_rgb(&yuv, width, height)?);
-                pictures += 1;
-            }
+            Ok(Some(yuv)) => frames.push(picture_rgb(&yuv, width, height)?),
             Ok(None) => {}
             Err(e) => return Err(format!("{}: picture {id} could not be decoded: {e}", path.display())),
         }
     }
     let rest = decoder.flush_remaining().map_err(|e| format!("{}: {e}", path.display()))?;
     for yuv in &rest {
-        frames.extend_from_slice(&picture_rgb(yuv, width, height)?);
-        pictures += 1;
+        frames.push(picture_rgb(yuv, width, height)?);
     }
+    let pictures = frames.len();
     if pictures == 0 {
         return Err(format!("{} has no pictures that could be decoded", path.display()));
     }
@@ -377,10 +373,9 @@ mod tests {
         write_clip(&file, w, h, &frames, Some(Sound { samples: &samples, sample_rate: 32_000, channels: 2 })).unwrap();
         let read = read_clip(&file).unwrap();
         assert_eq!((read.width, read.height, read.count), (w, h, frames.len()));
-        assert_eq!(read.frames.len(), w * h * 3 * frames.len());
-        let per = w * h * 3;
         for (i, want) in frames.iter().enumerate() {
-            let got = &read.frames[i * per..(i + 1) * per];
+            let got = &read.frames[i];
+            assert_eq!(got.len(), w * h * 3);
             let avg = |f: &[u8]| (0..3).map(|c| f.iter().skip(c).step_by(3).map(|&v| v as i64).sum::<i64>() / (w * h) as i64).collect::<Vec<_>>();
             let (a, b) = (avg(got), avg(want));
             for c in 0..3 {
