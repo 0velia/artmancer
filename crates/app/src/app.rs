@@ -1172,6 +1172,17 @@ impl App {
             }
             return;
         };
+        if self.enhances() && self.enhanced.as_ref() != Some(&self.prompt) && self.has_idea() {
+            if self.writer().is_some() {
+                return self.enhance(true);
+            }
+            self.waiting = self.looking.is_some();
+            if self.waiting {
+                self.notice = Some("Still looking for a model that can write your prompt. Your video starts as soon as it is found.".into());
+                return;
+            }
+            self.notice = Some("Your prompt was used as it is. Enhance prompt needs a model that writes, such as Qwen3.5 9B from the Downloads page.".into());
+        }
         if !self.keeps_seed() {
             self.seed = new_seed();
         }
@@ -1984,16 +1995,29 @@ impl App {
         self.for_studio = false;
         self.then_generate = then_generate;
         self.idea = Some(self.prompt.clone());
+        let video = self.video();
         let first = if self.settings.picture_first { First::Picture } else { First::Prompt };
+        // A video prompt is written from the user's words alone: styles, characters and
+        // RefMods are hidden for video and take no part in it.
+        let styled = if video { self.prompt.clone() } else { self.styled() };
+        let (avoid, more, reference) = if video {
+            (String::new(), String::new(), None)
+        } else {
+            (
+                self.unwanted(),
+                self.refmod().filter(|_| self.refmod_pictures() > 0).map_or(String::new(), |r| refmods::for_writer(&r.name, r.kind)),
+                // The RefMod is what counts then.
+                self.references.first().filter(|_| self.refmod_pictures() == 0).map(|r| (r.file.clone(), first)),
+            )
+        };
         self.worker.start_job(Job::Enhance {
             text_encoder,
-            task: if self.video() { Some(krea2::write::video_task(self.video_task_text(), self.settings.length.words())) } else { self.task().map(String::from) },
+            task: if video { Some(krea2::write::video_task(self.video_task_text(), self.settings.length.words())) } else { self.task().map(String::from) },
             words: self.settings.length.words(),
-            idea: words::plain(&self.styled()),
-            avoid: self.unwanted(),
-            more: self.refmod().filter(|_| self.refmod_pictures() > 0).map_or(String::new(), |r| refmods::for_writer(&r.name, r.kind)),
-            // The RefMod is what counts then.
-            reference: self.references.first().filter(|_| self.refmod_pictures() == 0).map(|r| (r.file.clone(), first)),
+            idea: words::plain(&styled),
+            avoid,
+            more,
+            reference,
             seed: new_seed().into(),
         });
     }
@@ -4819,6 +4843,10 @@ impl App {
     fn tabs(&mut self, ui: &mut egui::Ui, corner: Pos2) {
         let mut top = corner.y;
         for (drawer, name, height, key, what) in TABS {
+            // Faces and reference pictures do not hold steady in a video yet.
+            if self.video() && matches!(drawer, Drawer::Character | Drawer::RefMods) {
+                continue;
+            }
             let area = Rect::from_min_size(Pos2::new(corner.x, top), Vec2::new(TAB, height));
             top += height + 6.0;
             let open = self.drawer == Some(drawer);
@@ -6214,6 +6242,10 @@ impl eframe::App for App {
         #[cfg(debug_assertions)]
         picture_of_itself(ui.ctx());
         self.listen(ui.ctx());
+        // Character and RefMods are hidden for video: close their panels if one was open.
+        if self.video() && matches!(self.drawer, Some(Drawer::Character | Drawer::RefMods)) {
+            self.drawer = None;
+        }
         // Esc closes the picture or clip on the main screen, unless something in front of it takes Esc.
         let bare = matches!(self.stage, Stage::Idle)
             && (self.gallery.shown.is_some() || self.video.is_some())
@@ -6238,14 +6270,14 @@ impl eframe::App for App {
             (self.settings.studio, self.gallery.open) = (true, false);
             self.studio.add_files(ui.ctx(), dropped);
         } else if !dropped.is_empty() && !self.writing() {
-            let (refmods, pictures) = dropped.into_iter().partition(|f| self.drawer == Some(Drawer::RefMods) || refmods::is_refmod_file(f));
-            self.drop_on_refmods(ui.ctx(), refmods);
             if self.video() {
                 // A picture dropped on a video is the one it starts from.
-                if let Some(file) = pictures.into_iter().next() {
+                if let Some(file) = dropped.into_iter().next() {
                     self.set_keyframe(&ui.ctx().clone(), true, file);
                 }
             } else {
+                let (refmods, pictures) = dropped.into_iter().partition(|f| self.drawer == Some(Drawer::RefMods) || refmods::is_refmod_file(f));
+                self.drop_on_refmods(ui.ctx(), refmods);
                 self.add_references(&ui.ctx().clone(), pictures);
             }
         }
@@ -6329,7 +6361,7 @@ impl eframe::App for App {
             }
         }
         self.go_button(ui, go);
-        if pulled > 0.0 {
+        if pulled > 0.0 && (self.last_drawer == Drawer::Styles || !self.video()) {
             let panel = Rect::from_min_size(Pos2::new(end, window.top() + TOP), Vec2::new(drawer, window.height() - TOP));
             let look = if self.is_glass(ui.ctx()) { theme::PANEL.gamma_multiply(0.86) } else { theme::PANEL };
             ui.painter().rect_filled(panel, 0.0, look);
@@ -6351,6 +6383,9 @@ impl eframe::App for App {
                     }
                 }
             });
+        }
+        if pulled == 0.0 && self.video() && self.last_drawer != Drawer::Styles {
+            self.last_drawer = Drawer::Styles;
         }
         if pulled == 0.0 || self.last_drawer != Drawer::Styles {
             if let Some(picker) = &mut self.styles {
