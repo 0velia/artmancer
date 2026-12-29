@@ -265,6 +265,8 @@ pub struct Settings {
     pub task: Option<String>,
     /// The name of the instructions in use, or the usual ones.
     pub instructions: Option<String>,
+    /// The instructions for a video prompt, when they are changed from the built-in ones.
+    pub video_instruction: Option<String>,
     /// How much it writes with the built-in ones.
     pub length: Length,
     /// Every picture is made larger after it is made.

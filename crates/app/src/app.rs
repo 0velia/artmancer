@@ -1867,7 +1867,7 @@ impl App {
         let first = if self.settings.picture_first { First::Picture } else { First::Prompt };
         self.worker.start_job(Job::Enhance {
             text_encoder,
-            task: if self.video() { Some(krea2::write::video_task(self.settings.length.words())) } else { self.task().map(String::from) },
+            task: if self.video() { Some(krea2::write::video_task(self.video_task_text(), self.settings.length.words())) } else { self.task().map(String::from) },
             words: self.settings.length.words(),
             idea: words::plain(&self.styled()),
             avoid: self.unwanted(),
@@ -2748,13 +2748,33 @@ impl App {
                 self.save_settings();
             }
         });
+        if own.is_none() {
+            ui.label(theme::muted("This one comes with the app. Copy it to change it."));
+        }
+        ui.add_space(10.0);
+        ui.label("Video instruction");
+        ui.label(theme::muted("Used instead of the above when a video model writes the prompt. Your words are added after it."));
+        let mut video = self.video_task_text().to_string();
+        egui::ScrollArea::vertical().id_salt("video_task").max_height(200.0).show(ui, |ui| {
+            let r = ui.add(egui::TextEdit::multiline(&mut video).desired_width(f32::INFINITY).margin(Margin::same(10)).background_color(theme::CANVAS));
+            if r.changed() {
+                self.settings.video_instruction = Some(video.clone());
+            }
+            if r.lost_focus() {
+                self.save_settings();
+            }
+        });
         ui.horizontal(|ui| {
-            if own.is_none() {
-                ui.label(theme::muted("This one comes with the app. Copy it to change it."));
+            if self.settings.video_instruction.is_none() {
+                ui.label(theme::muted("This one comes with the app. Change it to make your own."));
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.button("Done").clicked() {
                     ui.close();
+                }
+                if self.settings.video_instruction.is_some() && ui.button("Use the app's").on_hover_text("Goes back to the instruction that comes with the app").clicked() {
+                    self.settings.video_instruction = None;
+                    self.save_settings();
                 }
             });
         });
@@ -4970,6 +4990,11 @@ impl App {
 
     fn task(&self) -> Option<&str> {
         self.instructions().map(|(_, text)| text)
+    }
+
+    /// The instructions for a video prompt: the user's own, or the built-in ones.
+    fn video_task_text(&self) -> &str {
+        self.settings.video_instruction.as_deref().filter(|t| !t.trim().is_empty()).unwrap_or(krea2::write::TASK_VIDEO)
     }
 
     /// How the prompt is written: a length of the usual instructions, or other ones.
