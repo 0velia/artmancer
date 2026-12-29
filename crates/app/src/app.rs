@@ -321,6 +321,8 @@ pub struct App {
     waiting: bool,
     /// The MiniMax H3 clip on the main screen, while one is shown or playing.
     video: Option<video::Player>,
+    /// Whether the clip's player was drawn on the main screen this frame.
+    video_drawn: bool,
     /// Every clip made this run, by its first-frame picture, so that it plays again.
     videos: HashMap<PathBuf, Arc<video::ClipData>>,
     /// The pictures the next MiniMax H3 clip starts from and ends on, for image-to-video.
@@ -373,6 +375,7 @@ impl App {
             refmods: RefModPanel::new(store::refmods()),
             moodboards_problem: None,
             style_picture: None,
+            video_drawn: false,
             stage: Stage::Idle,
             notice: read.err(),
             show_sizes: false,
@@ -1627,6 +1630,7 @@ impl App {
     fn video_area(&mut self, ui: &mut egui::Ui, area: Rect) {
         let ctx = ui.ctx().clone();
         let Some(mut player) = self.video.take() else { return };
+        self.video_drawn = true;
         let clip = player.clip.clone();
         let rect = fit(Vec2::new(clip.width as f32, clip.height as f32), area);
         let texture = player.tick(&ctx);
@@ -6508,6 +6512,7 @@ impl eframe::App for App {
         #[cfg(debug_assertions)]
         picture_of_itself(ui.ctx());
         self.listen(ui.ctx());
+        self.video_drawn = false;
         // Character and RefMods are hidden for video: close their panels if one was open.
         if self.video() && matches!(self.drawer, Some(Drawer::Character | Drawer::RefMods)) {
             self.drawer = None;
@@ -6575,6 +6580,7 @@ impl eframe::App for App {
         ui.scope_builder(part_of("top", Rect::from_min_max(window.min + Vec2::new(EDGE, 17.0), Pos2::new(window.right() - if frame::OWN { frame::WIDE } else { EDGE - 3.0 }, window.top() + 47.0))), |ui| self.top_bar(ui));
 
         if self.settings.studio && !self.gallery.open {
+            self.stop_hidden_video();
             return self.studio_screen(ui, window);
         }
         // Where the choices and the prompt end, and the picture begins.
@@ -6660,6 +6666,28 @@ impl eframe::App for App {
         }
         if !self.gallery.open {
             self.tabs(ui, Pos2::new(end - TAB, window.top() + TOP + 12.0));
+        }
+        self.stop_hidden_video();
+    }
+}
+
+impl App {
+    /// Stops a clip from playing, and its sound, when its player was not on screen this
+    /// frame: in another view such as Studio, the gallery or a running job, or under a
+    /// window in front of it. It stays where it stopped, ready for Play.
+    fn stop_hidden_video(&mut self) {
+        let hidden = !self.video_drawn
+            || self.show_settings
+            || self.gallery.open
+            || self.viewer.is_some()
+            || self.info.is_some()
+            || self.painter.is_some()
+            || self.generated_pick.is_some()
+            || self.settings.studio;
+        if hidden {
+            if let Some(player) = &mut self.video {
+                player.pause();
+            }
         }
     }
 }

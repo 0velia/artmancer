@@ -168,6 +168,14 @@ impl Player {
         }
     }
 
+    /// Stops the picture and the sound where they are, until Play is pressed or the clip is
+    /// started again. For when the player is out of sight.
+    pub fn pause(&mut self) {
+        if self.playing {
+            self.toggle();
+        }
+    }
+
     /// Moves the picture and the sound to `frame`, playing on from there.
     pub fn seek(&mut self, frame: usize) {
         self.frame = frame.min(self.clip.count.saturating_sub(1));
@@ -245,6 +253,17 @@ mod tests {
         assert!(!is_rtx("NVIDIA GeForce GTX 1080, 8 GB"));
         assert!(!is_rtx("AMD Radeon RX 7900 XTX"));
         assert!(!is_rtx("Intel(R) Arc(TM) A770 Graphics"));
+    }
+
+    #[test]
+    fn pausing_stops_the_picture() {
+        let clip = Arc::new(ClipData { frames: Arc::new(vec![0u8; 4 * 4 * 3]), width: 4, height: 4, count: 1, sound: false, audio: None });
+        let mut player = Player::new(None, None, clip);
+        assert!(player.playing);
+        player.pause();
+        assert!(!player.playing);
+        player.pause();
+        assert!(!player.playing);
     }
 
     #[test]
