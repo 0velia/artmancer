@@ -148,6 +148,8 @@ pub struct VideoMade {
     pub seed: u64,
     /// Whether the clip has a sound track.
     pub sound: bool,
+    /// Interleaved stereo 16-bit samples at 32 kHz, for playing in the app.
+    pub audio: Option<Arc<Vec<i16>>>,
     pub error: Option<String>,
 }
 
@@ -1676,7 +1678,12 @@ fn make_video(model: &mut Option<Model>, order: VideoOrder, stop: &AtomicBool, t
         clip.height,
         models::name(&files.image_model)
     );
-    let sound = clip.audio.as_deref().map(|samples| minimax_h3::mp4::Sound { samples, sample_rate: 32_000, channels: 2 });
+    let mut clip_audio = clip.audio;
+    if let Some(samples) = clip_audio.as_mut() {
+        minimax_h3::mp4::level(samples);
+    }
+    let audio = clip_audio.map(Arc::new);
+    let sound = audio.as_deref().map(|samples| minimax_h3::mp4::Sound { samples: samples.as_slice(), sample_rate: 32_000, channels: 2 });
     let has_sound = sound.is_some();
     let (png, mp4, error) = match store::save_picture(&clip.frames[0], size.w, size.h, &prompt, &settings, "") {
         Ok(png) => {
@@ -1688,7 +1695,7 @@ fn make_video(model: &mut Option<Model>, order: VideoOrder, stop: &AtomicBool, t
         }
         Err(e) => (None, None, Some(format!("The video could not be saved: {e}"))),
     };
-    Ok(News::Video(Box::new(VideoMade { frames: Arc::new(all), width: clip.width, height: clip.height, count, png, mp4, prompt, size, seed, sound: has_sound, error })))
+    Ok(News::Video(Box::new(VideoMade { frames: Arc::new(all), width: clip.width, height: clip.height, count, png, mp4, prompt, size, seed, sound: has_sound, audio, error })))
 }
 
 fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPrompt>, order: Order, stop: &AtomicBool, tell: &dyn Fn(News)) -> Result<News, BackendError> {

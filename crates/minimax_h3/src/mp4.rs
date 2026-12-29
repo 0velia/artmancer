@@ -85,6 +85,32 @@ fn encode_aac(sound: Sound) -> Result<(Aac, (u32, u16)), Box<dyn std::error::Err
     Ok((Aac { frames, frame_len }, (sound.sample_rate, sound.channels)))
 }
 
+/// Brings the sound of a clip to an even loudness: about -17 dBFS RMS, with peaks held
+/// under -1 dBFS. MiniMax H3 writes sound anywhere from near-silent ambience to full
+/// scale, so a clip on its own can be inaudible or clipped.
+pub fn level(samples: &mut [i16]) {
+    if samples.is_empty() {
+        return;
+    }
+    let (mut sum, mut peak) = (0.0f64, 0.0f64);
+    for &s in samples.iter() {
+        let v = s as f64 / 32768.0;
+        sum += v * v;
+        peak = peak.max(v.abs());
+    }
+    // Quieter than -80 dB is silence, and nothing to bring up.
+    if peak < 1e-4 {
+        return;
+    }
+    let rms = (sum / samples.len() as f64).sqrt();
+    let target = 10f64.powf(-17.0 / 20.0);
+    let ceiling = 10f64.powf(-1.0 / 20.0);
+    let gain = (target / rms).min(ceiling / peak);
+    for s in samples.iter_mut() {
+        *s = ((*s as f64 * gain).clamp(-32767.0, 32767.0)).round() as i16;
+    }
+}
+
 /// Writes `frames` (RGB, `width * height * 3` bytes each) to `path`, without sound.
 pub fn write(path: &Path, width: usize, height: usize, frames: &[Vec<u8>]) -> Result<(), Box<dyn std::error::Error>> {
     write_clip(path, width, height, frames, None)
@@ -184,4 +210,42 @@ pub fn write_clip(path: &Path, width: usize, height: usize, frames: &[Vec<u8>], 
     }
     writer.write_end()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rms_peak(samples: &[i16]) -> (f64, f64) {
+        let sum: f64 = samples.iter().map(|&s| (s as f64 / 32768.0).powi(2)).sum();
+        let peak = samples.iter().map(|&s| (s as f64 / 32768.0).abs()).fold(0.0, f64::max);
+        ((sum / samples.len() as f64).sqrt(), peak)
+    }
+
+    #[test]
+    fn levels_quiet_and_loud_sound() {
+        // A quiet bed of sound with one small peak: comes up to the target RMS.
+        let mut quiet = vec![100i16; 32_000];
+        level(&mut quiet);
+        let (rms, peak) = rms_peak(&quiet);
+        assert!((rms - 0.141).abs() < 0.01 && peak < 0.9, "{rms} {peak}");
+
+        // A loud one: comes down under the peak limit, without clipping.
+        let mut loud: Vec<i16> = (0..32_000).map(|i| if i % 2 == 0 { 32_767 } else { -32_768 }).collect();
+        level(&mut loud);
+        let (_, peak) = rms_peak(&loud);
+        assert!(peak <= 0.9, "{peak}");
+
+        // A quiet one whose crest would overshoot is limited by its peak, never clipped.
+        let mut spiky = vec![30i16; 32_000];
+        spiky[100] = 3000;
+        level(&mut spiky);
+        let (_, peak) = rms_peak(&spiky);
+        assert!(peak <= 0.9, "{peak}");
+
+        // Silence stays silence.
+        let mut silent = vec![0i16; 32_000];
+        level(&mut silent);
+        assert!(silent.iter().all(|&s| s == 0));
+    }
 }

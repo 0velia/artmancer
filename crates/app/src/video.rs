@@ -1,10 +1,13 @@
 //! MiniMax H3 video choices, and the clip that plays on the main screen.
 
+use std::num::{NonZeroU16, NonZeroU32};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions};
+use rodio::buffer::SamplesBuffer;
+use rodio::{DeviceSinkBuilder, Player as SoundPlayer, Source};
 
 use crate::sizes::Size;
 
@@ -73,6 +76,8 @@ pub struct ClipData {
     pub count: usize,
     /// Whether the clip has a sound track.
     pub sound: bool,
+    /// Interleaved stereo 16-bit samples at 32 kHz, when the clip has sound.
+    pub audio: Option<Arc<Vec<i16>>>,
 }
 
 impl ClipData {
@@ -81,6 +86,28 @@ impl ClipData {
         let at = i.min(self.count.saturating_sub(1)) * per;
         ColorImage::from_rgb([self.width, self.height], &self.frames[at..at + per])
     }
+}
+
+/// The sound of a clip being played through the default output device. Dropping it stops
+/// the sound; `player` comes before `_device`, so it lets go of the stream first.
+struct Sound {
+    player: SoundPlayer,
+    _device: rodio::MixerDeviceSink,
+}
+
+/// Starts the clip's sound looping on the default output device. `None` when the clip is
+/// silent or the computer has no sound device to play it on.
+fn sound_of(audio: &[i16]) -> Option<Sound> {
+    if audio.is_empty() {
+        return None;
+    }
+    let device = DeviceSinkBuilder::open_default_sink().ok()?;
+    let player = SoundPlayer::connect_new(device.mixer());
+    let samples: Vec<f32> = audio.iter().map(|&s| s as f32 / 32768.0).collect();
+    let channels = NonZeroU16::new(2)?;
+    let rate = NonZeroU32::new(32_000)?;
+    player.append(SamplesBuffer::new(channels, rate, samples).repeat_infinite());
+    Some(Sound { player, _device: device })
 }
 
 /// A clip that is shown, and plays in the place of the picture on the main screen.
@@ -93,6 +120,7 @@ pub struct Player {
     pub playing: bool,
     texture: Option<TextureHandle>,
     last: Instant,
+    sound: Option<Sound>,
 }
 
 #[cfg(test)]
@@ -119,12 +147,20 @@ mod tests {
 
 impl Player {
     pub fn new(png: Option<PathBuf>, mp4: Option<PathBuf>, clip: Arc<ClipData>) -> Self {
-        Self { png, mp4, clip, frame: 0, playing: true, texture: None, last: Instant::now() }
+        let sound = clip.audio.as_ref().and_then(|audio| sound_of(audio));
+        Self { png, mp4, clip, frame: 0, playing: true, texture: None, last: Instant::now(), sound }
     }
 
     pub fn toggle(&mut self) {
         self.playing = !self.playing;
         self.last = Instant::now();
+        if let Some(sound) = &self.sound {
+            if self.playing {
+                sound.player.play();
+            } else {
+                sound.player.pause();
+            }
+        }
     }
 
     /// The frame to show now, moving on while it plays.
@@ -133,7 +169,14 @@ impl Player {
         if self.playing && self.clip.count > 0 {
             let step = (self.last.elapsed().as_secs_f32() * fps) as usize;
             if step > 0 {
-                self.frame = (self.frame + step) % self.clip.count;
+                let next = self.frame + step;
+                if next >= self.clip.count {
+                    // Start the sound again with the picture, so the two stay together.
+                    if let Some(sound) = &self.sound {
+                        let _ = sound.player.try_seek(Duration::ZERO);
+                    }
+                }
+                self.frame = next % self.clip.count;
                 self.last += Duration::from_secs_f32(step as f32 / fps);
                 let image = self.clip.frame(self.frame);
                 match &mut self.texture {

@@ -27,6 +27,7 @@ krea2 = { path = "../krea2" }
 minimax_h3 = { path = "../minimax_h3" }
 png = "0.18"
 rfd = "0.18"
+rodio = { version = "0.23", default-features = false, features = ["playback"] }
 seedvr2 = { path = "../seedvr2" }
 kandinsky = { path = "../kandinsky" }
 safetensors = "0.8"

@@ -52,7 +52,7 @@ def main():
     lines = ["The Rust packages in this program, and their licences", "", f"{len(packages)} packages. Where a package may be used under one licence or another, both are here.", ""]
     for p in packages:
         lines.append(f"{p['name']} {p['version']}: {p['license']}  {p['repository'] or ''}".rstrip())
-    known = {"MIT", "Apache-2.0", "BSL-1.0", "OFL-1.1", "Ubuntu-font-1.0"}
+    known = {"MIT", "Apache-2.0", "BSD-2-Clause", "BSL-1.0", "OFL-1.1", "Ubuntu-font-1.0"}
     rule = "=" * 80
     for text, who in texts.values():
         lines += ["", rule, "For: " + ", ".join(sorted({p["name"] for p in who})), rule, "", text]

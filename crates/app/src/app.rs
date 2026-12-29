@@ -1546,7 +1546,7 @@ impl App {
             ui.label(theme::muted(format!("{:.1} s · {} frames", clip.count as f32 / minimax_h3::pipeline::FPS, clip.count)));
             ui.label(theme::muted(format!("{:02}:{:02}", player.frame / 24, (player.frame % 24) * 5 / 2)));
             if clip.sound {
-                ui.label(theme::muted("with sound")).on_hover_text("The sound is in the saved video file");
+                ui.label(theme::muted("with sound")).on_hover_text("Plays with the clip, and is saved in the video file");
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
@@ -1557,7 +1557,7 @@ impl App {
                     copy_button(ui, "Copy the prompt", &prompt);
                 }
                 reveal |= icon_button(ui, "Shows the video file in its folder", &icons::FOLDER).clicked();
-                if ui.add(egui::Button::new(if player.playing { "Pause" } else { "Play" })).on_hover_text("Plays or pauses the clip").clicked() {
+                if ui.add(egui::Button::new(if player.playing { "Pause" } else { "Play" })).on_hover_text("Plays or pauses the clip and its sound").clicked() {
                     toggle = true;
                 }
             });
@@ -2658,7 +2658,7 @@ impl App {
                     }
                 }
                 News::Video(made) => {
-                    let worker::VideoMade { frames, width, height, count, png, mp4, prompt, size, seed, sound, error } = *made;
+                    let worker::VideoMade { frames, width, height, count, png, mp4, prompt, size, seed, sound, audio, error } = *made;
                     self.preview = None;
                     self.stage = Stage::Idle;
                     self.making = None;
@@ -2669,7 +2669,7 @@ impl App {
                     let per = width * height * 3;
                     let first = egui::ColorImage::from_rgb([width, height], &frames[..per.min(frames.len())]);
                     self.gallery.back = Some(gallery::backdrop(ctx, &first));
-                    let clip = Arc::new(video::ClipData { frames, width, height, count, sound });
+                    let clip = Arc::new(video::ClipData { frames, width, height, count, sound, audio });
                     let texture = ctx.load_texture("picture", first, egui::TextureOptions::LINEAR);
                     if let Some(path) = &png {
                         self.videos.insert(path.clone(), clip.clone());
