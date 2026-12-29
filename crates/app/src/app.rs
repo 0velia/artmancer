@@ -1537,14 +1537,39 @@ impl App {
         if ui.rect_contains_pointer(rect) {
             ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
         }
+        let overlay = Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - 40.0), rect.right_bottom());
+        ui.painter().rect_filled(overlay, 0.0, Color32::from_black_alpha(170));
+        let frames = clip.count.saturating_sub(1).max(1) as f32;
+        let has_sound = player.has_sound();
+        let (mut toggle, mut mute) = (false, false);
+        let (mut seek, mut volume) = (None, None);
+        ui.scope_builder(UiBuilder::new().max_rect(overlay.shrink2(Vec2::new(8.0, 0.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let play = if player.playing { &icons::PAUSE } else { &icons::PLAY };
+            let hint = if player.playing { "Pause the clip and its sound" } else { "Play the clip and its sound" };
+            toggle |= icon_button(ui, hint, play).clicked();
+            let width = (ui.available_width() - 96.0 - 30.0 - 80.0 - 18.0).max(40.0);
+            let share = player.frame as f32 / frames;
+            seek = bar(ui, width, share, "Drag to go to another part of the clip", true);
+            let time = format!("{:.1} / {:.1} s", player.frame as f32 / minimax_h3::pipeline::FPS, clip.count as f32 / minimax_h3::pipeline::FPS);
+            ui.add_sized([96.0, 30.0], egui::Label::new(theme::muted(time)));
+            let silent = player.shown_volume() == 0.0;
+            let icon = if silent { &icons::MUTE } else { &icons::VOLUME };
+            let hint = match (has_sound, silent) {
+                (false, _) => "This clip has no sound",
+                (true, true) => "Turn the sound on",
+                (true, false) => "Mute the sound",
+            };
+            ui.add_enabled_ui(has_sound, |ui| mute |= icon_button(ui, hint, icon).clicked());
+            volume = bar(ui, 80.0, player.shown_volume(), "Drag to change the loudness", has_sound);
+        });
         let width = rect.width().max(400.0).min(area.width());
         let left = (rect.center().x - width / 2.0).min(area.right() - width).max(area.left());
         let row = Rect::from_min_size(Pos2::new(left, rect.bottom() + 10.0), Vec2::new(width, 36.0));
-        let (mut toggle, mut about, mut remove, mut reveal, mut shut) = (false, false, false, false, false);
+        let (mut about, mut remove, mut reveal, mut shut) = (false, false, false, false);
         ui.scope_builder(UiBuilder::new().max_rect(row).layout(Layout::left_to_right(Align::Center)), |ui| {
             ui.label(format!("{} × {}", clip.width, clip.height));
             ui.label(theme::muted(format!("{:.1} s · {} frames", clip.count as f32 / minimax_h3::pipeline::FPS, clip.count)));
-            ui.label(theme::muted(format!("{:02}:{:02}", player.frame / 24, (player.frame % 24) * 5 / 2)));
             if clip.sound {
                 ui.label(theme::muted("with sound")).on_hover_text("Plays with the clip, and is saved in the video file");
             }
@@ -1557,9 +1582,6 @@ impl App {
                     copy_button(ui, "Copy the prompt", &prompt);
                 }
                 reveal |= icon_button(ui, "Shows the video file in its folder", &icons::FOLDER).clicked();
-                if ui.add(egui::Button::new(if player.playing { "Pause" } else { "Play" })).on_hover_text("Plays or pauses the clip and its sound").clicked() {
-                    toggle = true;
-                }
             });
         });
         if shut {
@@ -1587,6 +1609,15 @@ impl App {
             }
             self.video = None;
             return;
+        }
+        if let Some(share) = seek {
+            player.seek((share * frames).round() as usize);
+        }
+        if let Some(share) = volume {
+            player.set_volume(share);
+        }
+        if mute {
+            player.toggle_mute();
         }
         if toggle {
             player.toggle();
@@ -5815,6 +5846,27 @@ pub fn icon_button(ui: &mut egui::Ui, hint: &str, icon: &Icon) -> egui::Response
     button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), hint));
     theme::icon(ui.painter(), icon, rect.center(), theme::ICON, if pointed(&button) { theme::TEXT } else { theme::YELLOW });
     button.on_hover_text(hint)
+}
+
+/// A bar to drag along, in the pixel style of the icons: a line, its yellow part, and a square
+/// handle. Returns the share it is set to when the pointer is on it.
+fn bar(ui: &mut egui::Ui, width: f32, share: f32, hint: &str, enabled: bool) -> Option<f32> {
+    let sense = if enabled { Sense::click_and_drag() } else { Sense::hover() };
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 30.0), sense);
+    let line = Rect::from_center_size(rect.center(), Vec2::new(width, 4.0));
+    let x = line.left() + line.width() * share.clamp(0.0, 1.0);
+    let ink = if !enabled { theme::MUTED } else if pointed(&response) { theme::TEXT } else { theme::YELLOW };
+    let painter = ui.painter();
+    painter.rect_filled(line, 0.0, theme::MUTED);
+    painter.rect_filled(Rect::from_min_max(line.left_top(), Pos2::new(x, line.bottom())), 0.0, ink);
+    painter.rect_filled(Rect::from_center_size(Pos2::new(x, rect.center().y), Vec2::new(8.0, 16.0)), 0.0, ink);
+    let moved = if enabled && response.is_pointer_button_down_on() {
+        ui.input(|i| i.pointer.interact_pos()).map(|pos| ((pos.x - line.left()) / line.width()).clamp(0.0, 1.0))
+    } else {
+        None
+    };
+    response.on_hover_text(hint);
+    moved
 }
 
 /// The pencil beside a LoRA, yellow all over while its trigger field is open.

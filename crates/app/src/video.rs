@@ -118,8 +118,13 @@ pub struct Player {
     pub clip: Arc<ClipData>,
     pub frame: usize,
     pub playing: bool,
+    /// How loud the sound is, from 0 to 1, and whether it is muted.
+    pub volume: f32,
+    pub muted: bool,
     texture: Option<TextureHandle>,
     last: Instant,
+    /// Set when the frame was moved by hand, so the picture is shown again.
+    moved: bool,
     sound: Option<Sound>,
 }
 
@@ -148,7 +153,23 @@ mod tests {
 impl Player {
     pub fn new(png: Option<PathBuf>, mp4: Option<PathBuf>, clip: Arc<ClipData>) -> Self {
         let sound = clip.audio.as_ref().and_then(|audio| sound_of(audio));
-        Self { png, mp4, clip, frame: 0, playing: true, texture: None, last: Instant::now(), sound }
+        Self {
+            png,
+            mp4,
+            clip,
+            frame: 0,
+            playing: true,
+            volume: 1.0,
+            muted: false,
+            texture: None,
+            last: Instant::now(),
+            moved: false,
+            sound,
+        }
+    }
+
+    pub fn has_sound(&self) -> bool {
+        self.sound.is_some()
     }
 
     pub fn toggle(&mut self) {
@@ -163,9 +184,43 @@ impl Player {
         }
     }
 
+    /// Moves the picture and the sound to `frame`, playing on from there.
+    pub fn seek(&mut self, frame: usize) {
+        self.frame = frame.min(self.clip.count.saturating_sub(1));
+        self.last = Instant::now();
+        self.moved = true;
+        if let Some(sound) = &self.sound {
+            let _ = sound.player.try_seek(Duration::from_secs_f32(self.frame as f32 / minimax_h3::pipeline::FPS));
+        }
+    }
+
+    /// Sets the loudness, from 0 to 1. Turning it up from zero, or from muted, turns the sound on.
+    pub fn set_volume(&mut self, share: f32) {
+        self.volume = share.clamp(0.0, 1.0);
+        self.muted = false;
+        self.apply_volume();
+    }
+
+    pub fn toggle_mute(&mut self) {
+        self.muted = !self.muted;
+        self.apply_volume();
+    }
+
+    /// The loudness on the slider: none while muted.
+    pub fn shown_volume(&self) -> f32 {
+        if self.muted { 0.0 } else { self.volume }
+    }
+
+    fn apply_volume(&self) {
+        if let Some(sound) = &self.sound {
+            sound.player.set_volume(self.shown_volume());
+        }
+    }
+
     /// The frame to show now, moving on while it plays.
     pub fn tick(&mut self, ctx: &egui::Context) -> &TextureHandle {
         let fps = minimax_h3::pipeline::FPS;
+        let mut moved = std::mem::take(&mut self.moved);
         if self.playing && self.clip.count > 0 {
             let step = (self.last.elapsed().as_secs_f32() * fps) as usize;
             if step > 0 {
@@ -178,13 +233,16 @@ impl Player {
                 }
                 self.frame = next % self.clip.count;
                 self.last += Duration::from_secs_f32(step as f32 / fps);
-                let image = self.clip.frame(self.frame);
-                match &mut self.texture {
-                    Some(t) => t.set(image, TextureOptions::LINEAR),
-                    None => self.texture = Some(ctx.load_texture("video frame", image, TextureOptions::LINEAR)),
-                }
+                moved = true;
             }
             ctx.request_repaint_after(Duration::from_millis((1000.0 / fps) as u64));
+        }
+        if moved {
+            let image = self.clip.frame(self.frame);
+            match &mut self.texture {
+                Some(t) => t.set(image, TextureOptions::LINEAR),
+                None => self.texture = Some(ctx.load_texture("video frame", image, TextureOptions::LINEAR)),
+            }
         }
         let image = self.clip.frame(self.frame);
         self.texture.get_or_insert_with(|| ctx.load_texture("video frame", image, TextureOptions::LINEAR))
