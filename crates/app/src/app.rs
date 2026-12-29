@@ -105,6 +105,7 @@ const TABS: [(Drawer, &str, f32, egui::Key, &str); 3] = [
     (Drawer::RefMods, "REFMODS", 136.0, egui::Key::R, "Your characters and styles, each from a few pictures (Ctrl+R)"),
 ];
 const DELETE: &str = "Delete: moves it to the Recycle Bin";
+const CLOSE_PREVIEW: &str = "Close the preview (Esc)";
 const INFO: &str = "Info: the model, LoRAs, seed and everything else it was made with";
 /// The names in front of the choices.
 const NAMES: f32 = 112.0;
@@ -145,6 +146,13 @@ struct Reference {
     size: Size,
     /// The part that is made new, if not all of it, and how that looks.
     painted: Option<(Painted, egui::TextureHandle)>,
+}
+
+/// A picture the next video starts from or ends on.
+struct Keyframe {
+    file: PathBuf,
+    /// A small copy, for the preview beside its choice.
+    texture: egui::TextureHandle,
 }
 
 /// Pixels that an edited picture starts with, as in Qwen's own script.
@@ -308,8 +316,10 @@ pub struct App {
     /// Every clip made this run, by its first-frame picture, so that it plays again.
     videos: HashMap<PathBuf, Arc<video::ClipData>>,
     /// The pictures the next MiniMax H3 clip starts from and ends on, for image-to-video.
-    h3_first: Option<PathBuf>,
-    h3_last: Option<PathBuf>,
+    h3_first: Option<Keyframe>,
+    h3_last: Option<Keyframe>,
+    /// The frame that is being picked from the gallery: `true` for the first, `false` for the last.
+    h3_picking: Option<bool>,
 }
 
 impl App {
@@ -405,6 +415,7 @@ impl App {
             videos: HashMap::new(),
             h3_first: None,
             h3_last: None,
+            h3_picking: None,
         };
         app.look();
         app.worker.start_job(Job::ProbeBackend(app.settings.backend));
@@ -1197,46 +1208,143 @@ impl App {
             steps,
             seed: self.seed.into(),
             audio_vae: self.chosen(Part::H3AudioVae).cloned(),
-            first: self.h3_first.clone(),
-            last: self.h3_last.clone(),
+            first: self.h3_first.as_ref().map(|k| k.file.clone()),
+            last: self.h3_last.as_ref().map(|k| k.file.clone()),
         });
         self.worker.start_job(Job::Video(order));
     }
 
-    /// A picture row for image-to-video: the chosen file, Choose… and the picture on the screen.
-    fn video_keyframe_line(&mut self, ui: &mut egui::Ui, label: &str, first: bool) {
-        let chosen = if first { self.h3_first.clone() } else { self.h3_last.clone() };
-        let shown = self.gallery.shown.and_then(|i| self.gallery.pictures.get(i)).and_then(|p| p.file.clone());
-        let mut picked = chosen.clone();
-        line(ui, label, |ui| {
-            ui.horizontal(|ui| {
-                if let Some(path) = &chosen {
-                    let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
-                    ui.add(egui::Label::new(theme::muted(name)).truncate()).on_hover_text(path.display().to_string());
-                    if icon_button(ui, "Takes the picture away", &icons::TRASH).clicked() {
-                        picked = None;
-                    }
-                } else if ui.button("Choose…").on_hover_text("A picture the video starts from").clicked() {
-                    let dialog = rfd::FileDialog::new().set_title(label).add_filter("Image", &["png", "jpg", "jpeg", "webp"]);
-                    if let Some(f) = dialog.pick_file() {
-                        picked = Some(f);
-                    }
+    /// Uses a picture as the first or the last frame of the next clip. False and a notice if it can't be read.
+    fn set_keyframe(&mut self, ctx: &egui::Context, first: bool, file: PathBuf) -> bool {
+        match gallery::open(&file) {
+            Ok(img) => {
+                let texture = ctx.load_texture("keyframe", gallery::for_screen(img.thumbnail(256, 256).into_rgb8()), egui::TextureOptions::LINEAR);
+                let frame = Keyframe { file, texture };
+                if first {
+                    self.h3_first = Some(frame);
+                } else {
+                    self.h3_last = Some(frame);
                 }
-                if let Some(file) = &shown {
-                    let on = chosen.as_ref() == Some(file);
-                    let hint = if on { "The picture on the screen is already this frame" } else { "Uses the picture on the screen" };
-                    if ui.add_enabled(!on, egui::Button::new("Use shown")).on_hover_text(hint).clicked() {
-                        picked = Some(file.clone());
-                    }
+                self.notice = None;
+                true
+            }
+            Err(e) => {
+                self.notice = Some(format!("This image can't be read: {e}"));
+                false
+            }
+        }
+    }
+
+    /// A picture row for image-to-video: Load image, From generated, the preview and a way to take it off.
+    fn video_keyframe_line(&mut self, ui: &mut egui::Ui, label: &str, first: bool) {
+        const SIDE: f32 = 84.0;
+        let ctx = ui.ctx().clone();
+        let drawn = if first { self.h3_first.as_ref() } else { self.h3_last.as_ref() };
+        let has_frame = drawn.is_some();
+        let hint = if first { "A picture the video starts from" } else { "A picture the video ends on" };
+        let (mut load, mut from_generated, mut clear) = (false, false, false);
+        line(ui, label, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                load |= action(ui, &icons::LOAD, "Load image", true).on_hover_text(hint).clicked();
+                from_generated |= action(ui, &icons::GALLERY, "From generated", true).on_hover_text("Uses an image you made").clicked();
+                if has_frame {
+                    clear |= icon_button(ui, "Takes the picture away", &icons::TRASH).clicked();
+                }
+            });
+            if let Some(k) = drawn {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    let (area, r) = ui.allocate_exact_size(Vec2::splat(SIDE), Sense::hover());
+                    square(ui, &k.texture, area);
+                    r.on_hover_ui(|ui| drop(ui.add(egui::Image::from_texture(&k.texture).max_size(Vec2::splat(256.0)))));
+                    ui.add_space(6.0);
+                    let name = k.file.file_name().map_or_else(|| k.file.display().to_string(), |n| n.to_string_lossy().into_owned());
+                    ui.add(egui::Label::new(theme::muted(name)).truncate()).on_hover_text(k.file.display().to_string());
+                });
+                ui.add_space(6.0);
+            }
+        });
+        if load {
+            let dialog = rfd::FileDialog::new().set_title(label).add_filter("Image", &["png", "jpg", "jpeg", "webp"]);
+            if let Some(f) = dialog.pick_file() {
+                self.set_keyframe(&ctx, first, f);
+            }
+        }
+        if clear {
+            if first {
+                self.h3_first = None;
+            } else {
+                self.h3_last = None;
+            }
+        }
+        if from_generated {
+            self.gallery.refresh();
+            self.h3_picking = Some(first);
+        }
+    }
+
+    /// Chooses the first or last frame of the next video from the pictures made in the app.
+    fn keyframe_picker(&mut self, ctx: &egui::Context) {
+        let Some(first) = self.h3_picking else { return };
+        let look = egui::Frame::new().fill(theme::PANEL).stroke(Stroke::new(1.0, theme::LINE)).inner_margin(Margin::same(24));
+        let id = egui::Id::unique("keyframe picker");
+        let area = egui::Modal::default_area(id).anchor(Align2::CENTER_CENTER, Vec2::new(0.0, 14.0));
+        let current = if first { self.h3_first.as_ref() } else { self.h3_last.as_ref() }.map(|k| k.file.clone());
+        let mut picked: Option<PathBuf> = None;
+        let mut open = true;
+        let modal = egui::Modal::new(id).area(area).frame(look).show(ctx, |ui| {
+            ui.set_width(620.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(if first { "FIRST FRAME FROM GENERATED" } else { "LAST FRAME FROM GENERATED" }).font(theme::black(20.0)));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    open &= !icon_button(ui, "Close (Esc)", &icons::CLOSE).clicked();
+                });
+            });
+            ui.label(theme::muted(format!("Pick a picture you made for the {} frame.", if first { "first" } else { "last" })));
+            ui.add_space(10.0);
+            const GAP: f32 = 8.0;
+            let count = self.gallery.pictures.len();
+            if count == 0 {
+                ui.label(theme::muted("No images yet. Make one first, then choose it here."));
+                return;
+            }
+            let width = ui.available_width() - 16.0;
+            let columns = ((width + GAP) / (130.0 + GAP)).floor().max(1.0) as usize;
+            let side = ((width + GAP) / columns as f32 - GAP).floor().max(60.0);
+            egui::ScrollArea::vertical().id_salt("keyframe picker grid").max_height(420.0).auto_shrink([false, true]).show_rows(ui, side + GAP, count.div_ceil(columns), |ui, rows| {
+                for row in rows {
+                    ui.horizontal(|ui| {
+                        for i in row * columns..((row + 1) * columns).min(count) {
+                            self.gallery.want_small(i);
+                            let p = &self.gallery.pictures[i];
+                            let clickable = p.file.is_some() && !p.broken;
+                            let (rect, r) = ui.allocate_exact_size(Vec2::splat(side), if clickable { Sense::click() } else { Sense::hover() });
+                            match p.small.as_ref().or(p.full.as_ref()) {
+                                Some(t) => egui::Image::from_texture(t).paint_at(ui, rect),
+                                None => {
+                                    ui.painter().rect_filled(rect, 0.0, theme::RAISED);
+                                    if p.broken {
+                                        ui.painter().text(rect.center(), Align2::CENTER_CENTER, "Can't be read", FontId::proportional(13.5), theme::MUTED);
+                                    }
+                                }
+                            }
+                            if p.file.as_ref().is_some_and(|f| Some(f) == current.as_ref()) || r.hovered() || r.has_focus() {
+                                ui.painter().rect_stroke(rect, 0.0, Stroke::new(3.0, theme::YELLOW), StrokeKind::Inside);
+                            }
+                            let r = if p.prompt.is_empty() { r } else { r.on_hover_text(&p.prompt) };
+                            if r.clicked() && clickable {
+                                picked = p.file.clone();
+                            }
+                        }
+                    });
                 }
             });
         });
-        if picked != chosen {
-            if first {
-                self.h3_first = picked;
-            } else {
-                self.h3_last = picked;
-            }
+        if let Some(file) = picked {
+            self.set_keyframe(ctx, first, file);
+            self.h3_picking = None;
+        } else if !open || modal.should_close() {
+            self.h3_picking = None;
         }
     }
 
@@ -1309,6 +1417,13 @@ impl App {
             });
     }
 
+    /// Takes the picture or the clip off the main screen.
+    fn close_preview(&mut self) {
+        self.video = None;
+        self.gallery.shown = None;
+        self.gallery.back = None;
+    }
+
     /// Whether the picture on the main screen is the first frame of the clip that is playing.
     fn shown_video(&self) -> bool {
         let Some(player) = &self.video else { return false };
@@ -1342,7 +1457,7 @@ impl App {
         let width = rect.width().max(400.0).min(area.width());
         let left = (rect.center().x - width / 2.0).min(area.right() - width).max(area.left());
         let row = Rect::from_min_size(Pos2::new(left, rect.bottom() + 10.0), Vec2::new(width, 36.0));
-        let (mut toggle, mut about, mut remove, mut reveal) = (false, false, false, false);
+        let (mut toggle, mut about, mut remove, mut reveal, mut shut) = (false, false, false, false, false);
         ui.scope_builder(UiBuilder::new().max_rect(row).layout(Layout::left_to_right(Align::Center)), |ui| {
             ui.label(format!("{} × {}", clip.width, clip.height));
             ui.label(theme::muted(format!("{:.1} s · {} frames", clip.count as f32 / minimax_h3::pipeline::FPS, clip.count)));
@@ -1353,6 +1468,7 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 remove |= icon_button(ui, DELETE, &icons::TRASH).clicked();
+                shut |= icon_button(ui, CLOSE_PREVIEW, &icons::CLOSE).clicked();
                 about |= at.is_some() && icon_button(ui, INFO, &icons::INFO).clicked();
                 if !prompt.is_empty() {
                     copy_button(ui, "Copy the prompt", &prompt);
@@ -1363,6 +1479,10 @@ impl App {
                 }
             });
         });
+        if shut {
+            self.close_preview();
+            return;
+        }
         if reveal {
             let folder = player.mp4.as_ref().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_else(store::pictures);
             self.notice = open_folder(&folder).err();
@@ -5291,7 +5411,7 @@ impl App {
                 }
                 self.video = None;
                 self.gallery.want_full(i);
-                let (mut save, mut copy, mut again, mut play, mut reuse, mut refer, mut part, mut join, mut about, mut away, mut larger) = (false, false, false, false, false, false, false, false, false, false, None);
+                let (mut save, mut copy, mut again, mut play, mut reuse, mut refer, mut part, mut join, mut about, mut away, mut larger, mut close) = (false, false, false, false, false, false, false, false, false, false, None, false);
                 let how = self.upscale_by(self.times()).filter(|_| matches!(self.stage, Stage::Idle));
                 let picture = &self.gallery.pictures[i];
                 let Some(texture) = &picture.full else {
@@ -5355,6 +5475,7 @@ impl App {
                         let mut others = |ui: &mut egui::Ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
                             away |= icon_button(ui, DELETE, &icons::TRASH).clicked();
+                            close |= icon_button(ui, CLOSE_PREVIEW, &icons::CLOSE).clicked();
                             if !picture.prompt.is_empty() {
                                 copy_button(ui, "Copy the prompt", &picture.prompt);
                             }
@@ -5385,6 +5506,10 @@ impl App {
                     self.notice = None;
                     self.stage = Stage::Upscaling(0.0);
                     self.worker.start_job(Job::Upscale { picture: file, how, backend: self.settings.backend, attention_mode: self.settings.attention_mode });
+                    return;
+                }
+                if close {
+                    self.close_preview();
                     return;
                 }
                 if away {
@@ -6089,6 +6214,20 @@ impl eframe::App for App {
         #[cfg(debug_assertions)]
         picture_of_itself(ui.ctx());
         self.listen(ui.ctx());
+        // Esc closes the picture or clip on the main screen, unless something in front of it takes Esc.
+        let bare = matches!(self.stage, Stage::Idle)
+            && (self.gallery.shown.is_some() || self.video.is_some())
+            && !self.show_settings
+            && !self.gallery.open
+            && self.viewer.is_none()
+            && self.info.is_none()
+            && self.painter.is_none()
+            && self.h3_picking.is_none()
+            && !self.settings.studio
+            && !egui::Popup::is_any_open(ui.ctx());
+        if bare && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.close_preview();
+        }
         self.follow_files();
         self.follow_picture();
         self.fit_model();
@@ -6101,7 +6240,14 @@ impl eframe::App for App {
         } else if !dropped.is_empty() && !self.writing() {
             let (refmods, pictures) = dropped.into_iter().partition(|f| self.drawer == Some(Drawer::RefMods) || refmods::is_refmod_file(f));
             self.drop_on_refmods(ui.ctx(), refmods);
-            self.add_references(&ui.ctx().clone(), pictures);
+            if self.video() {
+                // A picture dropped on a video is the one it starts from.
+                if let Some(file) = pictures.into_iter().next() {
+                    self.set_keyframe(&ui.ctx().clone(), true, file);
+                }
+            } else {
+                self.add_references(&ui.ctx().clone(), pictures);
+            }
         }
         // Ctrl+Enter still works behind it.
         let idle = matches!(self.stage, Stage::Idle);
@@ -6113,6 +6259,7 @@ impl eframe::App for App {
         self.info = self.info.take().filter(|i| i.show(ui.ctx()));
         self.settings_window(ui.ctx());
         let ctx = ui.ctx().clone();
+        self.keyframe_picker(&ctx);
         self.settings.window = frame::size(&ctx).or(self.settings.window);
         let window = ctx.content_rect();
         self.background(ui.painter(), window);
