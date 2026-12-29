@@ -6,16 +6,28 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions};
 
+use crate::sizes::Size;
+
 /// What Zen mode makes: a 0.4 MP clip of about 5 seconds in 20 steps.
 pub const ZEN: (u32, u32, usize, usize) = (832, 480, 124, 20);
 
-/// Sizes offered, each side a multiple of 32 as the model needs.
-pub const SIZES: [(&str, u32, u32); 5] = [
-    ("Landscape", 832, 480),
-    ("Portrait", 480, 832),
-    ("Square", 640, 640),
-    ("Wide", 1024, 576),
-    ("Tall", 576, 1024),
+/// Shapes offered for MiniMax H3: a name, and the sides' ratio for the chip.
+pub const SHAPES: [(&str, u32, u32); 5] = [
+    ("Landscape", 26, 15),
+    ("Portrait", 15, 26),
+    ("Square", 1, 1),
+    ("Wide", 16, 9),
+    ("Tall", 9, 16),
+];
+
+/// Sizes offered for each shape, smallest first: the quick one, then about 1 MP and 2 MP.
+/// Each side is a multiple of 32, as the model needs.
+pub const SIZES: [[(u32, u32); 3]; 5] = [
+    [(832, 480), (1344, 768), (1888, 1088)],
+    [(480, 832), (768, 1312), (1056, 1856)],
+    [(640, 640), (1024, 1024), (1408, 1408)],
+    [(1024, 576), (1312, 736), (1888, 1056)],
+    [(576, 1024), (736, 1312), (1056, 1888)],
 ];
 
 /// Lengths offered: the `17k + 5` frames the model makes, with how long they last.
@@ -31,8 +43,18 @@ pub const LENGTHS: [(&str, usize); 6] = [
 pub const USUAL_FRAMES: usize = ZEN.2;
 pub const USUAL_STEPS: usize = ZEN.3;
 
+/// The sizes of one shape, smallest first.
+pub fn sizes_of(shape: usize) -> [Size; 3] {
+    SIZES[shape].map(|(w, h)| Size { w, h })
+}
+
+/// The shape a size belongs to, if it is one of ours.
+pub fn shape_of(size: Size) -> Option<usize> {
+    SIZES.iter().position(|sizes| sizes.iter().any(|&(w, h)| w == size.w && h == size.h))
+}
+
 pub fn is_size(w: u32, h: u32) -> bool {
-    SIZES.iter().any(|p| p.1 == w && p.2 == h)
+    shape_of(Size { w, h }).is_some()
 }
 
 pub fn length_name(frames: usize) -> &'static str {
@@ -71,6 +93,28 @@ pub struct Player {
     pub playing: bool,
     texture: Option<TextureHandle>,
     last: Instant,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn video_sizes_fit_the_model_and_cover_the_megapixels() {
+        for (i, shape) in SHAPES.into_iter().enumerate() {
+            let sizes = sizes_of(i);
+            assert!(sizes.windows(2).all(|s| s[0].w < s[1].w));
+            for s in sizes {
+                assert!(s.w % 32 == 0 && s.h % 32 == 0, "{s:?} in {shape:?}");
+                assert_eq!(shape_of(s), Some(i));
+                assert!(is_size(s.w, s.h));
+            }
+            assert!(sizes[0].megapixels() < 0.7);
+            assert!((0.9..=1.1).contains(&sizes[1].megapixels()));
+            assert!((1.8..=2.2).contains(&sizes[2].megapixels()));
+        }
+        assert!(!is_size(832, 512));
+    }
 }
 
 impl Player {

@@ -326,7 +326,7 @@ pub struct Settings {
     pub h3_size: Option<(u32, u32)>,
     /// Width and height of the window when it was closed.
     pub window: Option<[f32; 2]>,
-    /// Width and height of the last picture.
+    /// Width and height of the last size chosen for pictures.
     pub size: Option<(u32, u32)>,
 }
 

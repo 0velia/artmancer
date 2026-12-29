@@ -138,6 +138,14 @@ enum With {
     Describe,
 }
 
+/// Which picture slot is being chosen from the pictures made in the app.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pick {
+    FirstFrame,
+    LastFrame,
+    Reference,
+}
+
 /// A picture to work from.
 struct Reference {
     file: PathBuf,
@@ -318,8 +326,10 @@ pub struct App {
     /// The pictures the next MiniMax H3 clip starts from and ends on, for image-to-video.
     h3_first: Option<Keyframe>,
     h3_last: Option<Keyframe>,
-    /// The frame that is being picked from the gallery: `true` for the first, `false` for the last.
-    h3_picking: Option<bool>,
+    /// The picture slot that is being picked from the gallery, while the picker is open.
+    generated_pick: Option<Pick>,
+    /// Whether `size` and `custom` hold MiniMax H3's choice rather than a picture model's.
+    video_sized: bool,
 }
 
 impl App {
@@ -415,7 +425,8 @@ impl App {
             videos: HashMap::new(),
             h3_first: None,
             h3_last: None,
-            h3_picking: None,
+            generated_pick: None,
+            video_sized: false,
         };
         app.look();
         app.worker.start_job(Job::ProbeBackend(app.settings.backend));
@@ -1005,9 +1016,32 @@ impl App {
             self.usual = usual;
             (self.steps, self.guidance) = usual;
         }
-        if family == Family::MiniMaxH3 && !video::is_size(self.size.w, self.size.h) {
-            let (w, h) = self.settings.h3_size.filter(|&(w, h)| video::is_size(w, h)).unwrap_or((video::ZEN.0, video::ZEN.1));
-            self.size = Size { w, h };
+        // Video and pictures keep their own last size: sides that MiniMax H3 needs are
+        // not those of a picture, and switching back must not leave a custom size behind.
+        let video = family == Family::MiniMaxH3;
+        if video != self.video_sized {
+            if self.video_sized {
+                self.settings.h3_size = Some((self.size.w, self.size.h));
+            } else {
+                self.settings.size = Some((self.size.w, self.size.h));
+            }
+            self.video_sized = video;
+            self.followed = None;
+            self.shrunk = None;
+            self.custom = None;
+            self.size = if video {
+                let (w, h) = self.settings.h3_size.filter(|&(w, h)| video::is_size(w, h)).unwrap_or((video::ZEN.0, video::ZEN.1));
+                Size { w, h }
+            } else {
+                // Only one a picture model can make: an old video dimension is left out.
+                let fallback = sizes::of_shape(sizes::SHAPES[0])[0];
+                self.settings
+                    .size
+                    .map(|(w, h)| Size { w, h })
+                    .filter(|&s| sizes::custom(s.w, s.h) == s)
+                    .unwrap_or(fallback)
+            };
+            self.save_settings();
         }
     }
 
@@ -1289,29 +1323,43 @@ impl App {
             }
         }
         if from_generated {
-            self.gallery.refresh();
-            self.h3_picking = Some(first);
+            self.pick_generated(if first { Pick::FirstFrame } else { Pick::LastFrame });
         }
     }
 
-    /// Chooses the first or last frame of the next video from the pictures made in the app.
-    fn keyframe_picker(&mut self, ctx: &egui::Context) {
-        let Some(first) = self.h3_picking else { return };
+    /// Opens the picker of pictures made in the app for one of the picture slots.
+    fn pick_generated(&mut self, pick: Pick) {
+        self.gallery.refresh();
+        self.generated_pick = Some(pick);
+    }
+
+    /// Chooses a first frame, last frame or reference picture from the pictures made in the app.
+    fn generated_picker(&mut self, ctx: &egui::Context) {
+        let Some(pick) = self.generated_pick else { return };
+        let (title, about) = match pick {
+            Pick::FirstFrame => ("FIRST FRAME FROM GENERATED", "Pick a picture you made for the first frame."),
+            Pick::LastFrame => ("LAST FRAME FROM GENERATED", "Pick a picture you made for the last frame."),
+            Pick::Reference => ("REFERENCE FROM GENERATED", "Pick a picture you made to use as your reference."),
+        };
         let look = egui::Frame::new().fill(theme::PANEL).stroke(Stroke::new(1.0, theme::LINE)).inner_margin(Margin::same(24));
-        let id = egui::Id::unique("keyframe picker");
+        let id = egui::Id::unique("generated picker");
         let area = egui::Modal::default_area(id).anchor(Align2::CENTER_CENTER, Vec2::new(0.0, 14.0));
-        let current = if first { self.h3_first.as_ref() } else { self.h3_last.as_ref() }.map(|k| k.file.clone());
+        let current = match pick {
+            Pick::FirstFrame => self.h3_first.as_ref().map(|k| k.file.clone()),
+            Pick::LastFrame => self.h3_last.as_ref().map(|k| k.file.clone()),
+            Pick::Reference => self.references.first().map(|r| r.file.clone()),
+        };
         let mut picked: Option<PathBuf> = None;
         let mut open = true;
         let modal = egui::Modal::new(id).area(area).frame(look).show(ctx, |ui| {
             ui.set_width(620.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new(if first { "FIRST FRAME FROM GENERATED" } else { "LAST FRAME FROM GENERATED" }).font(theme::black(20.0)));
+                ui.label(RichText::new(title).font(theme::black(20.0)));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     open &= !icon_button(ui, "Close (Esc)", &icons::CLOSE).clicked();
                 });
             });
-            ui.label(theme::muted(format!("Pick a picture you made for the {} frame.", if first { "first" } else { "last" })));
+            ui.label(theme::muted(about));
             ui.add_space(10.0);
             const GAP: f32 = 8.0;
             let count = self.gallery.pictures.len();
@@ -1322,7 +1370,7 @@ impl App {
             let width = ui.available_width() - 16.0;
             let columns = ((width + GAP) / (130.0 + GAP)).floor().max(1.0) as usize;
             let side = ((width + GAP) / columns as f32 - GAP).floor().max(60.0);
-            egui::ScrollArea::vertical().id_salt("keyframe picker grid").max_height(420.0).auto_shrink([false, true]).show_rows(ui, side + GAP, count.div_ceil(columns), |ui, rows| {
+            egui::ScrollArea::vertical().id_salt("generated picker grid").max_height(420.0).auto_shrink([false, true]).show_rows(ui, side + GAP, count.div_ceil(columns), |ui, rows| {
                 for row in rows {
                     ui.horizontal(|ui| {
                         for i in row * columns..((row + 1) * columns).min(count) {
@@ -1352,10 +1400,15 @@ impl App {
             });
         });
         if let Some(file) = picked {
-            self.set_keyframe(ctx, first, file);
-            self.h3_picking = None;
+            match pick {
+                Pick::FirstFrame | Pick::LastFrame => {
+                    self.set_keyframe(ctx, pick == Pick::FirstFrame, file);
+                }
+                Pick::Reference => self.add_references(ctx, vec![file]),
+            }
+            self.generated_pick = None;
         } else if !open || modal.should_close() {
-            self.h3_picking = None;
+            self.generated_pick = None;
         }
     }
 
@@ -1393,7 +1446,7 @@ impl App {
         });
     }
 
-    /// The sizes offered for MiniMax H3, in the menu of the large letters.
+    /// The sizes offered for MiniMax H3: a shape, then its sizes from small to about 2 MP.
     fn video_size_menu(&mut self, button: &egui::Response) {
         egui::Popup::menu(button)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
@@ -1401,17 +1454,36 @@ impl App {
             .gap(8.0)
             .show(|ui| {
                 ui.set_width(380.0);
-                ui.label(theme::muted("Size, small is fastest"));
-                let mut picked = None;
-                for shapes in video::SIZES.chunks(3) {
+                let shape = video::shape_of(self.size);
+                ui.label(theme::muted("Shape"));
+                let mut picked_shape = None;
+                for (row, shapes) in video::SHAPES.chunks(3).enumerate() {
                     ui.columns(3, |cols| {
-                        for (ui, &(name, w, h)) in cols.iter_mut().zip(shapes) {
-                            let s = Size { w, h };
-                            if video_shape_chip(ui, (name, w, h), s == self.size).clicked() {
-                                picked = Some(s);
+                        for (i, (ui, &s)) in cols.iter_mut().zip(shapes).enumerate() {
+                            let i = row * 3 + i;
+                            if video_shape_chip(ui, s, shape == Some(i)).clicked() && shape != Some(i) {
+                                picked_shape = Some(i);
                             }
                         }
                     });
+                }
+                let shown = picked_shape.or(shape);
+                let mut picked = None;
+                if let Some(i) = shown {
+                    ui.add_space(6.0);
+                    ui.label(theme::muted("Size, small is fastest"));
+                    for s in video::sizes_of(i) {
+                        if size_row(ui, s, s == self.size).clicked() {
+                            picked = Some(s);
+                            ui.close();
+                        }
+                    }
+                }
+                // Another shape keeps about the same megapixels as before.
+                if let Some(i) = picked_shape {
+                    let far = |s: &Size| (s.megapixels() / self.size.megapixels()).ln().abs();
+                    let sizes = video::sizes_of(i);
+                    picked = sizes.iter().min_by(|a, b| far(a).total_cmp(&far(b))).copied();
                 }
                 if let Some(s) = picked {
                     self.size = s;
@@ -1422,8 +1494,8 @@ impl App {
                         self.settings.zen = false;
                     }
                     self.save_settings();
-                    ui.close();
                 }
+                ui.add_space(4.0);
                 ui.label(theme::muted("Zen mode makes 832 × 480, about 5 seconds, in 20 steps."));
             });
     }
@@ -2242,6 +2314,10 @@ impl App {
 
     /// An edited picture keeps its shape, unless the user picks another one after that.
     fn follow_picture(&mut self) {
+        // A video starts from its first and last frames, not from the pictures loaded for an edit.
+        if self.video() {
+            return;
+        }
         match self.references.first() {
             Some(r) if self.edits() || self.remixes() => {
                 if self.followed.is_none() {
@@ -4164,12 +4240,18 @@ impl App {
         let top = ui.cursor().top();
         line(ui, "Reference", |ui| {
             let Some(texture) = self.references.first().map(|r| r.texture.clone()) else {
-                self.load_image(ui);
+                ui.horizontal_wrapped(|ui| {
+                    self.load_image(ui);
+                    if action(ui, &icons::GALLERY, "From generated", true).on_hover_text("Uses an image you made").clicked() {
+                        self.pick_generated(Pick::Reference);
+                    }
+                });
                 let can = if self.can_edit() { "Edit, combine, paint over a part, or image to image" } else { "Image to image, paint over a part, or describe it" };
                 ui.label(theme::muted(can));
                 return;
             };
-            ui.horizontal(|ui| {
+            let room = !self.edits() || self.references.len() < self.family().most_pictures();
+            ui.horizontal_wrapped(|ui| {
                 if self.edits() {
                     ui.set_min_height(30.0);
                     let most = self.family().most_pictures();
@@ -4181,6 +4263,9 @@ impl App {
                     });
                 } else {
                     self.load_image(ui);
+                }
+                if room && action(ui, &icons::GALLERY, "From generated", true).on_hover_text(if self.edits() { "Adds an image you made" } else { "Uses an image you made" }).clicked() {
+                    self.pick_generated(Pick::Reference);
                 }
                 if icon_button(ui, if self.references.len() > 1 { "Leave all images out" } else { "Leave the image out" }, &icons::CLOSE).clicked() {
                     self.references.clear();
@@ -5200,19 +5285,24 @@ impl App {
                                 let sizes = sizes::of_shape(s).map(|s| sizes::within(s, self.longest()));
                                 self.size = *sizes.iter().min_by(|a, b| far(a).total_cmp(&far(b))).expect("five");
                                 self.custom = None;
+                                self.settings.size = Some((self.size.w, self.size.h));
+                                self.save_settings();
                             }
                         }
                     });
                 }
                 if let (None, true, Some(r)) = (shape, self.edits(), self.references.first()) {
+                    let source = r.size;
                     ui.add_space(6.0);
                     // The shape of the picture that is edited.
                     for pixels in [1.0, 1.5, 2.0, 3.0, 4.0].map(|m| (m * EDITED as f32) as u32) {
-                        let (w, h) = sizes::with_shape(r.size.w, r.size.h, pixels);
+                        let (w, h) = sizes::with_shape(source.w, source.h, pixels);
                         let s = sizes::custom(w, h);
                         if size_row(ui, s, s == self.size).clicked() {
                             self.size = s;
                             self.custom = None;
+                            self.settings.size = Some((s.w, s.h));
+                            self.save_settings();
                             ui.close();
                         }
                     }
@@ -5224,6 +5314,8 @@ impl App {
                     for s in sizes::of_shape(sizes::SHAPES[i]).into_iter().filter(|s| s.w.max(s.h) <= longest) {
                         if size_row(ui, s, s == self.size).clicked() {
                             self.size = s;
+                            self.settings.size = Some((s.w, s.h));
+                            self.save_settings();
                             ui.close();
                         }
                     }
@@ -5246,6 +5338,13 @@ impl App {
                         self.size = sizes::within(sizes::custom(w, h), self.longest());
                         if self.size != (Size { w, h }) {
                             ui.label(theme::muted(format!("Makes {} × {}", self.size.w, self.size.h)));
+                        }
+                        let now = Some((self.size.w, self.size.h));
+                        if self.settings.size != now {
+                            self.settings.size = now;
+                            if settled(&a) || settled(&b) {
+                                self.save_settings();
+                            }
                         }
                     }
                 });
@@ -6201,9 +6300,9 @@ pub fn shape_chip(ui: &mut egui::Ui, (name, a, b): (&str, u32, u32), on: bool) -
     chip(ui, name, a as f32, b as f32, &format!("{a}:{b}"), format!("{name} {a}:{b}"), on)
 }
 
-/// A video size to click, drawn in its shape, with the pixels below.
-pub fn video_shape_chip(ui: &mut egui::Ui, (name, w, h): (&str, u32, u32), on: bool) -> egui::Response {
-    chip(ui, name, w as f32, h as f32, &format!("{w} × {h}"), format!("{name} {w} × {h}"), on)
+/// A video shape to click, drawn in its shape, with its ratio below.
+pub fn video_shape_chip(ui: &mut egui::Ui, (name, a, b): (&str, u32, u32), on: bool) -> egui::Response {
+    chip(ui, name, a as f32, b as f32, &format!("{a}:{b}"), format!("{name} {a}:{b}"), on)
 }
 
 pub fn size_row(ui: &mut egui::Ui, s: Size, on: bool) -> egui::Response {
@@ -6254,7 +6353,7 @@ impl eframe::App for App {
             && self.viewer.is_none()
             && self.info.is_none()
             && self.painter.is_none()
-            && self.h3_picking.is_none()
+            && self.generated_pick.is_none()
             && !self.settings.studio
             && !egui::Popup::is_any_open(ui.ctx());
         if bare && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
@@ -6291,7 +6390,7 @@ impl eframe::App for App {
         self.info = self.info.take().filter(|i| i.show(ui.ctx()));
         self.settings_window(ui.ctx());
         let ctx = ui.ctx().clone();
-        self.keyframe_picker(&ctx);
+        self.generated_picker(&ctx);
         self.settings.window = frame::size(&ctx).or(self.settings.window);
         let window = ctx.content_rect();
         self.background(ui.painter(), window);
