@@ -1678,11 +1678,8 @@ fn make_video(model: &mut Option<Model>, order: VideoOrder, stop: &AtomicBool, t
         clip.height,
         models::name(&files.image_model)
     );
-    let mut clip_audio = clip.audio;
-    if let Some(samples) = clip_audio.as_mut() {
-        minimax_h3::mp4::level(samples);
-    }
-    let audio = clip_audio.map(Arc::new);
+    // The sound is kept as H3 made it, with no loudness change.
+    let audio = clip.audio.map(Arc::new);
     let sound = audio.as_deref().map(|samples| minimax_h3::mp4::Sound { samples: samples.as_slice(), sample_rate: 32_000, channels: 2 });
     let has_sound = sound.is_some();
     let (png, mp4, error) = match store::save_picture(&clip.frames[0], size.w, size.h, &prompt, &settings, "") {
