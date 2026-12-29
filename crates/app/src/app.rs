@@ -1867,7 +1867,7 @@ impl App {
         let first = if self.settings.picture_first { First::Picture } else { First::Prompt };
         self.worker.start_job(Job::Enhance {
             text_encoder,
-            task: self.task().map(String::from),
+            task: if self.video() { Some(krea2::write::video_task(self.settings.length.words())) } else { self.task().map(String::from) },
             words: self.settings.length.words(),
             idea: words::plain(&self.styled()),
             avoid: self.unwanted(),
@@ -2037,9 +2037,9 @@ impl App {
     }
 
     /// Whether Enhance prompt has a say. It would turn "make the hair red" into the
-    /// description of a new picture.
+    /// description of a new picture. For a video it writes the video prompt.
     fn enhances(&self) -> bool {
-        !self.video() && self.capabilities().enhance && self.settings.enhance && !self.goes_as_it_is() && !self.enhance_rests()
+        self.capabilities().enhance && self.settings.enhance && !self.goes_as_it_is() && !self.enhance_rests()
     }
 
     /// A card and a RefMod have said everything. Written anew, the face gets lost in it.

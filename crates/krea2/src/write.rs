@@ -23,6 +23,8 @@ const TASK_PICTURE: &str = include_str!("../assets/enhance-picture.txt");
 /// Our own: only the pose, or only the surroundings, of a reference picture.
 pub const TASK_POSE: &str = include_str!("../assets/enhance-pose.txt");
 pub const TASK_PLACE: &str = include_str!("../assets/enhance-place.txt");
+/// Our own: the instructions for a video prompt, for MiniMax H3.
+const TASK_VIDEO: &str = include_str!("../assets/enhance-video.txt");
 const PROMPT_FIRST: &str = "\n\nTHE USER ALSO WROTE WHAT THEY WANT, AND THEIR WORDS COME FIRST. The subject, action, place and everything else in their words must be in your paragraph, exactly as they ask. Take only the look from the picture: its medium and style, its colours, its light and mood, and how it treats surfaces, faces and detail. Leave out the people and things in the picture that their words do not ask for.";
 const PICTURE_FIRST: &str = "\n\nTHE USER ALSO WROTE WHAT TO CHANGE, AND THE PICTURE COMES FIRST. Describe the picture as above, with the same subject, pose, clothing, setting, style and light, but work the change into it as if it had always been there. If their words say blonde hair and the hair in the picture is black, write blonde hair, and never mention the old colour.";
 
@@ -82,6 +84,11 @@ fn sized(task: &str, words: (usize, usize)) -> String {
         task = task.replacen("Write ONE flowing paragraph", more, 1);
     }
     task
+}
+
+/// The instructions for a video prompt, with the length chosen in the app.
+pub fn video_task(words: (usize, usize)) -> String {
+    sized(TASK_VIDEO, words)
 }
 
 /// The instructions, the user's own or the built-in ones, then their words. The
