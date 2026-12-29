@@ -1,7 +1,7 @@
 //! MiniMax H3 video choices, and the clip that plays on the main screen.
 
 use std::num::{NonZeroU16, NonZeroU32};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -74,6 +74,20 @@ pub fn is_rtx(device_label: &str) -> bool {
     device_label.to_ascii_uppercase().contains("RTX")
 }
 
+/// Whether this picture has a video file beside it: the first frame of a clip the app saved.
+/// Such a clip plays again from the gallery, also after a restart.
+pub fn has_file(png: &Path) -> bool {
+    png.with_extension("mp4").is_file()
+}
+
+/// Reads a clip back from the video file beside its first-frame picture.
+pub fn from_file(png: &Path) -> Result<Arc<ClipData>, String> {
+    let clip = minimax_h3::mp4::read_clip(&png.with_extension("mp4"))?;
+    let audio = clip.audio.filter(|a| !a.is_empty()).map(Arc::new);
+    let sound = audio.is_some();
+    Ok(Arc::new(ClipData { frames: Arc::new(clip.frames), width: clip.width, height: clip.height, count: clip.count, sound, audio }))
+}
+
 /// Every frame of one clip that was made, RGB8, kept for as long as the app runs.
 pub struct ClipData {
     pub frames: Arc<Vec<u8>>,
@@ -101,14 +115,15 @@ struct Sound {
     _device: rodio::MixerDeviceSink,
 }
 
-/// Starts the clip's sound looping on the default output device. `None` when the clip is
-/// silent or the computer has no sound device to play it on.
-fn sound_of(audio: &[i16]) -> Option<Sound> {
+/// Starts the clip's sound looping on the default output device at `volume`. `None` when
+/// the clip is silent or the computer has no sound device to play it on.
+fn sound_of(audio: &[i16], volume: f32) -> Option<Sound> {
     if audio.is_empty() {
         return None;
     }
     let device = DeviceSinkBuilder::open_default_sink().ok()?;
     let player = SoundPlayer::connect_new(device.mixer());
+    player.set_volume(volume);
     let samples: Vec<f32> = audio.iter().map(|&s| s as f32 / 32768.0).collect();
     let channels = NonZeroU16::new(2)?;
     let rate = NonZeroU32::new(32_000)?;
@@ -135,16 +150,18 @@ pub struct Player {
 }
 
 impl Player {
-    pub fn new(png: Option<PathBuf>, mp4: Option<PathBuf>, clip: Arc<ClipData>) -> Self {
-        let sound = clip.audio.as_ref().and_then(|audio| sound_of(audio));
+    /// A player that starts playing at once, with the sound at `volume`, or muted.
+    pub fn new(png: Option<PathBuf>, mp4: Option<PathBuf>, clip: Arc<ClipData>, volume: f32, muted: bool) -> Self {
+        let volume = volume.clamp(0.0, 1.0);
+        let sound = clip.audio.as_ref().and_then(|audio| sound_of(audio, if muted { 0.0 } else { volume }));
         Self {
             png,
             mp4,
             clip,
             frame: 0,
             playing: true,
-            volume: 1.0,
-            muted: false,
+            volume,
+            muted,
             texture: None,
             last: Instant::now(),
             moved: false,
@@ -256,9 +273,25 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_clip_reads_back_from_its_video_file() {
+        let dir = std::env::temp_dir().join(format!("clip-read-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = dir.join("clip.png");
+        let (w, h) = (64usize, 48usize);
+        let frames = vec![vec![200u8; w * h * 3]; 2];
+        minimax_h3::mp4::write_clip(&png.with_extension("mp4"), w, h, &frames, None).unwrap();
+        assert!(has_file(&png));
+        let clip = from_file(&png).unwrap();
+        assert_eq!((clip.width, clip.height, clip.count), (w, h, 2));
+        assert_eq!(clip.frames.len(), w * h * 3 * 2);
+        assert!(!clip.sound && clip.audio.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn pausing_stops_the_picture() {
         let clip = Arc::new(ClipData { frames: Arc::new(vec![0u8; 4 * 4 * 3]), width: 4, height: 4, count: 1, sound: false, audio: None });
-        let mut player = Player::new(None, None, clip);
+        let mut player = Player::new(None, None, clip, 1.0, false);
         assert!(player.playing);
         player.pause();
         assert!(!player.playing);

@@ -323,6 +323,10 @@ pub struct Settings {
     pub h3_upscale: bool,
     /// How many times as large, from 2 to 4, or 0 before the first choice.
     pub h3_upscale_times: Option<u32>,
+    /// How loud video clips play, from 0 to 1, and whether their sound is muted. Left where
+    /// the user last put them, for the next clip and the next start.
+    pub video_volume: Option<f32>,
+    pub video_muted: bool,
     /// Length of the next MiniMax H3 clip, in the frames the model makes.
     pub h3_frames: Option<usize>,
     /// The size last asked for when MiniMax H3 was the chosen model.

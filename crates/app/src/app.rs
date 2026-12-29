@@ -323,6 +323,9 @@ pub struct App {
     video: Option<video::Player>,
     /// Whether the clip's player was drawn on the main screen this frame.
     video_drawn: bool,
+    /// A saved clip being read back from its video file: its first-frame picture, and the
+    /// answer on its way.
+    video_load: Option<(PathBuf, std::sync::mpsc::Receiver<Result<Arc<video::ClipData>, String>>)>,
     /// Every clip made this run, by its first-frame picture, so that it plays again.
     videos: HashMap<PathBuf, Arc<video::ClipData>>,
     /// The pictures the next MiniMax H3 clip starts from and ends on, for image-to-video.
@@ -376,6 +379,7 @@ impl App {
             moodboards_problem: None,
             style_picture: None,
             video_drawn: false,
+            video_load: None,
             stage: Stage::Idle,
             notice: read.err(),
             show_sizes: false,
@@ -1616,6 +1620,56 @@ impl App {
         self.gallery.back = None;
     }
 
+    /// The loudness video clips play at, from 0 to 1, as the user left it.
+    fn video_volume(&self) -> f32 {
+        self.settings.video_volume.filter(|v| (0.0..=1.0).contains(v)).unwrap_or(1.0)
+    }
+
+    /// A player for a clip, with the loudness and mute left on the last one.
+    fn clip_player(&self, png: Option<PathBuf>, mp4: Option<PathBuf>, clip: Arc<video::ClipData>) -> video::Player {
+        video::Player::new(png, mp4, clip, self.video_volume(), self.settings.video_muted)
+    }
+
+    /// The clip for a first-frame picture: from what was made this run, or read back from
+    /// its video file. Starts reading it on a thread the first time. `None` while it is on
+    /// its way, or when it could not be read.
+    fn take_saved_clip(&mut self, ctx: &egui::Context, png: &Path) -> Option<Arc<video::ClipData>> {
+        if let Some(clip) = self.videos.get(png).cloned() {
+            return Some(clip);
+        }
+        let arrived = match &self.video_load {
+            Some((path, rx)) if path == png => Some(rx.try_recv()),
+            _ => None,
+        };
+        match arrived {
+            Some(Ok(Ok(clip))) => {
+                self.video_load = None;
+                self.videos.insert(png.to_path_buf(), clip.clone());
+                return Some(clip);
+            }
+            Some(Ok(Err(e))) => {
+                self.video_load = None;
+                self.notice = Some(format!("This video could not be played: {e}"));
+                return None;
+            }
+            Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
+                self.video_load = None;
+                self.notice = Some("This video could not be played.".into());
+                return None;
+            }
+            Some(Err(std::sync::mpsc::TryRecvError::Empty)) => return None,
+            None => {}
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (file, ctx) = (png.to_path_buf(), ctx.clone());
+        let _ = std::thread::Builder::new().name("clip-load".into()).spawn(move || {
+            let _ = tx.send(video::from_file(&file));
+            ctx.request_repaint();
+        });
+        self.video_load = Some((png.to_path_buf(), rx));
+        None
+    }
+
     /// Whether the picture on the main screen is the first frame of the clip that is playing.
     fn shown_video(&self) -> bool {
         let Some(player) = &self.video else { return false };
@@ -1709,9 +1763,8 @@ impl App {
         }
         if remove {
             if let Some(i) = at {
-                self.notice = self.gallery.throw_away(i).err();
-            }
-            if let Some(mp4) = &player.mp4 {
+                self.notice = self.throw_away_picture(i);
+            } else if let Some(mp4) = &player.mp4 {
                 let _ = trash::delete(mp4);
             }
             if let Some(png) = &player.png {
@@ -1720,6 +1773,7 @@ impl App {
             self.video = None;
             return;
         }
+        let before = (player.volume, player.muted);
         if let Some(share) = seek {
             player.seek((share * frames).round() as usize);
         }
@@ -1732,7 +1786,38 @@ impl App {
         if toggle {
             player.toggle();
         }
+        if (player.volume, player.muted) != before {
+            // Where the user leaves the loudness, the next clip and the next start find it.
+            self.settings.video_volume = Some(player.volume);
+            self.settings.video_muted = player.muted;
+            self.save_settings();
+        }
         self.video = Some(player);
+    }
+
+    /// Moves the picture at `i` to the Recycle Bin, and the video file beside it when it is a
+    /// clip, and lets go of the clip. Returns what went wrong, when something did.
+    fn throw_away_picture(&mut self, i: usize) -> Option<String> {
+        let file = self.gallery.pictures.get(i).and_then(|p| p.file.clone());
+        if let Some(err) = self.gallery.throw_away(i).err() {
+            return Some(err);
+        }
+        if let Some(file) = file {
+            let mp4 = file.with_extension("mp4");
+            if mp4.is_file() {
+                if let Err(e) = trash::delete(&mp4) {
+                    store::log(&format!("could not move {} to the Recycle Bin: {e}", mp4.display()));
+                }
+            }
+            self.videos.remove(&file);
+            if self.video_load.as_ref().is_some_and(|(path, _)| *path == file) {
+                self.video_load = None;
+            }
+            if self.video.as_ref().is_some_and(|p| p.png.as_ref() == Some(&file)) {
+                self.video = None;
+            }
+        }
+        None
     }
 
     fn generate(&mut self) {
@@ -2824,7 +2909,8 @@ impl App {
                     self.end_game();
                     self.order = None;
                     self.turn = (1, 1);
-                    self.video = Some(video::Player::new(png, mp4, clip));
+                    let player = self.clip_player(png, mp4, clip);
+                    self.video = Some(player);
                 }
                 News::Prompt(text, all) if self.for_studio => {
                     self.studio.wrote(text, all);
@@ -5545,8 +5631,8 @@ impl App {
                                 }
                             }
                         }
-                        // A clip made this run plays again here when it is clicked.
-                        if p.file.as_ref().is_some_and(|f| self.videos.contains_key(f)) {
+                        // A clip plays again here when it is clicked, also one saved earlier.
+                        if p.file.as_ref().is_some_and(|f| self.videos.contains_key(f) || video::has_file(f)) {
                             let badge = Rect::from_min_size(rect.min + Vec2::splat(8.0), Vec2::splat(22.0));
                             ui.painter().rect_filled(badge, 0.0, theme::CANVAS);
                             let c = badge.center();
@@ -5608,7 +5694,7 @@ impl App {
             }
         });
         if let Some(i) = away {
-            self.notice = self.gallery.throw_away(i).err();
+            self.notice = self.throw_away_picture(i);
         } else if let Some(file) = layer {
             (self.settings.studio, self.gallery.open) = (true, false);
             self.studio.add_files(ui.ctx(), vec![file]);
@@ -5682,9 +5768,39 @@ impl App {
             (Stage::Idle | Stage::Writing, Some(i)) => {
                 if let Some(clip) = self.gallery.pictures[i].file.as_ref().and_then(|f| self.videos.get(f).cloned()) {
                     let png = self.gallery.pictures[i].file.clone();
-                    self.video = Some(video::Player::new(png.clone(), png.map(|p| p.with_extension("mp4")), clip));
+                    let player = self.clip_player(png.clone(), png.map(|p| p.with_extension("mp4")), clip);
+                    self.video = Some(player);
                     self.video_area(ui, area);
                     return;
+                }
+                if let Some(png) = self.gallery.pictures[i].file.clone().filter(|f| video::has_file(f)) {
+                    // A clip saved earlier: read it back from the video file beside its picture.
+                    if let Some(clip) = self.take_saved_clip(ui.ctx(), &png) {
+                        let player = self.clip_player(Some(png.clone()), Some(png.with_extension("mp4")), clip);
+                        self.video = Some(player);
+                        self.video_area(ui, area);
+                        return;
+                    }
+                    if self.video_load.as_ref().is_some_and(|(path, _)| *path == png) {
+                        // On its way: the first frame stands there meanwhile.
+                        self.video = None;
+                        self.gallery.want_full(i);
+                        let texture = self.gallery.pictures[i].full.clone();
+                        let size = self.gallery.pictures[i].size;
+                        let rect = match &texture {
+                            Some(t) => fit(t.resolution_vec2(), area),
+                            None => fit(size.map_or(Vec2::new(16.0, 9.0), |s| Vec2::new(s.w as f32, s.h as f32)), area),
+                        };
+                        match &texture {
+                            Some(t) => egui::Image::from_texture(t).paint_at(ui, rect),
+                            None => {
+                                ui.painter().rect_filled(rect, 0.0, Color32::from_black_alpha(150));
+                            }
+                        }
+                        ui.painter().text(rect.center(), Align2::CENTER_CENTER, "Loading the clip…", FontId::proportional(16.0), theme::YELLOW);
+                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+                        return;
+                    }
                 }
                 self.video = None;
                 self.gallery.want_full(i);
@@ -5790,7 +5906,7 @@ impl App {
                     return;
                 }
                 if away {
-                    self.notice = self.gallery.throw_away(i).err();
+                    self.notice = self.throw_away_picture(i);
                     return;
                 }
                 if save || copy {
@@ -5852,7 +5968,7 @@ impl App {
                 let Some(kept) = self.gallery.pictures[i].file.clone() else { return };
                 for file in self.batch.others(&kept) {
                     let Some(i) = self.gallery.place_of(&file) else { continue };
-                    if let Err(e) = self.gallery.throw_away(i) {
+                    if let Some(e) = self.throw_away_picture(i) {
                         self.notice = Some(e);
                         break;
                     }
