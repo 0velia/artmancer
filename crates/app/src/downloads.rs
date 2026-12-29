@@ -39,6 +39,19 @@ const QWEN3: (Part, &str, u64, &str) = (Part::ZImageText, "split_files/text_enco
 
 const FLUX1_VAE: (Part, &str, u64, &str) = (Part::ZImageDecoder, "split_files/vae/ae.safetensors", 335_304_388, "afc8e28272cd15db3919bacdb6918ce9c1ed22e96cb12c4d5ed0fba823529e38");
 
+/// NVIDIA's Video Effects SDK, from NVIDIA's own wheel. Its libraries are unpacked into
+/// `models/nvidia_vfx` when it arrives, and the wheel is removed. `Part::Decoder` only
+/// tags the file: it is not a model that Settings looks for.
+const NVIDIA_VFX_REPO: &str = "nvidia-vfx";
+const NVIDIA_VFX_PAGE: &str = "https://pypi.org/project/nvidia-vfx/";
+const NVIDIA_VFX_WHEEL: &str = "https://pypi.nvidia.com/nvidia-vfx/nvidia_vfx-0.2.1.0-cp312-abi3-win_amd64.whl";
+const NVIDIA_VFX_FILE: (Part, &str, u64, &str) = (
+    Part::Decoder,
+    "nvidia_vfx/nvidia_vfx-0.2.1.0-cp312-abi3-win_amd64.whl",
+    436_607_092,
+    "2170cb0ae71e6bfe8524b7945dd21c6a81dbb3cb9292daa803cda2cb38b2f69d",
+);
+
 /// Files that some of the sets take from the page of another one.
 fn page_of(part: Part) -> Option<(&'static str, &'static str)> {
     match part {
@@ -49,10 +62,16 @@ fn page_of(part: Part) -> Option<(&'static str, &'static str)> {
 }
 
 fn remote(&(part, path, size, sha256): &(Part, &str, u64, &str)) -> RemoteFile {
-    RemoteFile { path: path.into(), size, sha256: sha256.into(), elsewhere: page_of(part).map(|(r, c)| (r.into(), c.into())), url: None }
+    RemoteFile {
+        path: path.into(),
+        size,
+        sha256: sha256.into(),
+        elsewhere: page_of(part).map(|(r, c)| (r.into(), c.into())),
+        url: path.ends_with(".whl").then(|| NVIDIA_VFX_WHEEL.into()),
+    }
 }
 
-const SETS: [Set; 10] = [
+const SETS: [Set; 11] = [
     Set {
         name: "Krea 2 Turbo",
         what: "Everything to make images: model, text encoder and VAE",
@@ -167,6 +186,17 @@ const SETS: [Set; 10] = [
             (Part::Kandinsky, "Kandinsky-ImageSR-2.0-INT8-ConvRot.safetensors", 4_002_479_920, "0235bdb16fa3c6c1169975b247f70f52127ceecae76b58399955a2172ddaf084"),
         ],
     },
+    Set {
+        name: "RTX Video Super Resolution",
+        what: "For Upscale of videos. Very fast, and only on NVIDIA RTX cards",
+        licence: (
+            "NVIDIA Software License Agreement. RTX cards only",
+            "https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-software-license-agreement/",
+        ),
+        repo: NVIDIA_VFX_REPO,
+        commit: "0.2.1.0",
+        files: &[NVIDIA_VFX_FILE],
+    },
 ];
 
 /// The one that is running, or ended without being finished. One at a time is as
@@ -179,9 +209,15 @@ pub struct Downloads {
 impl App {
     /// What a set still lacks. Files the user has elsewhere are not fetched again.
     fn lacking(&self, set: &Set) -> Model {
-        let has = |part: Part, path: &str| match part {
-            Part::Upscaler => self.found.all(part).iter().any(|f| models::is_sharp(f) == path.contains("sharp")),
-            _ => !self.found.all(part).is_empty(),
+        let has = |part: Part, path: &str| {
+            if path.ends_with(".whl") {
+                // Once unpacked, its libraries are there and the wheel is gone.
+                return nvvfx::installed(&store::models().join(nvvfx::DIR));
+            }
+            match part {
+                Part::Upscaler => self.found.all(part).iter().any(|f| models::is_sharp(f) == path.contains("sharp")),
+                _ => !self.found.all(part).is_empty(),
+            }
         };
         let files = set.files.iter().filter(|(part, path, ..)| !has(*part, path));
         Model {
@@ -197,9 +233,26 @@ impl App {
         if d.running() {
             return ctx.request_repaint_after(Duration::from_millis(250));
         }
+        let mut unpack_error = None;
         match d.progress().phase {
             Phase::Done => {
                 store::log(&format!("downloaded {}", SETS[*i].name));
+                if let Some((_, path, ..)) = SETS[*i].files.iter().find(|f| f.1.ends_with(".whl")) {
+                    let models = store::models();
+                    let wheel = models.join(path);
+                    let dir = models.join(nvvfx::DIR);
+                    match nvvfx::install_wheel(&wheel, &dir) {
+                        Ok(()) => {
+                            store::log(&format!("unpacked the NVIDIA VFX libraries into {}", dir.display()));
+                            let _ = std::fs::remove_file(&wheel);
+                            self.settings.h3_upscale = true;
+                        }
+                        Err(e) => {
+                            store::log(&format!("the NVIDIA VFX libraries could not be unpacked: {e}"));
+                            unpack_error = Some(format!("The RTX upscaler arrived, but could not be unpacked: {e}"));
+                        }
+                    }
+                }
                 // Whoever fetches a writer wants it to write, and a model, to use it.
                 match SETS[*i].files {
                     [(Part::MossText, path, ..)] => self.settings.writer = Some(store::models().join(path)),
@@ -213,6 +266,9 @@ impl App {
                 }
                 self.save_settings();
                 self.downloads.now = None;
+                if let Some(e) = unpack_error {
+                    self.notify(e);
+                }
                 self.look();
             }
             Phase::Paused | Phase::Cancelled => self.downloads.now = None,
@@ -237,7 +293,7 @@ impl App {
     }
 
     pub fn download_settings(&mut self, ui: &mut egui::Ui) {
-        ui.label("No models yet? The app can fetch them from their pages on Hugging Face.");
+        ui.label("No models yet? The app can fetch them from their pages on Hugging Face, and the RTX video upscaler from NVIDIA.");
         ui.label(theme::muted("They go into the app's models folder. What you have already is not fetched again."));
         egui::ScrollArea::vertical().id_salt("downloads").max_height(list_height(ui)).show(ui, |ui| {
             for (i, set) in SETS.iter().enumerate() {
@@ -315,7 +371,8 @@ impl App {
             if set.repo == "Comfy-Org/Krea-2" {
                 ui.hyperlink_to(RichText::new("Rules").color(theme::YELLOW), KREA_RULES);
             }
-            ui.hyperlink_to(RichText::new("Model page").color(theme::YELLOW), lacking.page());
+            let page = if set.repo == NVIDIA_VFX_REPO { NVIDIA_VFX_PAGE.to_string() } else { lacking.page() };
+            ui.hyperlink_to(RichText::new("Model page").color(theme::YELLOW), page.as_str());
         });
         match &mine {
             Some((p, _)) => {
@@ -356,10 +413,14 @@ mod tests {
     #[test]
     fn the_list_is_sound() {
         for set in SETS {
-            assert_eq!(set.commit.len(), 40, "{}", set.name);
+            let wheel = set.repo == NVIDIA_VFX_REPO;
+            if !wheel {
+                assert_eq!(set.commit.len(), 40, "{}", set.name);
+            }
             for (_, path, size, sha256) in set.files {
                 assert!(*size > 100_000_000 && sha256.len() == 64 && sha256.bytes().all(|b| b.is_ascii_hexdigit()), "{path}");
-                assert!(path.ends_with(".safetensors") && !path.starts_with('/') && !path.contains(".."), "{path}");
+                let ending = if wheel { ".whl" } else { ".safetensors" };
+                assert!(path.ends_with(ending) && !path.starts_with('/') && !path.contains(".."), "{path}");
             }
         }
     }

@@ -319,7 +319,10 @@ pub struct Settings {
     pub qwen_edit2511_upscale: bool,
     /// MiniMax H3 has no LoRA support yet; the lists stay empty.
     pub h3_loras: Vec<(PathBuf, f64)>,
+    /// Videos are made larger after MiniMax H3 is done, with RTX Video Super Resolution.
     pub h3_upscale: bool,
+    /// How many times as large, from 2 to 4, or 0 before the first choice.
+    pub h3_upscale_times: Option<u32>,
     /// Length of the next MiniMax H3 clip, in the frames the model makes.
     pub h3_frames: Option<usize>,
     /// The size last asked for when MiniMax H3 was the chosen model.

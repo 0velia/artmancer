@@ -68,6 +68,12 @@ pub fn seconds(frames: usize) -> f32 {
     frames as f32 / minimax_h3::pipeline::FPS
 }
 
+/// Whether the graphics card is an NVIDIA RTX, which is what RTX Video Super Resolution
+/// needs. GTX cards have no Tensor Cores, and other makers none at all.
+pub fn is_rtx(device_label: &str) -> bool {
+    device_label.to_ascii_uppercase().contains("RTX")
+}
+
 /// Every frame of one clip that was made, RGB8, kept for as long as the app runs.
 pub struct ClipData {
     pub frames: Arc<Vec<u8>>,
@@ -126,28 +132,6 @@ pub struct Player {
     /// Set when the frame was moved by hand, so the picture is shown again.
     moved: bool,
     sound: Option<Sound>,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn video_sizes_fit_the_model_and_cover_the_megapixels() {
-        for (i, shape) in SHAPES.into_iter().enumerate() {
-            let sizes = sizes_of(i);
-            assert!(sizes.windows(2).all(|s| s[0].w < s[1].w));
-            for s in sizes {
-                assert!(s.w % 32 == 0 && s.h % 32 == 0, "{s:?} in {shape:?}");
-                assert_eq!(shape_of(s), Some(i));
-                assert!(is_size(s.w, s.h));
-            }
-            assert!(sizes[0].megapixels() < 0.7);
-            assert!((0.9..=1.1).contains(&sizes[1].megapixels()));
-            assert!((1.8..=2.2).contains(&sizes[2].megapixels()));
-        }
-        assert!(!is_size(832, 512));
-    }
 }
 
 impl Player {
@@ -246,5 +230,37 @@ impl Player {
         }
         let image = self.clip.frame(self.frame);
         self.texture.get_or_insert_with(|| ctx.load_texture("video frame", image, TextureOptions::LINEAR))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_rtx_cards_can_upscale() {
+        assert!(is_rtx("NVIDIA GeForce RTX 5070 Ti, 17 GB"));
+        assert!(is_rtx("NVIDIA GeForce RTX 3060, 12 GB"));
+        assert!(is_rtx("NVIDIA RTX A4000, 16 GB"));
+        assert!(!is_rtx("NVIDIA GeForce GTX 1080, 8 GB"));
+        assert!(!is_rtx("AMD Radeon RX 7900 XTX"));
+        assert!(!is_rtx("Intel(R) Arc(TM) A770 Graphics"));
+    }
+
+    #[test]
+    fn video_sizes_fit_the_model_and_cover_the_megapixels() {
+        for (i, shape) in SHAPES.into_iter().enumerate() {
+            let sizes = sizes_of(i);
+            assert!(sizes.windows(2).all(|s| s[0].w < s[1].w));
+            for s in sizes {
+                assert!(s.w % 32 == 0 && s.h % 32 == 0, "{s:?} in {shape:?}");
+                assert_eq!(shape_of(s), Some(i));
+                assert!(is_size(s.w, s.h));
+            }
+            assert!(sizes[0].megapixels() < 0.7);
+            assert!((0.9..=1.1).contains(&sizes[1].megapixels()));
+            assert!((1.8..=2.2).contains(&sizes[2].megapixels()));
+        }
+        assert!(!is_size(832, 512));
     }
 }

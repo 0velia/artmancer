@@ -20,6 +20,7 @@ const CREDITS: [(&str, &[Credit]); 5] = [
             ("FLUX.2 Klein", "Black Forest Labs", "Images. The 9B is not for commercial use", "4B: Apache 2.0", "https://github.com/black-forest-labs/flux2"),
             ("SeedVR2", "ByteDance Seed", "Upscale", "Apache 2.0", "https://github.com/ByteDance-Seed/SeedVR"),
             ("Kandinsky ImageSR 2.0", "Kandinsky Lab", "Upscale", "MIT", "https://github.com/kandinskylab/kandinsky-image-sr"),
+            ("RTX Video Super Resolution", "NVIDIA", "Upscale for videos, on RTX cards. Part of NVIDIA's Video Effects SDK", "NVIDIA's own licence", "https://docs.nvidia.com/maxine/vfx/latest/index.html"),
             ("MediaPipe Selfie Multiclass", "Google", "Finds people, faces, hair and clothes", "Apache 2.0", "https://ai.google.dev/edge/mediapipe/solutions/vision/image_segmenter"),
             ("MediaPipe Pose Landmarker", "Google", "Finds how people stand, for mannequins", "Apache 2.0", "https://ai.google.dev/edge/mediapipe/solutions/vision/pose_landmarker"),
             ("MediaPipe Hand Landmarker", "Google", "Finds how hands and fingers are held, for mannequins", "Apache 2.0", "https://ai.google.dev/edge/mediapipe/solutions/vision/hand_landmarker"),

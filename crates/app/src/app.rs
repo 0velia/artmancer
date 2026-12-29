@@ -1235,6 +1235,23 @@ impl App {
             self.save_settings();
         }
         let files = Files { image_model: model, text_encoder: vec![text], decoder: vae };
+        let upscale = if self.rtx_card() && self.settings.h3_upscale {
+            let dir = self.vfx_dir();
+            if nvvfx::installed(&dir) {
+                Some(worker::VideoUpscale { times: self.h3_upscale_times(), dir })
+            } else {
+                self.waiting = self.looking.is_some();
+                if self.waiting {
+                    self.notice = Some("Still looking for the RTX upscaler. Your video starts as soon as it is found.".into());
+                } else {
+                    self.open_downloads();
+                    self.notice = Some("The RTX upscaler is not downloaded. Settings can download it, or switch Upscale off to make the video as it is.".into());
+                }
+                return;
+            }
+        } else {
+            None
+        };
         self.stage = Stage::Loading("the text encoder", 0.0);
         self.making = Some((size, steps));
         self.pace = None;
@@ -1255,6 +1272,7 @@ impl App {
             audio_vae: self.chosen(Part::H3AudioVae).cloned(),
             first: self.h3_first.as_ref().map(|k| k.file.clone()),
             last: self.h3_last.as_ref().map(|k| k.file.clone()),
+            upscale,
         });
         self.worker.start_job(Job::Video(order));
     }
@@ -1444,6 +1462,94 @@ impl App {
                 self.save_settings();
             }
         });
+        self.video_upscale_line(ui);
+    }
+
+    /// The saved choice of how many times as large RTX Video Super Resolution makes a clip.
+    fn h3_upscale_times(&self) -> u32 {
+        self.settings.h3_upscale_times.filter(|n| (2..=4).contains(n)).unwrap_or(2)
+    }
+
+    /// Whether the active graphics card can run RTX Video Super Resolution: RTX cards only.
+    fn rtx_card(&self) -> bool {
+        self.active_backend_kind() == BackendKind::Cuda && self.backend_status.device_label.as_deref().is_some_and(video::is_rtx)
+    }
+
+    /// Where Settings unpacks the RTX upscaler.
+    fn vfx_dir(&self) -> PathBuf {
+        store::models().join(nvvfx::DIR)
+    }
+
+    /// The size the next video is made at, as the size menu shows it.
+    fn h3_size(&self) -> Size {
+        if video::is_size(self.size.w, self.size.h) {
+            self.size
+        } else {
+            self.settings
+                .h3_size
+                .filter(|&(w, h)| video::is_size(w, h))
+                .map(|(w, h)| Size { w, h })
+                .unwrap_or(Size { w: video::ZEN.0, h: video::ZEN.1 })
+        }
+    }
+
+    /// Upscale for MiniMax H3 clips in the sidebar. It only works on RTX cards.
+    fn video_upscale_line(&mut self, ui: &mut egui::Ui) {
+        let rtx = self.rtx_card();
+        line(ui, "Upscale", |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let mut on = rtx && self.settings.h3_upscale;
+                let shown = if on { "" } else { "Off" };
+                let r = switch(ui, &mut on, rtx, "Upscale", shown);
+                let r = if rtx {
+                    r.on_hover_text("Makes every video larger and sharper with NVIDIA RTX Video Super Resolution. It only works on NVIDIA RTX graphics cards.")
+                } else {
+                    r.on_disabled_hover_text("Video upscaling only works on NVIDIA RTX graphics cards")
+                };
+                if r.changed() {
+                    self.settings.h3_upscale = on;
+                    self.save_settings();
+                }
+                if on {
+                    self.video_upscale_times(ui);
+                }
+            });
+        });
+    }
+
+    /// How many times as large, and the size it gives. False when the RTX runtime is not here.
+    fn video_upscale_times(&mut self, ui: &mut egui::Ui) -> bool {
+        if !nvvfx::installed(&self.vfx_dir()) {
+            if self.looking.is_none() {
+                let button = dropdown(ui, "Needs the RTX runtime", theme::WARN);
+                if button.on_hover_text("Download it from Settings, or choose its folder").clicked() {
+                    self.open_downloads();
+                }
+            }
+            return false;
+        }
+        let times = self.h3_upscale_times();
+        let size = self.h3_size();
+        let row = |n: u32| (format!("{n}×"), format!("{} × {}", size.w * n, size.h * n));
+        let button = dropdown(ui, &format!("{}, {}", row(times).0, row(times).1), theme::TEXT);
+        let mut new = times;
+        egui::Popup::menu(&button).align(egui::RectAlign::BOTTOM_START).gap(6.0).show(|ui| {
+            ui.set_width(260.0);
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for n in 2..=4 {
+                let (name, size) = row(n);
+                if choice_row(ui, &name, &size, n == times).clicked() {
+                    new = n;
+                    ui.close();
+                }
+            }
+        });
+        if new != times {
+            self.settings.h3_upscale_times = Some(new);
+            self.save_settings();
+        }
+        true
     }
 
     /// The sizes offered for MiniMax H3: a shape, then its sizes from small to about 2 MP.
@@ -2622,7 +2728,9 @@ impl App {
                         self.found = f;
                     }
                     self.looking = (!done).then_some(files);
-                    let ready = self.family().parts().iter().all(|p| self.chosen(*p).is_some()) && (!self.upscales() || self.upscale().is_some());
+                    // Video upscale is RTX Video Super Resolution, not the picture upscalers.
+                    let ready = self.family().parts().iter().all(|p| self.chosen(*p).is_some())
+                        && (self.family() == Family::MiniMaxH3 || !self.upscales() || self.upscale().is_some());
                     if self.waiting && (ready || done) {
                         self.waiting = false;
                         self.generate();
@@ -2689,13 +2797,15 @@ impl App {
                     }
                 }
                 News::Video(made) => {
-                    let worker::VideoMade { frames, width, height, count, png, mp4, prompt, size, seed, sound, audio, error } = *made;
+                    let worker::VideoMade { frames, width, height, count, png, mp4, prompt, size, seed, sound, audio, error, remark } = *made;
                     self.preview = None;
                     self.stage = Stage::Idle;
                     self.making = None;
                     self.pace = None;
                     if let Some(err) = error {
                         self.notice = Some(err);
+                    } else if let Some(remark) = remark {
+                        self.notice = Some(remark);
                     }
                     let per = width * height * 3;
                     let first = egui::ColorImage::from_rgb([width, height], &frames[..per.min(frames.len())]);
@@ -3075,6 +3185,11 @@ impl App {
                 ui.close();
             }
         });
+    }
+
+    /// Tells the user something that happened, in the notice line.
+    pub fn notify(&mut self, text: impl Into<String>) {
+        self.notice = Some(text.into());
     }
 
     /// For whoever lacks a model. The page about folders is beside it.

@@ -113,6 +113,14 @@ pub struct Order {
     pub upscale: Option<Upscale>,
 }
 
+/// Makes the finished clip larger, with NVIDIA RTX Video Super Resolution.
+#[derive(Clone)]
+pub struct VideoUpscale {
+    pub times: u32,
+    /// The folder with the downloaded NVIDIA VFX libraries.
+    pub dir: PathBuf,
+}
+
 /// A video to make with MiniMax H3.
 #[derive(Clone)]
 pub struct VideoOrder {
@@ -132,6 +140,8 @@ pub struct VideoOrder {
     /// Pictures the clip starts from and ends on, for image-to-video.
     pub first: Option<PathBuf>,
     pub last: Option<PathBuf>,
+    /// Makes the clip larger once it is made, on RTX cards.
+    pub upscale: Option<VideoUpscale>,
 }
 
 /// A finished clip, with every RGB frame so that it can play in the window at once.
@@ -151,6 +161,8 @@ pub struct VideoMade {
     /// Interleaved stereo 16-bit samples at 32 kHz, for playing in the app.
     pub audio: Option<Arc<Vec<i16>>>,
     pub error: Option<String>,
+    /// Something to tell the user, such as why the clip was not upscaled.
+    pub remark: Option<String>,
 }
 
 pub enum News {
@@ -1605,15 +1617,47 @@ fn video_keyframe(path: &Path, width: usize, height: usize) -> Result<Vec<u8>, B
     Ok(fitted.into_raw())
 }
 
+/// Upscales every frame of a clip with NVIDIA RTX Video Super Resolution. `Ok(None)` when
+/// the user stopped it; the frames are then as they were.
+fn upscale_frames(
+    frames: &mut Vec<Vec<u8>>,
+    width: usize,
+    height: usize,
+    up: &VideoUpscale,
+    stop: &AtomicBool,
+    tell: &dyn Fn(News),
+) -> Result<Option<(usize, usize)>, String> {
+    let (out_width, out_height) = (width * up.times as usize, height * up.times as usize);
+    if stop.load(Ordering::Relaxed) {
+        return Ok(None);
+    }
+    tell(News::Upscaling(0.0));
+    let mut vsr = nvvfx::Vsr::new(&up.dir, width, height, out_width, out_height, nvvfx::Quality::Ultra)?;
+    let mut larger = Vec::with_capacity(frames.len());
+    for (i, frame) in frames.iter().enumerate() {
+        if stop.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+        larger.push(vsr.frame(frame)?.to_vec());
+        tell(News::Upscaling((i + 1) as f32 / frames.len() as f32));
+    }
+    *frames = larger;
+    Ok(Some((out_width, out_height)))
+}
+
 fn make_video(model: &mut Option<Model>, order: VideoOrder, stop: &AtomicBool, tell: &dyn Fn(News)) -> Result<News, BackendError> {
-    let VideoOrder { backend: backend_choice, attention_mode, files, prompt, width, height, frames, steps, seed, audio_vae, first, last } = order;
+    let VideoOrder { backend: backend_choice, attention_mode, files, prompt, width, height, frames, steps, seed, audio_vae, first, last, upscale } = order;
     let start = Instant::now();
     let time = |what: &str| log(&format!("{:7.1}s {what}", start.elapsed().as_secs_f32()));
     log(&format!(
-        "\nvideo {width} x {height}, {frames} frames asked, {steps} steps, seed {seed}{}{}{}",
+        "\nvideo {width} x {height}, {frames} frames asked, {steps} steps, seed {seed}{}{}{}{}",
         if first.is_some() { ", from a first frame" } else { "" },
         if last.is_some() { ", to a last frame" } else { "" },
         if audio_vae.is_some() { ", with sound" } else { ", silent" },
+        match &upscale {
+            Some(up) => format!(", upscaled {} times afterwards with RTX Video Super Resolution", up.times),
+            None => String::new(),
+        },
     ));
     let backend = BackendDevice::open(resolve_backend(backend_choice)?)?;
     let device = match backend.kind() {
@@ -1666,33 +1710,72 @@ fn make_video(model: &mut Option<Model>, order: VideoOrder, stop: &AtomicBool, t
     };
     time(&format!("video done, {} frames{}", clip.frames.len(), if clip.audio.is_some() { ", with sound" } else { "" }));
     let count = clip.frames.len();
-    let mut all = Vec::with_capacity(count * clip.width * clip.height * 3);
-    for frame in &clip.frames {
-        all.extend_from_slice(frame);
+    let (mut frames, mut out_width, mut out_height) = (clip.frames, clip.width, clip.height);
+    let mut upscale_note = String::new();
+    let mut remark = None;
+    if let Some(up) = upscale {
+        // The RTX upscaler needs the card, so H3 lets go of it first.
+        *model = None;
+        tell(News::ModelLoaded(None));
+        time("video model unloaded, the RTX upscaler goes in");
+        log(&format!("upscaling {width} x {height} by {} with RTX Video Super Resolution", up.times));
+        match upscale_frames(&mut frames, width, height, &up, stop, tell) {
+            Ok(Some((w, h))) => {
+                out_width = w;
+                out_height = h;
+                upscale_note = format!(", upscaled {} times with RTX Video Super Resolution", up.times);
+                time(&format!("upscaled to {w} x {h}"));
+            }
+            Ok(None) => {
+                time("upscaling stopped");
+                remark = Some("Not upscaled, this is the clip in its normal size. You stopped it.".into());
+            }
+            Err(e) => {
+                time("upscaling failed");
+                log(&format!("upscaling failed: {e}"));
+                remark = Some(format!("Not upscaled, this is the clip in its normal size. {e}"));
+            }
+        }
     }
     let took = start.elapsed().as_secs_f32().round() as u32;
-    let size = Size { w: clip.width as u32, h: clip.height as u32 };
+    let mut all = Vec::with_capacity(count * out_width * out_height * 3);
+    for frame in &frames {
+        all.extend_from_slice(frame);
+    }
+    let size = Size { w: out_width as u32, h: out_height as u32 };
     let settings = format!(
-        "seed {seed}, {} x {}, {count} frames, {steps} steps, model {}, took {took} s",
-        clip.width,
-        clip.height,
+        "seed {seed}, {out_width} x {out_height}, {count} frames, {steps} steps, model {}, took {took} s{upscale_note}",
         models::name(&files.image_model)
     );
     // The sound is kept as H3 made it, with no loudness change.
     let audio = clip.audio.map(Arc::new);
     let sound = audio.as_deref().map(|samples| minimax_h3::mp4::Sound { samples: samples.as_slice(), sample_rate: 32_000, channels: 2 });
     let has_sound = sound.is_some();
-    let (png, mp4, error) = match store::save_picture(&clip.frames[0], size.w, size.h, &prompt, &settings, "") {
+    let (png, mp4, error) = match store::save_picture(&frames[0], size.w, size.h, &prompt, &settings, "") {
         Ok(png) => {
             let mp4 = png.with_extension("mp4");
-            match minimax_h3::mp4::write_clip(&mp4, clip.width, clip.height, &clip.frames, sound) {
+            match minimax_h3::mp4::write_clip(&mp4, out_width, out_height, &frames, sound) {
                 Ok(()) => (Some(png), Some(mp4), None),
                 Err(e) => (Some(png), None, Some(format!("The video could not be saved: {e}"))),
             }
         }
         Err(e) => (None, None, Some(format!("The video could not be saved: {e}"))),
     };
-    Ok(News::Video(Box::new(VideoMade { frames: Arc::new(all), width: clip.width, height: clip.height, count, png, mp4, prompt, size, seed, sound: has_sound, audio, error })))
+    Ok(News::Video(Box::new(VideoMade {
+        frames: Arc::new(all),
+        width: out_width,
+        height: out_height,
+        count,
+        png,
+        mp4,
+        prompt,
+        size,
+        seed,
+        sound: has_sound,
+        audio,
+        error,
+        remark,
+    })))
 }
 
 fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPrompt>, order: Order, stop: &AtomicBool, tell: &dyn Fn(News)) -> Result<News, BackendError> {
@@ -2555,5 +2638,37 @@ mod tests {
             }
             other => panic!("expected Reject for simulated commit shortage, got {other:?}"),
         }
+    }
+
+    #[test]
+    #[ignore = "needs an RTX card and the downloaded runtime in models/nvidia_vfx"]
+    fn upscales_the_frames_of_a_clip_with_rtx_video_super_resolution() {
+        let models = std::env::var_os("ARTMANCER_MODELS")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"E:\artmancer\target\release\models"));
+        let dir = nvvfx::runtime_dir(&models);
+        let (w, h) = (832usize, 480usize);
+        let frame: Vec<u8> = (0..w * h * 3).map(|i| (((i / 3) % w) * 255 / w) as u8).collect();
+        let mut frames = vec![frame.clone(), frame.clone(), frame];
+        let seen = std::cell::RefCell::new(Vec::new());
+        let stop = AtomicBool::new(false);
+        let tell = |n: News| {
+            if let News::Upscaling(p) = n {
+                seen.borrow_mut().push(p);
+            }
+        };
+        let up = VideoUpscale { times: 2, dir };
+        let made = upscale_frames(&mut frames, w, h, &up, &stop, &tell).unwrap();
+        assert_eq!(made, Some((w * 2, h * 2)));
+        assert_eq!(frames.len(), 3);
+        assert!(frames.iter().all(|f| f.len() == w * 2 * h * 2 * 3));
+        let progress = seen.into_inner();
+        assert_eq!(progress.first(), Some(&0.0));
+        assert!(progress.last().is_some_and(|p| (*p - 1.0).abs() < 1e-6));
+        // Stopping keeps the frames as they were.
+        let mut frames = vec![vec![7u8; w * h * 3]];
+        let stop = AtomicBool::new(true);
+        assert_eq!(upscale_frames(&mut frames, w, h, &up, &stop, &|_| {}).unwrap(), None);
+        assert_eq!(frames[0][0], 7);
     }
 }

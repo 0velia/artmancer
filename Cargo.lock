@@ -232,6 +232,7 @@ dependencies = [
  "kandinsky",
  "krea2",
  "minimax_h3",
+ "nvvfx",
  "png",
  "rfd",
  "rodio",
@@ -3000,6 +3001,13 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "nvvfx"
+version = "0.30.0"
+dependencies = [
+ "zip",
 ]
 
 [[package]]
