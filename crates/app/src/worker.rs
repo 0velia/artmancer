@@ -156,6 +156,8 @@ pub struct VideoMade {
     pub prompt: String,
     pub size: Size,
     pub seed: u64,
+    /// How many seconds the clip took, from Generate until it was there.
+    pub took: u32,
     /// Whether the clip has a sound track.
     pub sound: bool,
     /// Interleaved stereo 16-bit samples at 32 kHz, for playing in the app.
@@ -1770,6 +1772,7 @@ fn make_video(model: &mut Option<Model>, order: VideoOrder, stop: &AtomicBool, t
         prompt,
         size,
         seed,
+        took,
         sound: has_sound,
         audio,
         error,

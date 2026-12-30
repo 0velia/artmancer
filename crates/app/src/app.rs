@@ -2896,7 +2896,7 @@ impl App {
                     }
                 }
                 News::Video(made) => {
-                    let worker::VideoMade { frames, width, height, count, png, mp4, prompt, size, seed, sound, audio, error, remark } = *made;
+                    let worker::VideoMade { frames, width, height, count, png, mp4, prompt, size, seed, took, sound, audio, error, remark } = *made;
                     self.preview = None;
                     self.stage = Stage::Idle;
                     self.making = None;
@@ -2913,6 +2913,7 @@ impl App {
                     if let Some(path) = &png {
                         self.videos.insert(path.clone(), clip.clone());
                         self.gallery.add(Some(path.clone()), prompt, size, Some(seed), texture, None);
+                        self.gallery.set_took(took);
                     }
                     self.batch.end();
                     self.end_game();
@@ -5871,7 +5872,8 @@ impl App {
                     }
                     if let Some(took) = picture.took {
                         let text = if took < 100 { format!("{took} s") } else { format!("{}:{:02} min", took / 60, took % 60) };
-                        ui.label(theme::muted(text)).on_hover_text("How long this image took, from Generate until it was there. The first one with a model also waits until that is loaded");
+                        let what = if self.video() { "video" } else { "image" };
+                        ui.label(theme::muted(text)).on_hover_text(format!("How long this {what} took, from Generate until it was there. The first one with a model also waits until that is loaded"));
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let mut others = |ui: &mut egui::Ui| {
