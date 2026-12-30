@@ -33,14 +33,11 @@ pub const SIZES: [[(u32, u32); 3]; 5] = [
     [(576, 1024), (736, 1312), (1056, 1888)],
 ];
 
-/// Lengths offered: the `17k + 5` frames the model makes, with how long they last.
-pub const LENGTHS: [(&str, usize); 6] = [
-    ("0.9 s · 22 frames", 22),
-    ("1.6 s · 39 frames", 39),
-    ("2.3 s · 56 frames", 56),
-    ("3.0 s · 73 frames", 73),
-    ("3.75 s · 90 frames", 90),
-    ("5.2 s · 124 frames", 124),
+/// Lengths offered: 5, 10 and 15 seconds, in the `17k + 5` frames the model makes.
+pub const LENGTHS: [(&str, usize); 3] = [
+    ("5 s · 124 frames", 124),
+    ("10 s · 243 frames", 243),
+    ("15 s · 362 frames", 362),
 ];
 
 pub const USUAL_FRAMES: usize = ZEN.2;
