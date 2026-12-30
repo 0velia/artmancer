@@ -1266,6 +1266,8 @@ impl App {
         } else {
             None
         };
+        let prompt = self.with_triggers(&self.prompt);
+        let loras = self.loras().clone();
         self.stage = Stage::Loading("the text encoder", 0.0);
         self.making = Some((size, steps));
         self.pace = None;
@@ -1277,13 +1279,14 @@ impl App {
             backend: self.settings.backend,
             attention_mode: self.settings.attention_mode,
             files,
-            prompt: self.prompt.clone(),
+            prompt,
             width: size.w as usize,
             height: size.h as usize,
             frames,
             steps,
             seed: self.seed.into(),
             audio_vae: self.chosen(Part::H3AudioVae).cloned(),
+            loras,
             first: self.h3_first.as_ref().map(|k| k.file.clone()),
             last: self.h3_last.as_ref().map(|k| k.file.clone()),
             upscale,
@@ -1455,6 +1458,10 @@ impl App {
                 ui.label(theme::muted(format!("About {:.0} seconds, {} steps", video::seconds(video::USUAL_FRAMES).round(), video::USUAL_STEPS)))
                     .on_hover_text("Zen mode makes 832 × 480 in 20 steps with MiniMax H3. Advanced lets you choose the size, length, steps and seed.");
             });
+            // Those in use always count, so they are always seen. Who has some may want one.
+            if !self.loras().is_empty() || self.may_add_lora() {
+                self.lora_line(ui);
+            }
             return;
         }
         line(ui, "Length", |ui| {
@@ -1476,6 +1483,7 @@ impl App {
                 self.save_settings();
             }
         });
+        self.lora_line(ui);
         self.video_upscale_line(ui);
     }
 
@@ -3815,6 +3823,7 @@ impl App {
     fn lora_line(&mut self, ui: &mut egui::Ui) {
         let caps = self.capabilities();
         let all = self.found.all(self.family().lora()).to_vec();
+        let what = if self.video() { "the video" } else { "the image" };
         if all.is_empty() && self.loras().is_empty() {
             // Some thought that there are none in the app, because nothing said so.
             line(ui, "LoRA", |ui| {
@@ -3872,7 +3881,7 @@ impl App {
                     // Most need this short way. The number beside it goes further.
                     let slider = rail(ui, egui::Slider::new(strength, 0.0..=2.0).step_by(0.05).fixed_decimals(2).clamping(egui::SliderClamping::Never));
                     *strength = strength.clamp(-15.0, 15.0);
-                    changed |= settled(&slider.on_hover_text("How strongly it changes the image. 1 is the usual strength. Some LoRAs are made to be sliders and take much more, or less than 0: click the number and type from -15 to 15."));
+                    changed |= settled(&slider.on_hover_text(format!("How strongly it changes {what}. 1 is the usual strength. Some LoRAs are made to be sliders and take much more, or less than 0: click the number and type from -15 to 15.")));
                 }
             }
             if let Some(i) = gone {

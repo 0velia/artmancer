@@ -299,7 +299,7 @@ pub struct Known {
     files: HashMap<PathBuf, (u64, u64, Option<Part>)>,
 }
 
-const KNOWN_KINDS: u32 = 12;
+const KNOWN_KINDS: u32 = 13;
 
 impl Default for Known {
     fn default() -> Self {

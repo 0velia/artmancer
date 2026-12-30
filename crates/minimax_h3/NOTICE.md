@@ -8,6 +8,9 @@
   tensor names; it is not a copy of the original files.
 - `src/audio_vae.rs` follows diffusers' `AutoencoderKLMiniMaxH3Audio` (BigVGAN audio decoder),
   Apache License 2.0, Copyright 2025 The MiniMax authors and The HuggingFace Team.
+- `src/dit.rs` and `crates/krea2/src/lora.rs` read MiniMax H3 LoRA files named after the
+  checkpoint's own layers or after diffusers' `MiniMaxH3Transformer3DModel` (Apache-2.0, see
+  above). The Rust mapping is our own.
 - `src/mp4.rs` writes AAC sound with `fdk-aac` (MIT bindings by Hailey Somerville) around the
   bundled Fraunhofer FDK AAC Codec Library (Fraunhofer FDK AAC license), and reads it back the
   same way. Texts are in `assets/fdk-aac-rs-LICENSE.txt` and `assets/fdk-aac-NOTICE.txt`.

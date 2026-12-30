@@ -78,6 +78,9 @@ pub struct Engine {
     audio_vae: Option<PathBuf>,
     dit_model: Option<Dit>,
     resident: usize,
+    /// The LoRAs to use, each with its strength, and whether they are on the DiT now.
+    loras: Vec<(PathBuf, f64)>,
+    loras_applied: bool,
 }
 
 impl Engine {
@@ -92,7 +95,36 @@ impl Engine {
             audio_vae: audio_vae.map(Path::to_path_buf),
             dit_model: None,
             resident,
+            loras: Vec::new(),
+            loras_applied: true,
         }
+    }
+
+    /// The LoRAs to use from now on, each with its strength, as the picture models take them.
+    /// A file that cannot be used is reported here, before a clip starts.
+    pub fn set_loras(&mut self, loras: &[(PathBuf, f64)]) -> candle_core::Result<()> {
+        if self.loras_applied && self.loras == loras {
+            return Ok(());
+        }
+        self.loras = loras.to_vec();
+        self.loras_applied = false;
+        if self.dit_model.is_some() {
+            self.apply_loras()?;
+        }
+        Ok(())
+    }
+
+    /// Puts the LoRAs on the DiT, in main memory, when they are not on it yet.
+    fn apply_loras(&mut self) -> candle_core::Result<()> {
+        let Some(dit) = self.dit_model.as_mut() else { return Ok(()) };
+        dit.clear_loras();
+        for (path, strength) in &self.loras {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let added = krea2::lora::open(path).and_then(|layers| dit.add_lora(&layers, *strength));
+            added.map_err(|e| candle_core::Error::msg(format!("{name}: {e}")))?;
+        }
+        self.loras_applied = true;
+        Ok(())
     }
 
     /// The files under a folder laid out as they are downloaded (`text_encoders`, `diffusion_models`, `vae`).
@@ -156,6 +188,11 @@ impl Engine {
             self.dit_model = Some(Dit::load(&[&self.dit], self.resident, &self.device, |p| {
                 tell(Phase::Loading("the model", p))
             })?);
+            self.loras_applied = false;
+        }
+        if !self.loras_applied {
+            tell(Phase::Loading("the LoRA", 0.0));
+            self.apply_loras()?;
         }
         let dit = self.dit_model.as_mut().expect("loaded above");
         dit.wake()?;

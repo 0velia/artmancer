@@ -345,7 +345,7 @@ impl Settings {
         if let Some(f) = s.other_models.take() {
             s.folders.entry(Part::ImageModel).or_insert(f);
         }
-        for loras in [&mut s.loras, &mut s.moss_loras, &mut s.qwen21_loras, &mut s.zimage_loras, &mut s.klein4_loras, &mut s.klein9_loras] {
+        for loras in [&mut s.loras, &mut s.moss_loras, &mut s.qwen21_loras, &mut s.zimage_loras, &mut s.klein4_loras, &mut s.klein9_loras, &mut s.h3_loras] {
             loras.retain(|(f, _)| f.is_file());
         }
         if std::mem::take(&mut s.moss) {
