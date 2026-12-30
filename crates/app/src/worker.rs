@@ -137,6 +137,8 @@ pub struct VideoOrder {
     pub seed: u64,
     /// The sound VAE, when it was found; without it the clip is silent.
     pub audio_vae: Option<PathBuf>,
+    /// The LoRAs to use on the DiT, each with its strength.
+    pub loras: Vec<(PathBuf, f64)>,
     /// Pictures the clip starts from and ends on, for image-to-video.
     pub first: Option<PathBuf>,
     pub last: Option<PathBuf>,
@@ -371,9 +373,6 @@ pub fn family_supports_edit(kind: BackendKind, family: Family) -> bool {
 }
 
 pub fn family_supports_lora(kind: BackendKind, family: Family) -> bool {
-    if family == Family::MiniMaxH3 {
-        return false;
-    }
     match kind {
         BackendKind::Cuda => true,
         BackendKind::Vulkan => matches!(family, Family::Klein9 | Family::Krea2),
@@ -1646,7 +1645,7 @@ fn upscale_frames(
 }
 
 fn make_video(model: &mut Option<Model>, order: VideoOrder, stop: &AtomicBool, tell: &dyn Fn(News)) -> Result<News, BackendError> {
-    let VideoOrder { backend: backend_choice, attention_mode, files, prompt, width, height, frames, steps, seed, audio_vae, first, last, upscale } = order;
+    let VideoOrder { backend: backend_choice, attention_mode, files, prompt, width, height, frames, steps, seed, audio_vae, loras, first, last, upscale } = order;
     let start = Instant::now();
     let time = |what: &str| log(&format!("{:7.1}s {what}", start.elapsed().as_secs_f32()));
     log(&format!(
@@ -1659,6 +1658,9 @@ fn make_video(model: &mut Option<Model>, order: VideoOrder, stop: &AtomicBool, t
             None => String::new(),
         },
     ));
+    for (path, strength) in &loras {
+        log(&format!("LoRA {} at {strength}", path.display()));
+    }
     let backend = BackendDevice::open(resolve_backend(backend_choice)?)?;
     let device = match backend.kind() {
         BackendKind::Cuda => backend.as_cuda()?,
@@ -1680,6 +1682,7 @@ fn make_video(model: &mut Option<Model>, order: VideoOrder, stop: &AtomicBool, t
         time("video model ready");
     }
     let Some(Model::H3(h3)) = model.as_mut() else { unreachable!("loaded above") };
+    h3.engine.set_loras(&loras).map_err(BackendError::Candle)?;
     let request = minimax_h3::pipeline::Request {
         prompt: &prompt,
         width,
@@ -1742,8 +1745,9 @@ fn make_video(model: &mut Option<Model>, order: VideoOrder, stop: &AtomicBool, t
     }
     let took = start.elapsed().as_secs_f32().round() as u32;
     let size = Size { w: out_width as u32, h: out_height as u32 };
+    let lora_settings: String = loras.iter().map(|(path, strength)| format!(", LoRA {} at {strength}", models::name(path))).collect();
     let settings = format!(
-        "seed {seed}, {out_width} x {out_height}, {count} frames, {steps} steps, model {}, took {took} s{upscale_note}",
+        "seed {seed}, {out_width} x {out_height}, {count} frames, {steps} steps, model {}, took {took} s{upscale_note}{lora_settings}",
         models::name(&files.image_model)
     );
     // The sound is kept as H3 made it, with no loudness change.
@@ -2156,7 +2160,7 @@ mod tests {
             cuda.families,
             &[Family::Krea2, Family::ZImage, Family::Qwen21, Family::Moss, Family::Klein4, Family::Klein9, Family::MiniMaxH3]
         );
-        assert!(!family_supports_lora(BackendKind::Cuda, Family::MiniMaxH3));
+        assert!(family_supports_lora(BackendKind::Cuda, Family::MiniMaxH3));
         assert!(!family_supports_edit(BackendKind::Cuda, Family::MiniMaxH3));
         assert!(cuda.loras && cuda.edit && cuda.enhance && cuda.upscale && cuda.variety && cuda.progress && cuda.cancel);
 

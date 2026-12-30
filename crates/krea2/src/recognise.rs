@@ -191,5 +191,6 @@ pub fn recognise(path: &Path) -> Result<Option<Part>> {
         lora::Family::ZImage => Part::ZImageLora,
         lora::Family::Klein4 => Part::Klein4Lora,
         lora::Family::Klein9 => Part::Klein9Lora,
+        lora::Family::MiniMaxH3 => Part::H3Lora,
     }))
 }

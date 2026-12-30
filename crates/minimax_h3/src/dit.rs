@@ -13,6 +13,7 @@ use candle_core::{DType, Device, Module, Result, Tensor, D};
 use krea2::attention::attention;
 use krea2::laps::note;
 use krea2::linear::Linear;
+use krea2::lora;
 use krea2::stack::{self, Stack};
 use krea2::weights::Weights;
 
@@ -72,29 +73,33 @@ impl Rms {
 }
 
 /// The AdaLN projection of one block: the 8-value time features to `parts` vectors for each
-/// `(time, modality)` row.
+/// `(time, modality)` row. A `Linear`, so that a LoRA fits it as it fits the other layers.
 #[derive(Clone)]
 struct Adaln {
-    weight: Tensor,
-    bias: Tensor,
+    linear: Linear,
     parts: usize,
     modalities: usize,
 }
 
 impl Adaln {
     fn load(w: &mut Weights, name: &str, parts: usize, modalities: usize, device: &Device) -> Result<Self> {
-        Ok(Self {
-            weight: w.take(&format!("{name}.weight"), DType::F32)?.to_device(device)?,
-            bias: w.take(&format!("{name}.bias"), DType::F32)?.to_device(device)?,
-            parts,
-            modalities,
-        })
+        let weight = w.take(&format!("{name}.weight"), DType::F32)?.to_device(device)?;
+        let bias = w.take(&format!("{name}.bias"), DType::F32)?.to_device(device)?;
+        Ok(Self { linear: Linear::new(weight, Some(bias)), parts, modalities })
+    }
+
+    fn to_device(&self, d: &Device) -> Result<Self> {
+        Ok(Self { linear: self.linear.to_device(d)?, parts: self.parts, modalities: self.modalities })
+    }
+
+    fn size(&self) -> usize {
+        self.linear.size() + self.parts * self.modalities * HIDDEN * 4
     }
 
     /// `time`: `[times, 8]` -> `parts` tensors of `[times * modalities, HIDDEN]`.
     fn forward(&self, time: &Tensor) -> Result<Vec<Tensor>> {
         let n = time.dim(0)?;
-        let y = time.matmul(&self.weight.t()?)?.broadcast_add(&self.bias)?;
+        let y = self.linear.forward(&time.unsqueeze(0)?)?;
         y.reshape((n * self.modalities, self.parts * HIDDEN))?.chunk(self.parts, D::Minus1)
     }
 }
@@ -330,17 +335,26 @@ impl stack::Block for Block {
             norm2: Rms { scale: self.norm2.scale.to_device(d)? },
             attn: self.attn.to_device(d)?,
             mlp: self.mlp.to_device(d)?,
-            adaln: Adaln {
-                weight: self.adaln.weight.to_device(d)?,
-                bias: self.adaln.bias.to_device(d)?,
-                parts: self.adaln.parts,
-                modalities: self.adaln.modalities,
-            },
+            adaln: self.adaln.to_device(d)?,
         })
     }
 
     fn size(&self) -> usize {
-        self.attn.size() + self.mlp.size() + HIDDEN * 2 * 2 + 8 * 6 * HIDDEN * MODALITIES * 4
+        self.attn.size() + self.mlp.size() + HIDDEN * 2 * 2 + self.adaln.size()
+    }
+}
+
+impl Block {
+    /// The layer called `part` inside a block, and the dtype it works in.
+    fn part_mut(&mut self, part: &str) -> Option<(&mut Linear, DType)> {
+        Some(match part {
+            "attn.qkv_proj" => (&mut self.attn.qkv, DType::BF16),
+            "attn.out_proj" => (&mut self.attn.out, DType::BF16),
+            "mlp.fc1" => (&mut self.mlp.fc1, DType::BF16),
+            "mlp.fc2" => (&mut self.mlp.fc2, DType::BF16),
+            "adaln_proj.linear" => (&mut self.adaln.linear, DType::F32),
+            _ => return None,
+        })
     }
 }
 
@@ -366,6 +380,19 @@ impl RefinerBlock {
     fn forward(&self, x: &Tensor) -> Result<Tensor> {
         let x = (x + self.attn.forward(&self.norm1.apply(x)?, None)?)?;
         &x + self.mlp.forward(&self.norm2.apply(&x)?)?
+    }
+}
+
+impl RefinerBlock {
+    /// The layer called `part` inside a refiner block, and the dtype it works in.
+    fn part_mut(&mut self, part: &str) -> Option<(&mut Linear, DType)> {
+        Some(match part {
+            "attn.qkv_proj" => (&mut self.attn.qkv, DType::BF16),
+            "attn.out_proj" => (&mut self.attn.out, DType::BF16),
+            "mlp.fc1" => (&mut self.mlp.fc1, DType::BF16),
+            "mlp.fc2" => (&mut self.mlp.fc2, DType::BF16),
+            _ => return None,
+        })
     }
 }
 
@@ -459,6 +486,68 @@ impl Dit {
     pub fn sleep(&mut self) -> Result<()> {
         self.blocks.sleep();
         self.device.synchronize()
+    }
+
+    /// The layer a LoRA names, where it lives, and the dtype it works in. Blocks stay in main
+    /// memory; the ends are on the card.
+    fn layer_mut(&mut self, name: &str) -> Option<(&mut Linear, Device, DType)> {
+        let (first, rest) = name.split_once('.').unwrap_or((name, ""));
+        match first {
+            "blocks" => {
+                let (index, part) = rest.split_once('.')?;
+                let block = self.blocks.all_mut().get_mut(index.parse::<usize>().ok()?)?;
+                let (layer, dtype) = block.part_mut(part)?;
+                Some((layer, Device::Cpu, dtype))
+            }
+            "token_refiner" => {
+                let (blocks, rest) = rest.split_once('.')?;
+                if blocks != "blocks" {
+                    return None;
+                }
+                let (index, part) = rest.split_once('.')?;
+                let block = self.ends.refiner.get_mut(index.parse::<usize>().ok()?)?;
+                let (layer, dtype) = block.part_mut(part)?;
+                Some((layer, self.device.clone(), dtype))
+            }
+            "video_patch_proj" => Some((&mut self.ends.video_patch, self.device.clone(), DType::F32)),
+            "audio_patch_proj" => Some((&mut self.ends.audio_patch, self.device.clone(), DType::F32)),
+            "condition_proj" => Some((&mut self.ends.condition, self.device.clone(), DType::BF16)),
+            "final_layer" => match rest {
+                "video_out" => Some((&mut self.ends.video_out, self.device.clone(), DType::F32)),
+                "audio_out" => Some((&mut self.ends.audio_out, self.device.clone(), DType::F32)),
+                "adaln_proj.linear" => Some((&mut self.ends.final_adaln.linear, self.device.clone(), DType::F32)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Takes every LoRA off again, as the picture models do.
+    pub fn clear_loras(&mut self) {
+        for block in self.blocks.all_mut() {
+            for layer in [&mut block.attn.qkv, &mut block.attn.out, &mut block.mlp.fc1, &mut block.mlp.fc2, &mut block.adaln.linear] {
+                layer.clear_loras();
+            }
+        }
+        for block in &mut self.ends.refiner {
+            for layer in [&mut block.attn.qkv, &mut block.attn.out, &mut block.mlp.fc1, &mut block.mlp.fc2] {
+                layer.clear_loras();
+            }
+        }
+        let ends = &mut self.ends;
+        for layer in [&mut ends.video_patch, &mut ends.audio_patch, &mut ends.condition, &mut ends.video_out, &mut ends.audio_out, &mut ends.final_adaln.linear] {
+            layer.clear_loras();
+        }
+    }
+
+    /// Adds one LoRA beside the weights, as the picture models do.
+    pub fn add_lora(&mut self, layers: &[lora::Layer], strength: f64) -> Result<()> {
+        for l in layers {
+            let Some((layer, device, dtype)) = self.layer_mut(l.name) else { candle_core::bail!("this model has no {}", l.name) };
+            let change = l.change.to(&device, dtype)?;
+            layer.add_lora(&change, strength)?;
+        }
+        Ok(())
     }
 
     /// `[1, L, 5120]` text states -> `[1, L, HIDDEN]` refined text rows.
