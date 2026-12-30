@@ -6,6 +6,8 @@ Describe the motion in the order it happens, with words of time such as first, t
 
 Name the camera in one short phrase, such as a steady wide shot, a slow push in, a handheld pan or a close-up. Use the one the idea suggests. If it suggests none, use a steady shot that keeps the whole subject in frame.
 
+Unless the idea clearly asks for several shots or a multishot, make the clip one continuous shot: one camera setup from the first moment to the last, with the action flowing through every movement and never cutting to another angle, place or time. Only when the idea asks for several shots or a multishot, divide the paragraph into timed shots, each with its own camera phrase, and let each shot follow on from the one before.
+
 Describe the light and the surfaces, using words that suit THIS idea. Do not give the lighting a proper name, and avoid words like beautiful, premium, masterpiece or 8k.
 
 Describe the sound that fits the scene: the ambient sounds, any music, and what the people say. Write spoken words in double quotes, after the words that say who speaks them. That is the only use of double quotes.
