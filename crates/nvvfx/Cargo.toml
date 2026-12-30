@@ -1,0 +1,10 @@
+[package]
+name = "nvvfx"
+description = "NVIDIA RTX Video Super Resolution, through the Video Effects SDK that Settings downloads"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }

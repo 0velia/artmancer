@@ -16,7 +16,7 @@ ICONS = {
     "SHUFFLE": "shuffle-sharp", "COPY": "copy-sharp", "PASTE": "clipboard-sharp", "CHECK": "check", "INFO": "info-box-sharp", "TRASH": "trash-sharp", "UNDO": "undo-sharp", "FOLDER": "folder-sharp",
     "CLOSE": "close", "MINIMISE": "minus", "MAXIMISE": "square-sharp", "FULL": "scale", "RELOAD": "reload-sharp", "IMAGE": "image-sharp", "WORDS": "text-start-t",
     "BRUSH": "brush-sharp", "ERASER": "eraser", "LASSO": "lasso", "INVERT": "invert-sharp", "REDO": "redo-sharp",
-    "LOCK": "lock-sharp", "UNLOCK": "unlock-sharp",
+    "LOCK": "lock-sharp", "UNLOCK": "unlock-sharp", "PLAY": "play", "PAUSE": "pause", "VOLUME": "volume-2", "MUTE": "volume-x",
     "EYE": "eye", "EYE_OFF": "eye-off", "SCISSORS": "scissors-sharp", "FLIP": "flip-horizontal-2", "PLUS": "plus", "FILE": "file-sharp", "HUMAN": "human",
 }
 

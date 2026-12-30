@@ -31,6 +31,7 @@ mod styles;
 mod tasks;
 mod theme;
 mod update;
+mod video;
 mod viewer;
 mod words;
 mod worker;

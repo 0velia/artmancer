@@ -35,6 +35,8 @@ const LARGEST_TO_UPSCALE: u32 = sizes::MAX_PIXELS / 8 * 9;
 
 pub enum Job {
     Picture(Box<Order>),
+    /// Makes a video with MiniMax H3 from a prompt.
+    Video(Box<VideoOrder>),
     /// Makes a full prompt out of a few words.
     Enhance {
         text_encoder: PathBuf,
@@ -111,6 +113,62 @@ pub struct Order {
     pub upscale: Option<Upscale>,
 }
 
+/// Makes the finished clip larger, with NVIDIA RTX Video Super Resolution.
+#[derive(Clone)]
+pub struct VideoUpscale {
+    pub times: u32,
+    /// The folder with the downloaded NVIDIA VFX libraries.
+    pub dir: PathBuf,
+}
+
+/// A video to make with MiniMax H3.
+#[derive(Clone)]
+pub struct VideoOrder {
+    pub backend: BackendChoice,
+    pub attention_mode: AttentionMode,
+    /// The DiT as image model, the text encoder, and the video VAE.
+    pub files: Files,
+    pub prompt: String,
+    pub width: usize,
+    pub height: usize,
+    /// Frames asked for; the clip has the nearest 17k + 5 at or above it.
+    pub frames: usize,
+    pub steps: usize,
+    pub seed: u64,
+    /// The sound VAE, when it was found; without it the clip is silent.
+    pub audio_vae: Option<PathBuf>,
+    /// The LoRAs to use on the DiT, each with its strength.
+    pub loras: Vec<(PathBuf, f64)>,
+    /// Pictures the clip starts from and ends on, for image-to-video.
+    pub first: Option<PathBuf>,
+    pub last: Option<PathBuf>,
+    /// Makes the clip larger once it is made, on RTX cards.
+    pub upscale: Option<VideoUpscale>,
+}
+
+/// A finished clip, with every RGB frame so that it can play in the window at once.
+pub struct VideoMade {
+    pub frames: Arc<Vec<Vec<u8>>>,
+    pub width: usize,
+    pub height: usize,
+    pub count: usize,
+    /// The first frame as a picture in the gallery, and the clip beside it.
+    pub png: Option<PathBuf>,
+    pub mp4: Option<PathBuf>,
+    pub prompt: String,
+    pub size: Size,
+    pub seed: u64,
+    /// How many seconds the clip took, from Generate until it was there.
+    pub took: u32,
+    /// Whether the clip has a sound track.
+    pub sound: bool,
+    /// Interleaved stereo 16-bit samples at 32 kHz, for playing in the app.
+    pub audio: Option<Arc<Vec<i16>>>,
+    pub error: Option<String>,
+    /// Something to tell the user, such as why the clip was not upscaled.
+    pub remark: Option<String>,
+}
+
 pub enum News {
     /// This file has more in it now.
     RefMod,
@@ -125,6 +183,8 @@ pub enum News {
     /// `remark` is for the user.
     /// `before` is what an upscaled picture was made from.
     Done { image: egui::ColorImage, before: Option<Arc<egui::ColorImage>>, size: Size, prompt: String, remark: Option<String>, file: Result<PathBuf, String> },
+    /// A video was made.
+    Video(Box<VideoMade>),
     /// The better prompt so far, and whether it is finished.
     Prompt(String, bool),
     Stopped,
@@ -167,6 +227,7 @@ impl Worker {
             for job in inbox {
                 let (made, what) = match job {
                     Job::Picture(order) => (make(&mut model, &mut upscaler, read.take(), *order, &stopped, &tell), "The image could not be made"),
+                    Job::Video(order) => (make_video(&mut model, *order, &stopped, &tell), "The video could not be made"),
                     Job::Enhance { text_encoder, task, words, idea, avoid, more, reference, seed } => {
                         let mut write = || enhance(&text_encoder, &mut read, task.as_deref(), words, &idea, &avoid, &more, reference.clone(), seed, &stopped, &tell);
                         let mut made = write();
@@ -291,7 +352,7 @@ pub struct BackendStatus {
     pub vulkan_available: bool,
 }
 
-const CUDA_FAMILIES: [Family; 6] = [Family::Krea2, Family::ZImage, Family::Qwen21, Family::Moss, Family::Klein4, Family::Klein9];
+const CUDA_FAMILIES: [Family; 7] = [Family::Krea2, Family::ZImage, Family::Qwen21, Family::Moss, Family::Klein4, Family::Klein9, Family::MiniMaxH3];
 const VULKAN_FAMILIES: [Family; 7] = [
     Family::ZImage,
     Family::Klein4,
@@ -1317,6 +1378,13 @@ struct PictureRequest<'a> {
     read: Option<ReadPrompt>,
 }
 
+/// MiniMax H3 with its DiT kept in main memory between clips.
+struct H3Video {
+    engine: minimax_h3::pipeline::Engine,
+    files: Files,
+    audio_vae: Option<PathBuf>,
+}
+
 /// The image model in main memory, one at a time.
 enum Model {
     Krea2(Box<Krea2>),
@@ -1324,6 +1392,7 @@ enum Model {
     Qwen21(Box<QwenImage21>),
     ZImage(Box<ZImagePipeline>),
     Klein(Box<KleinPipeline>),
+    H3(Box<H3Video>),
     #[cfg(feature = "vulkan")]
     SdVulkan(Box<crate::sd_ffi::SdVulkanModel>),
 }
@@ -1366,6 +1435,7 @@ impl Model {
             Family::ZImage => Model::ZImage(Box::new(ZImagePipeline::load(files.clone(), device, tell)?)),
             Family::Klein4 | Family::Klein9 => Model::Klein(Box::new(KleinPipeline::load(files.clone(), device, tell)?)),
             Family::QwenEdit2511 => return Err(BackendError::Unsupported("Qwen Image Edit 2511 is only supported on Vulkan backend")),
+            Family::MiniMaxH3 => unreachable!("video jobs do not load through the image model"),
         })
     }
 
@@ -1376,6 +1446,7 @@ impl Model {
             Model::Qwen21(q) => q.files(),
             Model::ZImage(z) => z.files(),
             Model::Klein(k) => k.files(),
+            Model::H3(h) => &h.files,
             #[cfg(feature = "vulkan")]
             Model::SdVulkan(s) => s.files(),
         }
@@ -1388,6 +1459,7 @@ impl Model {
             Model::Qwen21(q) => q.resident(),
             Model::ZImage(z) => z.resident(),
             Model::Klein(k) => k.resident(),
+            Model::H3(_) => 0,
             #[cfg(feature = "vulkan")]
             Model::SdVulkan(_) => 0,
         }
@@ -1411,6 +1483,9 @@ impl Model {
         // The same words either way, never both.
         let negative = if req.vsf > 0.0 { String::new() } else { req.negative.to_string() };
         let against = |scale| if req.vsf > 0.0 { words::against(req.negative, req.vsf * scale) } else { Vec::new() };
+        if matches!(self, Model::H3(_)) {
+            return Err(BackendError::Unsupported("MiniMax H3 makes videos, not pictures"));
+        }
         Ok(match self {
             Model::Krea2(k) => {
                 k.set_loras(req.loras)?;
@@ -1440,6 +1515,7 @@ impl Model {
                 z.set_variety(req.variety);
                 z.picture(prompt, redo, w, h, steps, guidance, seed, report, show)?
             }
+            Model::H3(_) => unreachable!("returned above"),
             Model::Klein(k) => {
                 k.set_loras(req.loras)?;
                 k.set_unwanted(negative);
@@ -1524,6 +1600,188 @@ fn keep_reading(q: &QwenImage21, mut album: Album, pictures: &[ToEdit], file: &P
     }
     album.save(file)?;
     Ok(true)
+}
+
+/// A picture for a video to start or end on, cropped to the clip's shape and resized to its size.
+fn video_keyframe(path: &Path, width: usize, height: usize) -> Result<Vec<u8>, BackendError> {
+    let rgb = crate::gallery::open(path).map_err(BackendError::msg)?.to_rgb8();
+    let (w, h) = rgb.dimensions();
+    let target = width as f32 / height as f32;
+    let (cw, ch) = if w as f32 / h as f32 > target {
+        (((h as f32) * target) as u32, h)
+    } else {
+        (w, ((w as f32) / target) as u32)
+    };
+    let (cw, ch) = (cw.clamp(1, w), ch.clamp(1, h));
+    let cropped = image::imageops::crop_imm(&rgb, (w - cw) / 2, (h - ch) / 2, cw, ch).to_image();
+    let fitted = image::imageops::resize(&cropped, width as u32, height as u32, image::imageops::FilterType::CatmullRom);
+    Ok(fitted.into_raw())
+}
+
+/// Upscales every frame of a clip with NVIDIA RTX Video Super Resolution. `Ok(None)` when
+/// the user stopped it; the frames are then as they were.
+fn upscale_frames(
+    frames: &mut Vec<Vec<u8>>,
+    width: usize,
+    height: usize,
+    up: &VideoUpscale,
+    stop: &AtomicBool,
+    tell: &dyn Fn(News),
+) -> Result<Option<(usize, usize)>, String> {
+    let (out_width, out_height) = (width * up.times as usize, height * up.times as usize);
+    if stop.load(Ordering::Relaxed) {
+        return Ok(None);
+    }
+    tell(News::Upscaling(0.0));
+    let mut vsr = nvvfx::Vsr::new(&up.dir, width, height, out_width, out_height, nvvfx::Quality::Ultra)?;
+    let mut larger = Vec::with_capacity(frames.len());
+    for (i, frame) in frames.iter().enumerate() {
+        if stop.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+        larger.push(vsr.frame(frame)?.to_vec());
+        tell(News::Upscaling((i + 1) as f32 / frames.len() as f32));
+    }
+    *frames = larger;
+    Ok(Some((out_width, out_height)))
+}
+
+fn make_video(model: &mut Option<Model>, order: VideoOrder, stop: &AtomicBool, tell: &dyn Fn(News)) -> Result<News, BackendError> {
+    let VideoOrder { backend: backend_choice, attention_mode, files, prompt, width, height, frames, steps, seed, audio_vae, loras, first, last, upscale } = order;
+    let start = Instant::now();
+    let time = |what: &str| log(&format!("{:7.1}s {what}", start.elapsed().as_secs_f32()));
+    log(&format!(
+        "\nvideo {width} x {height}, {frames} frames asked, {steps} steps, seed {seed}{}{}{}{}",
+        if first.is_some() { ", from a first frame" } else { "" },
+        if last.is_some() { ", to a last frame" } else { "" },
+        if audio_vae.is_some() { ", with sound" } else { ", silent" },
+        match &upscale {
+            Some(up) => format!(", upscaled {} times afterwards with RTX Video Super Resolution", up.times),
+            None => String::new(),
+        },
+    ));
+    for (path, strength) in &loras {
+        log(&format!("LoRA {} at {strength}", path.display()));
+    }
+    let backend = BackendDevice::open(resolve_backend(backend_choice)?)?;
+    let device = match backend.kind() {
+        BackendKind::Cuda => backend.as_cuda()?,
+        _ => return Err(BackendError::Unsupported("MiniMax H3 needs an NVIDIA graphics card (CUDA)")),
+    };
+    let _ = attention_mode;
+    let first_rgb = first.as_deref().map(|p| video_keyframe(p, width, height)).transpose()?;
+    let last_rgb = last.as_deref().map(|p| video_keyframe(p, width, height)).transpose()?;
+    let needs_reload = !matches!(model, Some(Model::H3(h)) if h.files == files && h.audio_vae == audio_vae);
+    if needs_reload {
+        *model = None; // give its memory back before the next one comes in
+        tell(News::Loading("the model", 0.0));
+        for f in [&files.image_model, &files.text_encoder[0], &files.decoder] {
+            log(&format!("{} ({:.1} GB)", f.display(), f.metadata().map_or(0.0, |m| m.len() as f64 / 1e9)));
+        }
+        let engine = minimax_h3::pipeline::Engine::new(&files.text_encoder[0], &files.image_model, &files.decoder, audio_vae.as_deref(), device, 8);
+        *model = Some(Model::H3(Box::new(H3Video { engine, files: files.clone(), audio_vae: audio_vae.clone() })));
+        tell(News::ModelLoaded(Some(models::name(&files.image_model))));
+        time("video model ready");
+    }
+    let Some(Model::H3(h3)) = model.as_mut() else { unreachable!("loaded above") };
+    h3.engine.set_loras(&loras).map_err(BackendError::Candle)?;
+    let request = minimax_h3::pipeline::Request {
+        prompt: &prompt,
+        width,
+        height,
+        frames,
+        steps,
+        seed,
+        first: first_rgb.as_deref(),
+        last: last_rgb.as_deref(),
+    };
+    let clip = h3
+        .engine
+        .generate(
+            &request,
+            |phase| match phase {
+                minimax_h3::pipeline::Phase::Loading(what, part) => tell(News::Loading(what, part)),
+                minimax_h3::pipeline::Phase::Step { done, .. } => tell(News::Progress(Progress::Step(done))),
+            },
+            || stop.load(Ordering::Relaxed),
+        )
+        .map_err(|e| {
+            krea2::laps::take_notes().iter().for_each(|n| log(&format!("         {n}")));
+            BackendError::Candle(e)
+        })?;
+    let Some(clip) = clip else {
+        time("stopped");
+        return Ok(News::Stopped);
+    };
+    time(&format!("video done, {} frames{}", clip.frames.len(), if clip.audio.is_some() { ", with sound" } else { "" }));
+    let count = clip.frames.len();
+    if count == 0 {
+        return Err(BackendError::msg("The video came out with no pictures. Please try again"));
+    }
+    let (mut frames, mut out_width, mut out_height) = (clip.frames, clip.width, clip.height);
+    let mut upscale_note = String::new();
+    let mut remark = None;
+    if let Some(up) = upscale {
+        // The RTX upscaler needs the card, so H3 lets go of it first.
+        *model = None;
+        tell(News::ModelLoaded(None));
+        time("video model unloaded, the RTX upscaler goes in");
+        log(&format!("upscaling {width} x {height} by {} with RTX Video Super Resolution", up.times));
+        match upscale_frames(&mut frames, width, height, &up, stop, tell) {
+            Ok(Some((w, h))) => {
+                out_width = w;
+                out_height = h;
+                upscale_note = format!(", upscaled {} times with RTX Video Super Resolution", up.times);
+                time(&format!("upscaled to {w} x {h}"));
+            }
+            Ok(None) => {
+                time("upscaling stopped");
+                remark = Some("Not upscaled, this is the clip in its normal size. You stopped it.".into());
+            }
+            Err(e) => {
+                time("upscaling failed");
+                log(&format!("upscaling failed: {e}"));
+                remark = Some(format!("Not upscaled, this is the clip in its normal size. {e}"));
+            }
+        }
+    }
+    let took = start.elapsed().as_secs_f32().round() as u32;
+    let size = Size { w: out_width as u32, h: out_height as u32 };
+    let lora_settings: String = loras.iter().map(|(path, strength)| format!(", LoRA {} at {strength}", models::name(path))).collect();
+    let settings = format!(
+        "seed {seed}, {out_width} x {out_height}, {count} frames, {steps} steps, model {}, took {took} s{upscale_note}{lora_settings}",
+        models::name(&files.image_model)
+    );
+    // The sound is kept as H3 made it, with no loudness change.
+    let audio = clip.audio.map(Arc::new);
+    let sound = audio.as_deref().map(|samples| minimax_h3::mp4::Sound { samples: samples.as_slice(), sample_rate: 32_000, channels: 2 });
+    let has_sound = sound.is_some();
+    let (png, mp4, error) = match store::save_picture(&frames[0], size.w, size.h, &prompt, &settings, "") {
+        Ok(png) => {
+            let mp4 = png.with_extension("mp4");
+            match minimax_h3::mp4::write_clip(&mp4, out_width, out_height, &frames, sound) {
+                Ok(()) => (Some(png), Some(mp4), None),
+                Err(e) => (Some(png), None, Some(format!("The video could not be saved: {e}"))),
+            }
+        }
+        Err(e) => (None, None, Some(format!("The video could not be saved: {e}"))),
+    };
+    Ok(News::Video(Box::new(VideoMade {
+        frames: Arc::new(frames),
+        width: out_width,
+        height: out_height,
+        count,
+        png,
+        mp4,
+        prompt,
+        size,
+        seed,
+        took,
+        sound: has_sound,
+        audio,
+        error,
+        remark,
+    })))
 }
 
 fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPrompt>, order: Order, stop: &AtomicBool, tell: &dyn Fn(News)) -> Result<News, BackendError> {
@@ -1901,7 +2159,12 @@ mod tests {
         let cuda = backend_capabilities(BackendKind::Cuda);
         assert!(cuda.available);
         assert_eq!(cuda.name, "cuda");
-        assert_eq!(cuda.families, &[Family::Krea2, Family::ZImage, Family::Qwen21, Family::Moss, Family::Klein4, Family::Klein9]);
+        assert_eq!(
+            cuda.families,
+            &[Family::Krea2, Family::ZImage, Family::Qwen21, Family::Moss, Family::Klein4, Family::Klein9, Family::MiniMaxH3]
+        );
+        assert!(family_supports_lora(BackendKind::Cuda, Family::MiniMaxH3));
+        assert!(!family_supports_edit(BackendKind::Cuda, Family::MiniMaxH3));
         assert!(cuda.loras && cuda.edit && cuda.enhance && cuda.upscale && cuda.variety && cuda.progress && cuda.cancel);
 
         let vulkan = backend_capabilities(BackendKind::Vulkan);
@@ -2381,5 +2644,37 @@ mod tests {
             }
             other => panic!("expected Reject for simulated commit shortage, got {other:?}"),
         }
+    }
+
+    #[test]
+    #[ignore = "needs an RTX card and the downloaded runtime in models/nvidia_vfx"]
+    fn upscales_the_frames_of_a_clip_with_rtx_video_super_resolution() {
+        let models = std::env::var_os("ARTMANCER_MODELS")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"E:\artmancer\target\release\models"));
+        let dir = nvvfx::runtime_dir(&models);
+        let (w, h) = (832usize, 480usize);
+        let frame: Vec<u8> = (0..w * h * 3).map(|i| (((i / 3) % w) * 255 / w) as u8).collect();
+        let mut frames = vec![frame.clone(), frame.clone(), frame];
+        let seen = std::cell::RefCell::new(Vec::new());
+        let stop = AtomicBool::new(false);
+        let tell = |n: News| {
+            if let News::Upscaling(p) = n {
+                seen.borrow_mut().push(p);
+            }
+        };
+        let up = VideoUpscale { times: 2, dir };
+        let made = upscale_frames(&mut frames, w, h, &up, &stop, &tell).unwrap();
+        assert_eq!(made, Some((w * 2, h * 2)));
+        assert_eq!(frames.len(), 3);
+        assert!(frames.iter().all(|f| f.len() == w * 2 * h * 2 * 3));
+        let progress = seen.into_inner();
+        assert_eq!(progress.first(), Some(&0.0));
+        assert!(progress.last().is_some_and(|p| (*p - 1.0).abs() < 1e-6));
+        // Stopping keeps the frames as they were.
+        let mut frames = vec![vec![7u8; w * h * 3]];
+        let stop = AtomicBool::new(true);
+        assert_eq!(upscale_frames(&mut frames, w, h, &up, &stop, &|_| {}).unwrap(), None);
+        assert_eq!(frames[0][0], 7);
     }
 }

@@ -265,6 +265,8 @@ pub struct Settings {
     pub task: Option<String>,
     /// The name of the instructions in use, or the usual ones.
     pub instructions: Option<String>,
+    /// The instructions for a video prompt, when they are changed from the built-in ones.
+    pub video_instruction: Option<String>,
     /// How much it writes with the built-in ones.
     pub length: Length,
     /// Every picture is made larger after it is made.
@@ -315,9 +317,23 @@ pub struct Settings {
     pub klein_style_strength: Option<f64>,
     pub qwen_edit2511_loras: Vec<(PathBuf, f64)>,
     pub qwen_edit2511_upscale: bool,
+    /// MiniMax H3 has no LoRA support yet; the lists stay empty.
+    pub h3_loras: Vec<(PathBuf, f64)>,
+    /// Videos are made larger after MiniMax H3 is done, with RTX Video Super Resolution.
+    pub h3_upscale: bool,
+    /// How many times as large, from 2 to 4, or 0 before the first choice.
+    pub h3_upscale_times: Option<u32>,
+    /// How loud video clips play, from 0 to 1, and whether their sound is muted. Left where
+    /// the user last put them, for the next clip and the next start.
+    pub video_volume: Option<f32>,
+    pub video_muted: bool,
+    /// Length of the next MiniMax H3 clip, in the frames the model makes.
+    pub h3_frames: Option<usize>,
+    /// The size last asked for when MiniMax H3 was the chosen model.
+    pub h3_size: Option<(u32, u32)>,
     /// Width and height of the window when it was closed.
     pub window: Option<[f32; 2]>,
-    /// Width and height of the last picture.
+    /// Width and height of the last size chosen for pictures.
     pub size: Option<(u32, u32)>,
 }
 
@@ -329,7 +345,7 @@ impl Settings {
         if let Some(f) = s.other_models.take() {
             s.folders.entry(Part::ImageModel).or_insert(f);
         }
-        for loras in [&mut s.loras, &mut s.moss_loras, &mut s.qwen21_loras, &mut s.zimage_loras, &mut s.klein4_loras, &mut s.klein9_loras] {
+        for loras in [&mut s.loras, &mut s.moss_loras, &mut s.qwen21_loras, &mut s.zimage_loras, &mut s.klein4_loras, &mut s.klein9_loras, &mut s.h3_loras] {
             loras.retain(|(f, _)| f.is_file());
         }
         if std::mem::take(&mut s.moss) {

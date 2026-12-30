@@ -39,9 +39,13 @@ $licences = @{
     "crates\flash\cutlass-LICENSE.txt"                     = "CUTLASS"
     "crates\seedvr2\LICENSE"                               = "SeedVR2"
     "crates\kandinsky\LICENSE"                             = "Kandinsky-ImageSR"
+    "crates\nvvfx\assets\vfx-sdk-THIRD_PARTY.txt"          = "NVIDIA-VideoEffectsSDK-THIRD_PARTY"
     "crates\krea2\assets\pixaroma-LICENSE.txt"             = "ComfyUI-Pixaroma"
     "crates\krea2\assets\diffusers-LICENSE.txt"            = "Diffusers"
     "crates\krea2\assets\krea2t-enhancer-LICENSE.txt"      = "Krea2T-Enhancer"
+    "crates\minimax_h3\assets\fdk-aac-rs-LICENSE.txt"      = "fdk-aac-rs"
+    "crates\minimax_h3\assets\fdk-aac-NOTICE.txt"          = "Fraunhofer-FDK-AAC"
+    "crates\minimax_h3\assets\openh264-LICENSE.txt"        = "OpenH264"
     "crates\character\character-architect-LICENSE.txt"     = "ComfyUI-CharacterArchitect"
     "docs\rust-packages-licences.txt"                      = "Rust-packages"
 }

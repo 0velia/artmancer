@@ -122,6 +122,13 @@ impl Gallery {
         self.show(0);
     }
 
+    /// How long the picture just added took, when it is not written in its settings yet.
+    pub fn set_took(&mut self, took: u32) {
+        if let Some(p) = self.pictures.first_mut() {
+            p.took = Some(took);
+        }
+    }
+
     pub fn show(&mut self, i: usize) {
         self.shown = Some(i);
         // One large picture on the graphics card is enough: the model needs the rest.

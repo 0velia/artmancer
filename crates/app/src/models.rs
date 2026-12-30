@@ -54,10 +54,12 @@ pub enum Family {
     Klein9,
     /// Qwen Image Edit 2511 (1.0), Vulkan backend.
     QwenEdit2511,
+    /// MiniMax H3: short videos from words.
+    MiniMaxH3,
 }
 
 impl Family {
-    pub const ALL: [Self; 7] = [Family::Krea2, Family::ZImage, Family::Qwen21, Family::Moss, Family::Klein4, Family::Klein9, Family::QwenEdit2511];
+    pub const ALL: [Self; 8] = [Family::Krea2, Family::ZImage, Family::Qwen21, Family::Moss, Family::Klein4, Family::Klein9, Family::QwenEdit2511, Family::MiniMaxH3];
 
     /// For those who do not know which one to take.
     pub fn good_at(self) -> &'static str {
@@ -69,6 +71,7 @@ impl Family {
             Family::Klein4 => "For weaker graphics cards. Fine for simple edits, not for text",
             Family::Klein9 => "Better than the 4B, and quick. Fine for simple edits, not for text",
             Family::QwenEdit2511 => "Image editing and text-to-image (Qwen Image Edit 2511)",
+            Family::MiniMaxH3 => "Videos from words. Slow, and needs a strong graphics card",
         }
     }
 
@@ -81,6 +84,7 @@ impl Family {
             Family::Klein4 => [Part::Klein4, Part::ZImageText, Part::MossDecoder],
             Family::Klein9 => [Part::Klein9, Part::Klein9Text, Part::MossDecoder],
             Family::QwenEdit2511 => [Part::QwenEdit2511, Part::QwenEdit2511Text, Part::Decoder],
+            Family::MiniMaxH3 => [Part::H3, Part::H3Text, Part::H3Vae],
         }
     }
 
@@ -93,6 +97,7 @@ impl Family {
             Family::Klein4 => Part::Klein4Lora,
             Family::Klein9 => Part::Klein9Lora,
             Family::QwenEdit2511 => Part::QwenEdit2511Lora,
+            Family::MiniMaxH3 => Part::H3Lora,
         }
     }
 
@@ -113,6 +118,7 @@ impl Family {
             Family::Moss | Family::ZImage => "Remix",
             Family::Qwen21 | Family::Klein4 | Family::Klein9 => "Edit, RefMods, Remix",
             Family::QwenEdit2511 => "Edit",
+            Family::MiniMaxH3 => "",
         }
     }
 
@@ -141,7 +147,11 @@ impl Family {
 
     /// How many pictures it can use at once.
     pub fn most_pictures(self) -> usize {
-        if self == Family::Krea2 { 2 } else { 10 }
+        match self {
+            Family::Krea2 => 2,
+            Family::MiniMaxH3 => 1,
+            _ => 10,
+        }
     }
 
     /// Steps, and how hard to steer, for these files: what is made to be quick needs few
@@ -160,6 +170,8 @@ impl Family {
                 }
             }
             Family::QwenEdit2511 => (files.filter_map(quick).min().unwrap_or(4), 1.0),
+            // The turbo LoRA is not used, so it always takes the full 20 steps.
+            Family::MiniMaxH3 => (minimax_h3::pipeline::STEPS, 1.0),
             Family::ZImage => {
                 let files: Vec<&Path> = files.collect();
                 let few = files.iter().filter_map(|f| quick(f)).min();
@@ -236,7 +248,7 @@ pub fn quick(file: &Path) -> Option<usize> {
 }
 
 /// Each kind, what to call it, and which file is meant.
-pub const KINDS: [(Part, &str, &str); 28] = [
+pub const KINDS: [(Part, &str, &str); 33] = [
     (Part::ImageModel, "Krea 2 model", "Krea 2 Turbo"),
     (Part::TextEncoder, "Krea 2 text encoder", "Qwen3-VL 4B"),
     (Part::Decoder, "Krea 2 VAE", "Qwen Image VAE"),
@@ -265,6 +277,11 @@ pub const KINDS: [(Part, &str, &str); 28] = [
     (Part::QwenEdit2511, "Qwen Image Edit 2511 model", "Qwen Image Edit 2511"),
     (Part::QwenEdit2511Text, "Qwen Image Edit 2511 text encoder", "Qwen2.5-VL 7B"),
     (Part::QwenEdit2511Lora, "Qwen Image Edit 2511 LoRA", "LoRAs for Qwen Image Edit 2511"),
+    (Part::H3, "MiniMax H3 model", "MiniMax H3 DiT"),
+    (Part::H3Text, "MiniMax H3 text encoder", "Qwen3-VL 32B"),
+    (Part::H3Vae, "MiniMax H3 video VAE", "For MiniMax H3"),
+    (Part::H3AudioVae, "MiniMax H3 audio VAE", "For the sound of MiniMax H3"),
+    (Part::H3Lora, "MiniMax H3 LoRA", "LoRAs for MiniMax H3"),
 ];
 
 /// Whether this SeedVR2 is the sharp one, which is made for drawings with clear lines.
@@ -282,7 +299,7 @@ pub struct Known {
     files: HashMap<PathBuf, (u64, u64, Option<Part>)>,
 }
 
-const KNOWN_KINDS: u32 = 10;
+const KNOWN_KINDS: u32 = 13;
 
 impl Default for Known {
     fn default() -> Self {

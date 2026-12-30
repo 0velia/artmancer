@@ -33,7 +33,7 @@ const OTHERS: [(&str, &str); 8] = [
 ];
 const PREFIXES: [&str; 6] = ["base_model.model.", "model.diffusion_model.", "diffusion_model.", "transformer.", "lora_unet_", "lycoris_"];
 
-/// Which image model a LoRA changes.
+/// Which model a LoRA changes. MiniMax-H3 makes videos; the others make pictures.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Family {
     Krea2,
@@ -42,6 +42,7 @@ pub enum Family {
     ZImage,
     Klein4,
     Klein9,
+    MiniMaxH3,
 }
 
 type Names = HashMap<String, String>;
@@ -207,6 +208,101 @@ fn klein_of(all: &[(String, Vec<usize>)]) -> Option<Family> {
     })
 }
 
+/// A layer of MiniMax-H3 a LoRA can change: the name the checkpoint gives it, and how a tensor
+/// that names it goes onto it. diffusers splits `qkv_proj` into `to_q`, `to_k` and `to_v`, and
+/// writes the value half of `fc1` first; both are put the checkpoint's way here.
+#[derive(Clone, Copy)]
+struct H3Target {
+    name: &'static str,
+    /// Which third of `qkv_proj` the tensor is for.
+    part: Option<usize>,
+    /// Whether the two halves of the rows go the other way round.
+    swap: bool,
+}
+
+fn h3_add(names: &mut HashMap<String, H3Target>, key: String, target: String, part: Option<usize>, swap: bool) {
+    names.insert(flat(&key), H3Target { name: Box::leak(target.into_boxed_str()), part, swap });
+}
+
+/// One block of MiniMax-H3: the checkpoint's names and those of diffusers.
+fn h3_block(names: &mut HashMap<String, H3Target>, native: &str, diff: &str) {
+    for (part, target) in [("attn.qkv_proj", "attn.qkv_proj"), ("attn.out_proj", "attn.out_proj"), ("mlp.fc1", "mlp.fc1"), ("mlp.fc2", "mlp.fc2")] {
+        h3_add(names, format!("{native}.{part}"), format!("{native}.{target}"), None, false);
+    }
+    for (part, index) in [("to_q", 0usize), ("to_k", 1), ("to_v", 2)] {
+        h3_add(names, format!("{diff}.attn.{part}"), format!("{native}.attn.qkv_proj"), Some(index), false);
+    }
+    for out in ["to_out.0", "to_out"] {
+        h3_add(names, format!("{diff}.attn.{out}"), format!("{native}.attn.out_proj"), None, false);
+    }
+    h3_add(names, format!("{diff}.ff.net.0.proj"), format!("{native}.mlp.fc1"), None, true);
+    h3_add(names, format!("{diff}.ff.net.2"), format!("{native}.mlp.fc2"), None, false);
+}
+
+/// Every layer of MiniMax-H3 that a LoRA can change, by its flattened name in the LoRA file.
+fn h3_names() -> &'static HashMap<String, H3Target> {
+    static NAMES: OnceLock<HashMap<String, H3Target>> = OnceLock::new();
+    NAMES.get_or_init(|| {
+        let mut names = HashMap::new();
+        for i in 0..50 {
+            let (native, diff) = (format!("blocks.{i}"), format!("transformer_blocks.{i}"));
+            h3_block(&mut names, &native, &diff);
+            h3_add(&mut names, format!("{native}.adaln_proj.linear"), format!("{native}.adaln_proj.linear"), None, false);
+            h3_add(&mut names, format!("{diff}.adaln_proj.linear"), format!("{native}.adaln_proj.linear"), None, false);
+        }
+        for i in 0..2 {
+            h3_block(&mut names, &format!("token_refiner.blocks.{i}"), &format!("token_refiner.refiner_blocks.{i}"));
+        }
+        for (native, diff) in [
+            ("video_patch_proj", "proj_in"),
+            ("audio_patch_proj", "audio_proj_in"),
+            ("condition_proj", "context_embedder"),
+            ("final_layer.video_out", "proj_out"),
+            ("final_layer.audio_out", "audio_proj_out"),
+            ("final_layer.adaln_proj.linear", "norm_out.linear"),
+        ] {
+            h3_add(&mut names, native.into(), native.into(), None, false);
+            h3_add(&mut names, diff.into(), native.into(), None, false);
+        }
+        names
+    })
+}
+
+/// Whether diffusers gives this layer of MiniMax-H3 a name that a picture model uses too.
+fn h3_shared(name: &str) -> bool {
+    let attention = ["attn_to_q", "attn_to_k", "attn_to_v", "attn_to_out", "attn_to_out_0"];
+    (name.starts_with("transformer_blocks_") && attention.iter().any(|e| name.ends_with(e)))
+        || matches!(name, "context_embedder" | "norm_out_linear" | "proj_out")
+}
+
+/// Whether these tensors are a LoRA for MiniMax-H3. Names that diffusers shares with picture
+/// models count only when their shapes are MiniMax-H3's.
+fn is_h3(tensors: &[(String, Vec<usize>)]) -> bool {
+    tensors.iter().any(|(tensor, shape)| {
+        let Some((name, kind)) = place(tensor) else { return false };
+        if !h3_names().contains_key(&name) {
+            return false;
+        }
+        if !h3_shared(&name) {
+            return true;
+        }
+        let down = if kind == "down" { shape.last().copied() } else { None };
+        let up = if kind == "up" { shape.first().copied() } else { None };
+        if name.starts_with("transformer_blocks_") && (name.ends_with("attn_to_q") || name.ends_with("attn_to_k") || name.ends_with("attn_to_v")) {
+            down == Some(5376) || up == Some(7168)
+        } else if name.starts_with("transformer_blocks_") {
+            down == Some(7168) || up == Some(5376)
+        } else if name == "norm_out_linear" {
+            matches!(down, Some(2688 | 8)) || up == Some(10752)
+        } else if name == "proj_out" {
+            down == Some(5376) || up == Some(96)
+        } else {
+            // context_embedder
+            down == Some(5120) || up == Some(5376)
+        }
+    })
+}
+
 fn names(family: Family) -> &'static Names {
     match family {
         Family::Krea2 => krea_names(),
@@ -220,6 +316,10 @@ fn names(family: Family) -> &'static Names {
         Family::Klein9 => {
             static NAMES: OnceLock<Names> = OnceLock::new();
             NAMES.get_or_init(|| klein_names(8, 24))
+        }
+        Family::MiniMaxH3 => {
+            static NAMES: OnceLock<Names> = OnceLock::new();
+            NAMES.get_or_init(Names::new)
         }
     }
 }
@@ -256,6 +356,9 @@ pub fn family_of(tensors: impl Iterator<Item = (String, Vec<usize>)>) -> Option<
     let tensors: Vec<(String, Vec<usize>)> = tensors.filter(|(n, _)| place(n).is_some()).collect();
     if tensors.iter().any(|(n, _)| place(n).is_some_and(|(name, _)| like_flux(&name))) {
         return klein_of(&tensors);
+    }
+    if is_h3(&tensors) {
+        return Some(Family::MiniMaxH3);
     }
     let (mut shared, mut foreign) = (false, false);
     for (tensor, shape) in tensors {
@@ -299,6 +402,9 @@ pub fn read(mut w: Weights) -> Result<Vec<Layer>> {
     let Some(family) = family_of(all.iter().filter_map(|n| Some((n.clone(), w.shape(n)?)))) else {
         candle_core::bail!("this LoRA is for a model that the app does not know")
     };
+    if family == Family::MiniMaxH3 {
+        return read_h3(&mut w, &all);
+    }
     let mut layers: BTreeMap<&'static str, BTreeMap<&'static str, Tensor>> = BTreeMap::new();
     for tensor in &all {
         let Some((name, kind)) = place(tensor).and_then(|(name, kind)| Some((names(family).get(&name)?.as_str(), kind))) else {
@@ -343,6 +449,65 @@ pub fn read(mut w: Weights) -> Result<Vec<Layer>> {
         .collect()
 }
 
+/// Reads a MiniMax-H3 LoRA. The names of the checkpoint's own tree are used as they are;
+/// diffusers' names are turned into them: `to_q`, `to_k` and `to_v` go into the rows of
+/// `qkv_proj` that are theirs, and `ff.net.0.proj` has its halves swapped, as diffusers
+/// writes the value first.
+fn read_h3(w: &mut Weights, all: &[String]) -> Result<Vec<Layer>> {
+    struct Group {
+        target: H3Target,
+        down: Option<Tensor>,
+        up: Option<Tensor>,
+        alpha: Option<f32>,
+    }
+    let mut groups: BTreeMap<String, Group> = BTreeMap::new();
+    for tensor in all {
+        let Some((base, kind)) = place(tensor) else { candle_core::bail!("this LoRA has a part the app does not know: {tensor}") };
+        let Some(&target) = h3_names().get(&base) else { candle_core::bail!("this LoRA has a part the app does not know: {tensor}") };
+        let group = groups.entry(base).or_insert(Group { target, down: None, up: None, alpha: None });
+        let twice = match kind {
+            "down" => group.down.replace(w.take(tensor, DType::F32)?).is_some(),
+            "up" => group.up.replace(w.take(tensor, DType::F32)?).is_some(),
+            "alpha" => group.alpha.replace(w.take(tensor, DType::F32)?.flatten_all()?.get(0)?.to_scalar::<f32>()?).is_some(),
+            _ => candle_core::bail!("this LoRA has a part the app does not know: {tensor}"),
+        };
+        if twice {
+            candle_core::bail!("this LoRA names {tensor} twice")
+        }
+    }
+    let mut layers = Vec::with_capacity(groups.len());
+    for (base, Group { target, down, up, alpha }) in groups {
+        let (Some(down), Some(up)) = (down, up) else { candle_core::bail!("this LoRA has only part of {base}") };
+        let rank = down.dim(0)?;
+        if up.dim(1)? != rank {
+            candle_core::bail!("the two halves of {base} do not fit: {:?} and {:?}", down.shape(), up.shape())
+        }
+        // A huge alpha is a sign for "already included".
+        let scale = match alpha {
+            Some(a) if a < 1e6 => a as f64 / rank as f64,
+            _ => 1.0,
+        };
+        let change = match (target.swap, Change::Product { down, up }) {
+            (true, Change::Product { down, up }) => {
+                let rows = up.dim(0)?;
+                if rows % 2 != 0 {
+                    candle_core::bail!("this LoRA has {rows} rows for {base}, which cannot be split in two")
+                }
+                let half = rows / 2;
+                Change::Product { down, up: Tensor::cat(&[up.narrow(0, half, half)?, up.narrow(0, 0, half)?], 0)? }
+            }
+            (false, change) => change,
+            (true, other) => other,
+        };
+        let change = match target.part {
+            Some(part) => change.within(part, 3)?,
+            None => change,
+        };
+        layers.push(Layer { name: target.name, change: change.times(scale)? });
+    }
+    Ok(layers)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -363,6 +528,138 @@ mod tests {
         assert_eq!(family(&[("transformer_blocks.0.attn.add_q_proj", 3072, 3072), ("transformer_blocks.0.img_mlp.net.2", 12288, 3072)]), None);
         let lokr = [("lora_unet_single_blocks_3_linear1.lokr_w1", vec![4, 4]), ("lora_unet_single_blocks_3_linear1.lokr_w2_a", vec![9 * 1024, 8]), ("lora_unet_single_blocks_3_linear1.lokr_w2_b", vec![8, 1024])];
         assert_eq!(family_of(lokr.into_iter().map(|(n, s)| (n.to_string(), s))), Some(Family::Klein9));
+    }
+
+    #[test]
+    fn h3_diffusers_names_go_into_the_checkpoint_layers() -> Result<()> {
+        use candle_core::{Device, Tensor};
+        let mut map: HashMap<String, Tensor> = HashMap::new();
+        let ones = |shape: (usize, usize)| Tensor::ones(shape, DType::F32, &Device::Cpu);
+        for kind in ["to_q", "to_k", "to_v"] {
+            let base = format!("transformer.transformer_blocks.3.attn.{kind}");
+            map.insert(format!("{base}.lora_A.weight"), ones((2, 5376))?);
+            map.insert(format!("{base}.lora_B.weight"), ones((7168, 2))?);
+            map.insert(format!("{base}.alpha"), Tensor::new(2f32, &Device::Cpu)?);
+        }
+        // diffusers writes the value half first; the checkpoint has the gate first.
+        let base = "transformer_blocks.3.ff.net.0.proj";
+        map.insert(format!("{base}.lora_A.weight"), ones((2, 5376))?);
+        let half = |v: f32| Tensor::full(v, (14336, 2), &Device::Cpu);
+        map.insert(format!("{base}.lora_B.weight"), Tensor::cat(&[half(2.0)?, half(1.0)?], 0)?);
+        map.insert(format!("{base}.alpha"), Tensor::new(1f32, &Device::Cpu)?);
+        let layers = read(map.into())?;
+        assert_eq!(layers.len(), 4);
+        let mut thirds = std::collections::BTreeSet::new();
+        for layer in &layers[..3] {
+            assert_eq!(layer.name, "blocks.3.attn.qkv_proj");
+            let Change::Product { down, up } = &layer.change else { panic!("not a product") };
+            assert_eq!((down.dims(), up.dims()), (&[2, 5376][..], &[21504, 2][..]));
+            // Only one third of the rows is set; alpha / rank is 1.
+            let rows = up.to_vec2::<f32>()?;
+            let set: Vec<usize> = rows.chunks(7168).enumerate().filter(|(_, chunk)| chunk.iter().flatten().any(|&v| v != 0.0)).map(|(i, _)| i).collect();
+            assert_eq!(set.len(), 1, "{set:?}");
+            assert!(rows[set[0] * 7168..(set[0] + 1) * 7168].iter().flatten().all(|&v| (v - 1.0).abs() < 1e-6));
+            thirds.insert(set[0]);
+        }
+        assert_eq!(thirds.into_iter().collect::<Vec<_>>(), vec![0, 1, 2]);
+        assert_eq!(layers[3].name, "blocks.3.mlp.fc1");
+        let Change::Product { up, .. } = &layers[3].change else { panic!("not a product") };
+        let rows = up.to_vec2::<f32>()?;
+        assert!(rows[..14336].iter().flatten().all(|&v| (v - 0.5).abs() < 1e-6));
+        assert!(rows[14336..].iter().flatten().all(|&v| (v - 1.0).abs() < 1e-6));
+        Ok(())
+    }
+
+    #[test]
+    fn h3_native_names_and_lora_down_up() -> Result<()> {
+        use candle_core::{Device, Tensor};
+        let mut map: HashMap<String, Tensor> = HashMap::new();
+        let ones = |shape: (usize, usize)| Tensor::ones(shape, DType::F32, &Device::Cpu);
+        map.insert("blocks.7.attn.out_proj.lora_down.weight".into(), ones((4, 7168))?);
+        map.insert("blocks.7.attn.out_proj.lora_up.weight".into(), ones((5376, 4))?);
+        map.insert("blocks.7.attn.out_proj.alpha".into(), Tensor::new(4f32, &Device::Cpu)?);
+        map.insert("diffusion_model.token_refiner.blocks.1.mlp.fc2.lora_A.weight".into(), ones((2, 14336))?);
+        map.insert("diffusion_model.token_refiner.blocks.1.mlp.fc2.lora_B.weight".into(), ones((5376, 2))?);
+        let layers = read(map.into())?;
+        assert_eq!(layers.len(), 2);
+        assert_eq!(layers[0].name, "blocks.7.attn.out_proj");
+        let Change::Product { up, .. } = &layers[0].change else { panic!("not a product") };
+        assert_eq!(up.dims(), [5376, 4]);
+        assert!(up.flatten_all()?.to_vec1::<f32>()?.iter().all(|&v| (v - 1.0).abs() < 1e-6));
+        assert_eq!(layers[1].name, "token_refiner.blocks.1.mlp.fc2");
+        Ok(())
+    }
+
+    #[test]
+    fn h3_shapes_keep_picture_loras_apart() {
+        let lora = |base: &str, down: Vec<usize>, up: Vec<usize>| {
+            vec![(format!("{base}.lora_A.weight"), down), (format!("{base}.lora_B.weight"), up)]
+        };
+        let h3 = lora("transformer_blocks.0.attn.to_q", vec![8, 5376], vec![7168, 8]);
+        assert_eq!(family_of(h3.into_iter()), Some(Family::MiniMaxH3));
+        let qwen = lora("transformer_blocks.0.attn.to_q", vec![8, 4096], vec![4096, 8]);
+        assert_eq!(family_of(qwen.into_iter()), Some(Family::Qwen21));
+        let native = lora("diffusion_model.blocks.7.attn.out_proj", vec![8, 7168], vec![5376, 8]);
+        assert_eq!(family_of(native.into_iter()), Some(Family::MiniMaxH3));
+        let norm = lora("norm_out.linear", vec![16, 2688], vec![10752, 16]);
+        assert_eq!(family_of(norm.into_iter()), Some(Family::MiniMaxH3));
+        let qwen_norm = lora("norm_out.linear", vec![8, 4096], vec![4096, 8]);
+        assert_eq!(family_of(qwen_norm.into_iter()), Some(Family::Qwen21));
+    }
+
+    #[test]
+    #[ignore = "reads MiniMax H3 LoRAs from the models folder"]
+    fn reads_the_h3_loras_on_this_machine() -> Result<()> {
+        let models = std::env::var_os("ARTMANCER_MODELS")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(r"E:\artmancer\target\release\models"));
+        let mut files = Vec::new();
+        for folder in ["h3/loras", "minimax_lora"] {
+            if let Ok(list) = std::fs::read_dir(models.join(folder)) {
+                files.extend(list.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "safetensors")));
+            }
+        }
+        assert!(!files.is_empty(), "no H3 LoRAs in {}", models.display());
+        // Rows and columns of the weight each layer of the checkpoint has.
+        let shape = |name: &str| -> Option<(usize, usize)> {
+            let block = |part: &str| match part {
+                "attn.qkv_proj" => Some((21504, 5376)),
+                "attn.out_proj" => Some((5376, 7168)),
+                "mlp.fc1" => Some((28672, 5376)),
+                "mlp.fc2" => Some((5376, 14336)),
+                "adaln_proj.linear" => Some((96768, 8)),
+                _ => None,
+            };
+            for prefix in ["blocks.", "token_refiner.blocks."] {
+                if let Some(part) = name.strip_prefix(prefix).and_then(|r| r.split_once('.').map(|(_, p)| p)) {
+                    return block(part);
+                }
+            }
+            Some(match name {
+                "video_patch_proj" => (5376, 96),
+                "audio_patch_proj" => (5376, 32),
+                "condition_proj" => (5376, 5120),
+                "final_layer.video_out" => (96, 5376),
+                "final_layer.audio_out" => (32, 5376),
+                "final_layer.adaln_proj.linear" => (10752, 8),
+                _ => return None,
+            })
+        };
+        for file in files {
+            assert_eq!(crate::recognise::recognise(&file)?, Some(crate::recognise::Part::H3Lora), "{}", file.display());
+            let layers = open(&file)?;
+            println!("{}: {} layers", file.display(), layers.len());
+            assert!(layers.len() >= 208, "{}", layers.len());
+            let mut named = std::collections::BTreeSet::new();
+            for l in &layers {
+                let Change::Product { down, up } = &l.change else { panic!("not a product") };
+                let want = shape(l.name).unwrap_or_else(|| panic!("unknown layer {}", l.name));
+                assert_eq!((up.dim(0)?, down.dim(1)?), want, "{}", l.name);
+                named.insert(l.name);
+            }
+            assert!(named.contains("blocks.0.attn.qkv_proj") && named.contains("token_refiner.blocks.1.mlp.fc2"));
+        }
+        Ok(())
     }
 
     #[test]

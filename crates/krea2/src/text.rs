@@ -66,6 +66,10 @@ impl Prompts {
         self.0.token_to_id(word).ok_or_else(|| candle_core::Error::msg(format!("the word list has no {word}")))
     }
 
+    pub fn from_bytes(list: &[u8]) -> Result<Self> {
+        Self::of(list)
+    }
+
     fn of(list: &[u8]) -> Result<Self> {
         let mut t = Tokenizer::from_bytes(list).map_err(candle_core::Error::msg)?;
         t.with_padding(None);
@@ -151,6 +155,9 @@ pub struct Config {
     pub places: usize,
     /// Attention scores held at once. 2^25 is 128 MB in f32, several times over.
     pub max_scores: usize,
+    /// Keep the layers in main memory and copy one at a time to the card, for models
+    /// larger than the card. Layers must be plain or int8 weights.
+    pub stream: bool,
 }
 
 /// Where a token is: in time, down and to the right. Words have the same in all three.
@@ -170,12 +177,33 @@ impl Config {
             skip: PREFIX_LEN,
             places: 20,
             max_scores: 1 << 25,
+            stream: false,
         }
     }
 
     /// `skip` is the number of tokens that are only instructions.
     pub fn qwen3_vl_8b(skip: usize) -> Self {
         Self { hidden: 4096, select: vec![36], skip, ..Self::qwen3_vl_4b() }
+    }
+
+    /// Qwen3-VL-32B as MiniMax-H3 uses it: only its first 50 layers are in the file, and
+    /// the unnormalised result of layer 50 is what the DiT reads. The layers do not fit
+    /// on a 16 GB card together, so they stay in main memory and go up one by one.
+    pub fn qwen3_vl_32b() -> Self {
+        Self {
+            layers: 50,
+            hidden: 5120,
+            heads: 64,
+            kv_heads: 8,
+            head_dim: 128,
+            theta: 5e6,
+            eps: 1e-6,
+            select: vec![50],
+            skip: 0,
+            places: 20,
+            max_scores: 1 << 25,
+            stream: true,
+        }
     }
 
     /// Plain Qwen3, which reads for Z-Image: all but its last layer.
@@ -222,6 +250,7 @@ pub(crate) fn attend(q: &Tensor, k: &Tensor, v: &Tensor, mask: &Tensor, max_scor
     out.transpose(1, 2)?.reshape((1, n, heads * width))
 }
 
+#[derive(Clone)]
 pub(crate) struct Norm {
     pub(crate) scale: Tensor,
     pub(crate) eps: f64,
@@ -235,6 +264,7 @@ impl Module for Norm {
     }
 }
 
+#[derive(Clone)]
 struct Layer {
     norm1: Norm,
     norm2: Norm,
@@ -247,6 +277,25 @@ struct Layer {
     gate: Linear,
     up: Linear,
     down: Linear,
+}
+
+impl Layer {
+    fn to_device(&self, d: &Device) -> Result<Self> {
+        let norm = |n: &Norm| -> Result<Norm> { Ok(Norm { scale: n.scale.to_device(d)?, eps: n.eps }) };
+        Ok(Self {
+            norm1: norm(&self.norm1)?,
+            norm2: norm(&self.norm2)?,
+            q_norm: norm(&self.q_norm)?,
+            k_norm: norm(&self.k_norm)?,
+            q: self.q.to_device(d)?,
+            k: self.k.to_device(d)?,
+            v: self.v.to_device(d)?,
+            o: self.o.to_device(d)?,
+            gate: self.gate.to_device(d)?,
+            up: self.up.to_device(d)?,
+            down: self.down.to_device(d)?,
+        })
+    }
 }
 
 /// Where the text model's names start in this file.
@@ -287,16 +336,16 @@ impl TextEncoder {
         let squeeze = cfg.large() && !device.is_cpu();
         let mut layers = Vec::with_capacity(count);
         for i in 0..count {
-            let mut get = |name: &str, dtype| w.take(&format!("{root}.layers.{i}.{name}.weight"), dtype)?.to_device(device);
+            let mut get = |name: &str, dtype| w.take(&format!("{root}.layers.{i}.{name}.weight"), dtype);
             let mut norm = |name: &str| Ok::<_, candle_core::Error>(Norm { scale: get(name, DType::F32)?, eps: cfg.eps });
             let norms = (norm("input_layernorm")?, norm("post_attention_layernorm")?, norm("self_attn.q_norm")?, norm("self_attn.k_norm")?);
             let mut linear = |name: &str| -> Result<Linear> {
                 if squeeze {
-                    return Linear::load(w, &format!("{root}.layers.{i}.{name}.weight"), device)?.to_device(device);
+                    return Linear::load(w, &format!("{root}.layers.{i}.{name}.weight"), device);
                 }
-                Ok(Linear::new(w.take(&format!("{root}.layers.{i}.{name}.weight"), dtype)?.to_device(device)?, None))
+                Ok(Linear::new(w.take(&format!("{root}.layers.{i}.{name}.weight"), dtype)?, None))
             };
-            layers.push(Layer {
+            let layer = Layer {
                 norm1: norms.0,
                 norm2: norms.1,
                 q_norm: norms.2,
@@ -308,7 +357,8 @@ impl TextEncoder {
                 gate: linear("mlp.gate_proj")?,
                 up: linear("mlp.up_proj")?,
                 down: linear("mlp.down_proj")?,
-            });
+            };
+            layers.push(if cfg.stream { layer } else { layer.to_device(device)? });
         }
         Ok(Self { cfg, embed, layers, device: device.clone() })
     }
@@ -412,12 +462,22 @@ impl TextEncoder {
         for &(sight, start) in pictures {
             x = put_in(&x, &sight.tokens, start)?;
         }
-        for (i, l) in self.layers.iter().enumerate() {
+        for (i, stored) in self.layers.iter().enumerate() {
+            let moved;
+            let l = if cfg.stream {
+                moved = stored.to_device(&self.device)?;
+                &moved
+            } else {
+                stored
+            };
             let y = l.norm1.forward(&x)?;
             let split = |t: Tensor, heads| t.reshape((1, n, heads, cfg.head_dim))?.transpose(1, 2);
-            let q = turn(&l.q_norm.forward(&split(l.q.forward(&y)?, cfg.heads)?)?)?;
-            let mut k = turn(&l.k_norm.forward(&split(l.k.forward(&y)?, cfg.kv_heads)?)?)?;
-            let mut v = split(l.v.forward(&y)?, cfg.kv_heads)?;
+            let q_raw = l.q.forward(&y)?;
+            let k_raw = l.k.forward(&y)?;
+            let v_raw = l.v.forward(&y)?;
+            let q = turn(&l.q_norm.forward(&split(q_raw, cfg.heads)?)?)?;
+            let mut k = turn(&l.k_norm.forward(&split(k_raw, cfg.kv_heads)?)?)?;
+            let mut v = split(v_raw, cfg.kv_heads)?;
             if let Some(m) = &mut memory {
                 if let Some((old_k, old_v)) = m.0.get(i) {
                     (k, v) = (Tensor::cat(&[old_k, &k], 2)?, Tensor::cat(&[old_v, &v], 2)?);
@@ -427,9 +487,13 @@ impl TextEncoder {
                 }
             }
             let out = attend(&q, &k, &v, &mask, cfg.max_scores)?;
-            x = (x + l.o.forward(&out)?)?;
+            let o = l.o.forward(&out)?;
+            x = (x + o)?;
             let y = l.norm2.forward(&x)?;
-            x = (&x + l.down.forward(&(l.gate.forward(&y)?.silu()? * l.up.forward(&y)?)?)?)?;
+            let gate = l.gate.forward(&y)?;
+            let up = l.up.forward(&y)?;
+            let down = l.down.forward(&(gate.silu()? * up)?)?;
+            x = (&x + down)?;
             for &(sight, start) in pictures.iter().filter(|(s, _)| i < s.deep.len()) {
                 let more = &sight.deep[i];
                 let old = x.narrow(1, start, more.dim(0)?)?.squeeze(0)?;

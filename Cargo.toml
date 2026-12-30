@@ -1,7 +1,7 @@
-[workspace]
+﻿[workspace]
 resolver = "2"
 exclude = ["vendor/egui-winit"]
-members = ["crates/flash", "crates/krea2", "crates/seedvr2", "crates/kandinsky", "crates/download", "crates/character", "crates/cutout", "crates/figure", "crates/app"]
+members = ["crates/flash", "crates/krea2", "crates/seedvr2", "crates/kandinsky", "crates/minimax_h3", "crates/nvvfx", "crates/download", "crates/character", "crates/cutout", "crates/figure", "crates/app"]
 
 [workspace.package]
 version = "0.30.0"

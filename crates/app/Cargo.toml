@@ -12,7 +12,7 @@ path = "src/main.rs"
 
 [features]
 default = []
-cuda = ["krea2/cuda", "seedvr2/cuda", "kandinsky/cuda"]
+cuda = ["krea2/cuda", "seedvr2/cuda", "kandinsky/cuda", "minimax_h3/cuda"]
 vulkan = []
 
 [dependencies]
@@ -24,8 +24,11 @@ eframe = "0.38"
 figure = { path = "../figure" }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 krea2 = { path = "../krea2" }
+minimax_h3 = { path = "../minimax_h3" }
+nvvfx = { path = "../nvvfx" }
 png = "0.18"
 rfd = "0.18"
+rodio = { version = "0.23", default-features = false, features = ["playback"] }
 seedvr2 = { path = "../seedvr2" }
 kandinsky = { path = "../kandinsky" }
 safetensors = "0.8"
