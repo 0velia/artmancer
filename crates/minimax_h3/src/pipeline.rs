@@ -191,7 +191,9 @@ impl Engine {
             self.loras_applied = false;
         }
         if !self.loras_applied {
-            tell(Phase::Loading("the LoRA", 0.0));
+            if !self.loras.is_empty() {
+                tell(Phase::Loading("the LoRA", 0.0));
+            }
             self.apply_loras()?;
         }
         let dit = self.dit_model.as_mut().expect("loaded above");
