@@ -777,6 +777,16 @@ fn gigabytes(device: &Device) -> String {
     gpu::memory(device).map_or(String::new(), |(free, all)| format!(", {:.1} of {:.1} GB free on the GPU", free as f64 / 1e9, all as f64 / 1e9))
 }
 
+/// What to say when other programs leave too little of the card for a model to fit. Nothing of
+/// ours is on it when this is asked. All of it still works then, but many times slower.
+fn crowded((free, all): (usize, usize)) -> Option<String> {
+    /// A desktop with a browser and a few windows stays below this.
+    const USUAL: usize = 4_000_000_000;
+    const ROOMY: usize = 10_000_000_000;
+    let taken = all.saturating_sub(free);
+    (taken > USUAL.max(all / 3) && free < ROOMY).then(|| format!("Other programs were using {:.1} GB of your graphics memory, which makes images take longer. Close them, such as a chat model, to be faster.", taken as f64 / 1e9))
+}
+
 /// Shrunk to a megapixel at most, with sides that the model can take.
 fn reference(file: &Path, first: First) -> Result<Reference, String> {
     let img = gallery::open(file).map_err(|e| format!("the reference image could not be opened: {e}"))?.into_rgb8();
@@ -1532,6 +1542,12 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
     let time = |what: &str| log(&format!("{:7.1}s {what}", start.elapsed().as_secs_f32()));
     log(&format!("\n{} x {}, {steps} steps, seed {seed}", size.w, size.h));
     let backend = BackendDevice::open(resolve_backend(backend_choice)?)?;
+    // Between two images the models wait in main memory, so what is taken now is not ours.
+    let room = backend.try_as_cuda().and_then(gpu::memory);
+    if let Some((free, all)) = room {
+        log(&format!("{:.1} of {:.1} GB free on the GPU before the start", free as f64 / 1e9, all as f64 / 1e9));
+    }
+    let crowded = room.and_then(crowded);
     if backend.kind() == BackendKind::Vulkan {
         log(&format!("attention mode: {} ({})", attention_mode.label(), attention_mode.native_attn_type()));
         if attention_mode != AttentionMode::Precise {
@@ -1795,7 +1811,7 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
             Ok(Some(large)) => {
                 settings += &upscale_note(&how);
                 settings += &took(start);
-                let news = done(large.rgb, Size { w: large.width as u32, h: large.height as u32 }, prompt, (&settings, &recipe), remark);
+                let news = done(large.rgb, Size { w: large.width as u32, h: large.height as u32 }, prompt, (&settings, &recipe), remark.or(crowded));
                 return Ok(done_from(p.rgb, size, news));
             }
             Ok(None) => remark = Some("Not upscaled, this is the image in its normal size. You stopped it.".into()),
@@ -1814,12 +1830,23 @@ fn make(model: &mut Option<Model>, upscaler: &mut Upscaling, read: Option<ReadPr
         }
     }
     settings += &took(start);
-    Ok(done(p.rgb, size, prompt, (&settings, &recipe), remark))
+    Ok(done(p.rgb, size, prompt, (&settings, &recipe), remark.or(crowded)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn says_when_the_card_is_crowded() {
+        const GB: usize = 1_000_000_000;
+        // A language model beside it, and a usual desktop.
+        assert!(crowded((GB, 12 * GB)).is_some_and(|t| t.contains("11.0 GB")));
+        assert_eq!(crowded((10 * GB, 12 * GB)), None);
+        assert_eq!(crowded((5 * GB, 8 * GB)), None);
+        // There is still enough on a large card.
+        assert_eq!(crowded((14 * GB, 24 * GB)), None);
+    }
 
     #[test]
     fn a_refmod_stays_small() {
