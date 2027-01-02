@@ -576,6 +576,8 @@ By hand works too: close Artmancer, unzip the new version, and copy its files ov
 
 **The images look rough or overcooked.** You may have two things for few steps at once, such as a turbo model and a turbo LoRA. Take one off. Lowering LoRAs, the style or Prompt boost can help too.
 
+**Beards, hair or wool look too sharp with Krea 2.** That happens from about 2 megapixels on, in other apps too. Choose a size of about 1 megapixel and switch on Upscale with Kandinsky. At a strength of 0.5 it looks softest.
+
 **The bottom of an image repeats itself.** It's too large for that model. Make it smaller and use Upscale.
 
 **Hands, faces or letters are wrong.** Try another seed first. Then paint over the part and let the model make it again, with Close-up on.

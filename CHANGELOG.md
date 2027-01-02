@@ -8,6 +8,7 @@ Every version that is sent out for testing gets its own number. It is in the win
 - More room for the choices: the size is a line like the others, and in Zen mode all eight of Gambit's cards fit into smaller windows. By Legija-Riff
 - The kind of model is called Platform now, and the model file Model, which also shows in Zen mode. By Legija-Riff
 - When other programs hold much of the graphics memory, which makes images slow, Artmancer says so below the image, and the log has the free memory before each one
+- The Size menu says from where on Krea 2 can make fine things too sharp, and what to do about it
 - Kandinsky ImageSR 2.0 downloads again on a PC without Z-Image Turbo: one of its files was looked for on the wrong page. Found and fixed by faiezyacob
 
 ## 0.30.0 (2026-12-28)

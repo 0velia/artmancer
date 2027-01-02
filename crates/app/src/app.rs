@@ -4728,6 +4728,13 @@ impl App {
                         }
                     }
                 }
+                if self.family() == Family::Krea2 {
+                    // Natural at 1 megapixel, hard at 2 and more, and the same in ComfyUI.
+                    ui.add_space(4.0);
+                    let with = if self.capabilities().upscale { " and Upscale" } else { "" };
+                    let text = theme::muted(format!("Krea 2 can make beards, wool and the like too sharp from about 2 MP on. 1 MP{with} looks softer."));
+                    ui.add(egui::Label::new(text).wrap().halign(Align::LEFT));
+                }
                 ui.separator();
                 ui.horizontal(|ui| {
                     ui.label("Custom");
